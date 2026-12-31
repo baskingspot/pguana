@@ -72,6 +72,31 @@ pub const extension = pguana.extension(.{
             .volatility = .immutable,
             .parallel = .safe,
         }),
+        .any_identity = pguana.function(anyIdentity, .{
+            .args = .{"value"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .any_first = pguana.function(anyFirst, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .any_count = pguana.function(anyCount, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .any_doubled = pguana.function(anyDoubled, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .any_twice = pguana.function(anyTwice, .{
+            .args = .{"value"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
     },
 });
 
@@ -153,6 +178,38 @@ fn viewFirstText(input: pguana.Array([]const u8)) !?[]const u8 {
     return value;
 }
 
+fn anyIdentity(value: pguana.AnyElement) pguana.AnyElement {
+    return value;
+}
+
+fn anyFirst(input: pguana.AnyArray) !?pguana.AnyElement {
+    const value = try input.getAny(0);
+    return value;
+}
+
+fn anyCount(input: pguana.AnyArray) i64 {
+    return @intCast(input.len());
+}
+
+fn anyDoubled(input: pguana.AnyArray) !pguana.AnyArray {
+    const items = try input.as(i32);
+    const slice = items.slice() orelse {
+        return pguana.err.raise(
+            .datatype_mismatch,
+            "any_doubled needs a one-dimensional int array without NULLs",
+            .{},
+        );
+    };
+    const out = try pguana.allocator.alloc(i32, slice.len);
+    for (slice, 0..) |value, i| out[i] = value * 2;
+    return pguana.AnyArray.fromSlice(i32, out);
+}
+
+fn anyTwice(value: pguana.AnyElement) !pguana.AnyElement {
+    const n = try value.get(i32);
+    return pguana.AnyElement.from(i32, n * 2);
+}
+
 const static_names = [_]?[]const u8{ "Brandy", "Sally", null, "Anchovy" };
 
 fn staticNames() ![]const ?[]const u8 {
@@ -179,6 +236,11 @@ pub const tests = pguana.tests(.{
         pguana.case("returns a set of arrays", testStaticNamesSet, .{}),
         pguana.case("reads an array view zero-copy", testArrayView, .{}),
         pguana.case("slices an array view", testArrayViewSlice, .{}),
+        pguana.case("passes anyelement through", testAnyElement, .{}),
+        pguana.case("reads anyarray elements", testAnyArray, .{}),
+        pguana.case("rejects a mismatched anyarray element type", testAnyMismatch, .{
+            .expect_error = .{ .sqlstate = .datatype_mismatch },
+        }),
         pguana.case("rejects mismatched lengths", testLengthError, .{
             .expect_error = .{
                 .sqlstate = .invalid_parameter_value,
@@ -276,6 +338,54 @@ fn testArrayViewSlice() !void {
     var empty = try conn.query("SELECT view_slice_sum('{}'::int[])", .{});
     try testing.expect(empty.next());
     try testing.expectEqual(@as(i64, 0), try empty.row().get(i64, 0));
+}
+
+fn testAnyElement() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var ints = try conn.query("SELECT any_identity(42)", .{});
+    try testing.expect(ints.next());
+    try testing.expectEqual(@as(i32, 42), try ints.row().get(i32, 0));
+
+    var texts = try conn.query("SELECT any_identity('hi'::text)", .{});
+    try testing.expect(texts.next());
+    try testing.expectEqualStrings("hi", try texts.row().get([]const u8, 0));
+
+    var arrays = try conn.query(
+        "SELECT array_to_string(any_identity(ARRAY[1,2]), ',')",
+        .{},
+    );
+    try testing.expect(arrays.next());
+    try testing.expectEqualStrings("1,2", try arrays.row().get([]const u8, 0));
+
+    var twice = try conn.query("SELECT any_twice(21)", .{});
+    try testing.expect(twice.next());
+    try testing.expectEqual(@as(i32, 42), try twice.row().get(i32, 0));
+}
+
+fn testAnyArray() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var first = try conn.query("SELECT any_first(ARRAY['a','b'])", .{});
+    try testing.expect(first.next());
+    try testing.expectEqualStrings("a", try first.row().get([]const u8, 0));
+
+    var count = try conn.query("SELECT any_count(ARRAY[1,2,3])", .{});
+    try testing.expect(count.next());
+    try testing.expectEqual(@as(i64, 3), try count.row().get(i64, 0));
+
+    var doubled = try conn.query(
+        "SELECT array_to_string(any_doubled(ARRAY[1,2,3]), ',')",
+        .{},
+    );
+    try testing.expect(doubled.next());
+    try testing.expectEqualStrings("2,4,6", try doubled.row().get([]const u8, 0));
+}
+
+fn testAnyMismatch() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.query("SELECT any_doubled(ARRAY['a'])", .{});
 }
 
 fn testLengthError() !void {

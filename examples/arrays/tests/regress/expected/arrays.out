@@ -96,5 +96,47 @@ SELECT view_first_text('{alpha,beta}'::text[]);
  alpha
 (1 row)
 
+SELECT any_identity(42);
+ any_identity 
+--------------
+           42
+(1 row)
+
+SELECT any_identity('hi'::text);
+ any_identity 
+--------------
+ hi
+(1 row)
+
+SELECT array_to_string(any_identity(ARRAY[1,2]), ',');
+ array_to_string 
+-----------------
+ 1,2
+(1 row)
+
+SELECT any_first(ARRAY['a','b']);
+ any_first 
+-----------
+ a
+(1 row)
+
+SELECT any_count(ARRAY[1,2,3]);
+ any_count 
+-----------
+         3
+(1 row)
+
+SELECT array_to_string(any_doubled(ARRAY[1,2,3]), ',');
+ array_to_string 
+-----------------
+ 2,4,6
+(1 row)
+
+SELECT any_twice(21);
+ any_twice 
+-----------
+        42
+(1 row)
+
 SELECT sq_euclid('{0,1}'::real[], '{3}'::real[]);
-psql:sql/arrays.sql:17: ERROR:  arrays must have equal length
+psql:sql/arrays.sql:24: ERROR:  arrays must have equal length

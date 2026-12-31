@@ -6,7 +6,7 @@ const fmt = std.fmt;
 /// A single-quoted SQL string literal.
 pub fn quoteString(comptime s: []const u8) []const u8 {
     return comptime blk: {
-        @setEvalBranchQuota(100_000);
+        @setEvalBranchQuota(1_000_000);
         var out: []const u8 = "'";
         for (s) |c| {
             if (c == '\'') {
@@ -22,7 +22,7 @@ pub fn quoteString(comptime s: []const u8) []const u8 {
 /// A double-quoted SQL identifier.
 pub fn quoteIdent(comptime s: []const u8) []const u8 {
     return comptime blk: {
-        @setEvalBranchQuota(100_000);
+        @setEvalBranchQuota(1_000_000);
         var out: []const u8 = "\"";
         for (s) |c| {
             if (c == '"') {

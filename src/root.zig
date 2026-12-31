@@ -35,6 +35,8 @@ pub const composite = custom.composite;
 pub const enumType = custom.enumType;
 
 // Value types.
+pub const AnyArray = types.AnyArray;
+pub const AnyElement = types.AnyElement;
 pub const Array = types.Array;
 pub const Bytea = types.Bytea;
 pub const Char = types.Char;

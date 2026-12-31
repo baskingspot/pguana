@@ -191,6 +191,88 @@ pub fn Array(comptime T: type) type {
     };
 }
 
+/// A value of PostgreSQL's `anyelement` pseudo-type: the resolved type's
+/// datum plus its OID. Use `.get(T)` to read it as a Zig type and
+/// `AnyElement.from(T, value)` to build one.
+pub const AnyElement = struct {
+    datum: raw.Datum,
+    oid: raw.Oid,
+
+    pub const pguana_sql_name = "anyelement";
+
+    pub fn get(self: AnyElement, comptime T: type) err.Error!T {
+        return decodeDatumWith(T, self.datum, self.oid, custom.Empty);
+    }
+
+    pub fn from(comptime T: type, value: T) err.Error!AnyElement {
+        const oid = oidFor(T);
+        return .{
+            .datum = try encodeDatumWith(T, value, oid, custom.Empty),
+            .oid = oid,
+        };
+    }
+
+    pub fn typeOid(self: AnyElement) raw.Oid {
+        return self.oid;
+    }
+};
+
+/// A borrowed `anyarray` datum. `.getAny(i)` reads one element as an
+/// `AnyElement`; `.as(T)` checks the element type and returns a typed
+/// `pguana.Array(T)` view.
+pub const AnyArray = struct {
+    datum: raw.Datum,
+    array_oid: raw.Oid,
+
+    pub const pguana_sql_name = "anyarray";
+
+    pub fn len(self: AnyArray) usize {
+        return @intCast(shim.pguana_array_len(self.datum));
+    }
+
+    pub fn isEmpty(self: AnyArray) bool {
+        return self.len() == 0;
+    }
+
+    pub fn elementOid(self: AnyArray) raw.Oid {
+        return shim.pguana_array_element_type(self.array_oid);
+    }
+
+    pub fn getAny(self: AnyArray, i: usize) err.Error!?AnyElement {
+        var value: raw.Datum = 0;
+        var isnull: bool = true;
+        if (!shim.pguana_array_get(self.datum, @intCast(i), &value, &isnull)) {
+            return null;
+        }
+        if (isnull) return null;
+        return .{ .datum = value, .oid = self.elementOid() };
+    }
+
+    pub fn as(self: AnyArray, comptime T: type) err.Error!Array(T) {
+        const want = oidFor(T);
+        if (shim.pguana_array_element_type(self.array_oid) != want) {
+            return err.raise(
+                .datatype_mismatch,
+                "anyarray element type does not match the requested array",
+                .{},
+            );
+        }
+        return .{ .datum = self.datum };
+    }
+
+    pub fn get(self: AnyArray, comptime T: type, i: usize) err.Error!?T {
+        const view = try self.as(T);
+        return view.get(i);
+    }
+
+    pub fn fromSlice(comptime T: type, items: []const T) err.Error!AnyArray {
+        return .{
+            .datum = try encodeDatumWith([]const T, items, 0, custom.Empty),
+            .array_oid = shim.pguana_array_oid(oidFor(T)),
+        };
+    }
+};
+
 /// PostgreSQL `"char"`, the one-byte internal character type.
 pub const Char = struct {
     value: u8,
@@ -410,6 +492,7 @@ pub fn oidFor(comptime T: type) raw.Oid {
     if (T == Json) return @intCast(raw.JSONOID);
     if (T == Jsonb) return @intCast(raw.JSONBOID);
     if (T == Numeric) return @intCast(raw.NUMERICOID);
+    if (T == AnyElement or T == AnyArray) return 0;
     if (comptime isArrayView(T)) return shim.pguana_array_oid(oidFor(T.pguana_array_elem));
     const info = @typeInfo(T);
     if (info == .optional) return oidFor(info.optional.child);
@@ -419,6 +502,7 @@ pub fn oidFor(comptime T: type) raw.Oid {
 
 fn needsOid(comptime T: type, comptime Registry: type) bool {
     if (comptime Registry.has(T)) return true;
+    if (T == AnyElement or T == AnyArray) return true;
     if (comptime isArrayView(T)) return needsOid(T.pguana_array_elem, Registry);
     const info = @typeInfo(T);
     if (info == .optional) return needsOid(info.optional.child, Registry);
@@ -484,6 +568,8 @@ pub fn decodeDatumWith(
     comptime Registry: type,
 ) err.Error!T {
     if (comptime isArrayView(T)) return .{ .datum = d };
+    if (T == AnyElement) return .{ .datum = d, .oid = oid };
+    if (T == AnyArray) return .{ .datum = d, .array_oid = oid };
     if (T == bool) return raw.DatumGetBool(d);
     if (T == i16) return raw.DatumGetInt16(d);
     if (T == i32) return raw.DatumGetInt32(d);
@@ -548,6 +634,7 @@ pub fn encodeDatumWith(
     comptime Registry: type,
 ) err.Error!raw.Datum {
     if (comptime isArrayView(T)) return value.datum;
+    if (T == AnyElement or T == AnyArray) return value.datum;
     if (T == bool) return raw.BoolGetDatum(value);
     if (T == i16) return raw.Int16GetDatum(value);
     if (T == i32) return raw.Int32GetDatum(value);

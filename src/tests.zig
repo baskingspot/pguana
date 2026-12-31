@@ -57,7 +57,7 @@ pub fn testCase(
         }
 
         pub fn sqlInsert(comptime i: usize) []const u8 {
-            @setEvalBranchQuota(100_000);
+            @setEvalBranchQuota(1_000_000);
             var out: []const u8 =
                 "INSERT INTO pguana_test.cases (name, func, expect_sqlstate, " ++
                 "expect_message) VALUES (";
@@ -204,6 +204,7 @@ pub fn tests(comptime options: anytype) type {
     const has_setup = comptime @hasField(@TypeOf(options), "setup");
     return struct {
         pub fn writeSchema(writer: anytype) !void {
+            @setEvalBranchQuota(1_000_000);
             try writer.writeAll("\n-- pguana_test\n");
             try writer.writeAll("CREATE SCHEMA IF NOT EXISTS pguana_test;\n");
             try writer.writeAll(
@@ -278,6 +279,7 @@ pub fn tests(comptime options: anytype) type {
 
         pub fn exportAll() void {
             comptime {
+                @setEvalBranchQuota(1_000_000);
                 const info = @typeInfo(@TypeOf(cases_raw)).@"struct";
                 for (info.field_names, 0..) |fname, i| {
                     const Case = @field(cases_raw, fname);

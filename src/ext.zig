@@ -202,7 +202,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         };
 
         pub fn sqlSignatureWith(comptime key: []const u8, comptime Registry: type) []const u8 {
-            @setEvalBranchQuota(100_000);
+            @setEvalBranchQuota(1_000_000);
             const name = sql_name_override orelse key;
             var out: []const u8 = "CREATE FUNCTION ";
             if (schema_opt) |sname| out = out ++ sqlgen.quoteIdent(sname) ++ ".";
