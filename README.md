@@ -9,7 +9,7 @@ A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
 
 Postgres extensions are mostly calls into Postgres C APIs behind a thin boundary, and Zig calls those APIs directly: the headers that compile the extension define the bindings, and comptime stands in for the macro layer pgrx builds on Rust. You write ordinary Zig functions, declare them in one comptime manifest, and `zig build` produces the shared library, the control file, and the SQL. Tests run inside a real PostgreSQL backend.
 
-pguana is incubating. It builds PostgreSQL 18 extensions with Zig 0.17.1.
+pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 
 ## What is in it
 
@@ -56,7 +56,7 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
-pguana needs Zig 0.17.1 and a PostgreSQL 18 server install with `pg_config` on `PATH`, in `PG_CONFIG`, or passed as `-Dpg-config=PATH`. Nix is not required; this repo's dev shell provides Zig and PostgreSQL 18 through Nix (`direnv allow`). pguana builds with Zig 0.17.1.
+pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install with `pg_config` on `PATH`, in `PG_CONFIG`, or passed as `-Dpg-config=PATH`. Choose the major by choosing `pg_config`; the build, tests, and dev cluster use that install. Nix is not required; this repo's default dev shell provides Zig and PostgreSQL 18 through Nix (`direnv allow`), and `nix develop .#pg19` provides PostgreSQL 19. pguana builds with Zig 0.17.1.
 
 ## Documentation
 

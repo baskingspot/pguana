@@ -6,7 +6,7 @@ A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
 
 Postgres extensions are mostly calls into Postgres C APIs behind a thin boundary, and Zig calls those APIs directly: the headers that compile the extension define the bindings, and comptime stands in for the macro layer pgrx builds on Rust. You write ordinary Zig functions, declare them in one comptime manifest, and `zig build` produces the shared library, the control file, and the SQL. Tests run inside a real PostgreSQL backend.
 
-pguana is incubating. It builds PostgreSQL 18 extensions with Zig 0.17.1.
+pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 
 - [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
@@ -25,7 +25,7 @@ The [API reference](api/) documents every symbol.
 
 ## Install
 
-pguana needs Zig 0.17.1 and a PostgreSQL 18 server install. `pg_config` is found on `PATH`, from the `PG_CONFIG` environment variable, or from `-Dpg-config=PATH`.
+pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install. `pg_config` is found on `PATH`, from the `PG_CONFIG` environment variable, or from `-Dpg-config=PATH`. Choose the major by choosing `pg_config`; the build, tests, and dev cluster use that install. One source tree builds for both, but each major needs its own build: SQL and the control file are the same, the shared library is major-specific.
 
 A new extension project has three files, shown under [Import it](#import-it): `build.zig`, `build.zig.zon`, and `src/root.zig`. Create them with `build.zig.zon` missing `.fingerprint`, and run `zig build schema` once. Zig stops with `missing top-level 'fingerprint' field; suggested value: 0x...`. Add `.fingerprint = 0x...,` to `build.zig.zon`, then add pguana:
 
@@ -101,7 +101,7 @@ The build helper wires the useful steps:
 
 ```sh
 zig build schema   # print the generated SQL
-zig build test     # host tests and in-backend tests in a fresh PostgreSQL 18 cluster
+zig build test     # host tests and in-backend tests in a fresh PostgreSQL cluster
 zig build run      # dev cluster in .pguana, refresh the extension, open psql
 zig build package  # stage dist/<name>-<version>/ and a tarball
 ```
@@ -311,7 +311,7 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 
 # C API and hooks
 
-`pguana.c` is the PostgreSQL 18 server header surface, translated at build time from the headers the extension is compiled against. It is the escape hatch for APIs without a wrapper yet; treat every use in extension code as an API gap.
+`pguana.c` is the PostgreSQL server header surface, translated at build time from the headers the extension is compiled against (18 or 19). It is the escape hatch for APIs without a wrapper yet; treat every use in extension code as an API gap.
 
 ## Hooks
 
@@ -340,7 +340,7 @@ fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
 }
 ```
 
-`process_utility.Args` exposes the raw hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and helpers `isTruncate`, `isSuperuser`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `isDelete`, `hasWhereClause`, and `next`. Call `.remove()` to restore the previous hook.
+`process_utility.Args` exposes the hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and helpers `isTruncate`, `isSuperuser`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `isDelete`, `hasWhereClause`, and `next`. Call `.remove()` to restore the previous hook.
 
 For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. To raise a PostgreSQL error from a hook, call `pguana.err.raise` and `pguana.err.rethrow`. Fixed-size C string buffers use `pguana.print(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
 
@@ -382,11 +382,11 @@ fn tick() !void {
 
 `pguana.bgworker.register` takes an options struct with `name`, `worker_type` (defaults to the name), `library_name`, `function_name`, `start_time` (`.recovery_finished` or `.consistent_state`), `restart_time`, `main_arg`, `shared_memory`, `database_connection`, and `notify_pid`. The exported entry point is `pguana.bgworker.main(fn)`; the function takes no parameters or one `i32` (the `main_arg`), and returns `void` or `!void`. `pguana.bgworker.connect` unblocks signals and opens the database connection. `pguana.bgworker.wait(timeout_ms)` waits on the worker latch, handles configuration reload and pending interrupts, and resets the latch when it fires. `pguana.bgworker.sleep(microseconds)` sleeps in worker and test loops.
 
-For tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting. If a worker needs a raw PostgreSQL facility with no wrapper, `pguana.c` and `pguana.guard.call` remain available.
+For tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting. If a worker needs a direct PostgreSQL facility with no wrapper, `pguana.c` and `pguana.guard.call` remain available.
 
 # Tests and benchmarks
 
-In-backend cases live in `pguana.tests` in `src/root.zig`. Each case runs in its own transaction against an ephemeral PostgreSQL 18 cluster:
+In-backend cases live in `pguana.tests` in `src/root.zig`. Each case runs in its own transaction against an ephemeral PostgreSQL cluster:
 
 ```zig
 pub const tests = pguana.tests(.{
@@ -404,7 +404,7 @@ pub const tests = pguana.tests(.{
 });
 ```
 
-A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL 18 cluster for the test run using the binaries from the selected `pg_config` (`PG_CONFIG` or `-Dpg-config`), creates the extension, calls `.setup` once when present, and runs each case in its own transaction that is rolled back at the end. The ephemeral cluster lives in a temporary directory with its own port and socket; its log is captured and shown in failure output, and `.postgresql_conf` lines are written into that cluster's configuration. Cases do not see each other's writes; `.setup` runs in its own autocommit statement, so its writes persist for every case. A case calls the extension through SQL with SPI:
+A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL cluster for the test run using the binaries from the selected `pg_config` (`PG_CONFIG` or `-Dpg-config`; 18 or 19), creates the extension, calls `.setup` once when present, and runs each case in its own transaction that is rolled back at the end. The ephemeral cluster lives in a temporary directory with its own port and socket; its log is captured and shown in failure output, and `.postgresql_conf` lines are written into that cluster's configuration. Cases do not see each other's writes; `.setup` runs in its own autocommit statement, so its writes persist for every case. A case calls the extension through SQL with SPI:
 
 ```zig
 fn setupOnce() !void {

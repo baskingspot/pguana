@@ -1,7 +1,8 @@
 # Supporting PostgreSQL 18 and 19
 
-Status: plan, not implemented. Written 2026-12-31 while pguana targets
-PostgreSQL 18 only.
+Status: implemented 2026-12-31. PostgreSQL 18 and 19 build, pass every
+example's in-backend tests, and pass the regression suites from one source
+tree.
 
 ## Goal
 
@@ -170,3 +171,67 @@ only the shared library differs.
 - A single checkout cannot hold both `zig-out` outputs at once. Document
   sequential builds or add a per-major install prefix if users ask for both
   artifacts simultaneously.
+
+## What pgrx does, and how pguana compares
+
+Checked 2026-12-31 against pgrx 0.20.1 (`docs.rs/crate/pgrx/0.20.1/source/Cargo.toml`)
+and the v0.20.0 release notes.
+
+- pgrx selects the PostgreSQL major with Cargo features: `pg15`, `pg16`,
+  `pg17`, `pg18`, and `pg19` map to `pgrx-pg-sys/pgXX`. Extensions choose one
+  feature, usually in `default`, and `cargo-pgrx test` can build and test the
+  same crate against several majors. `pgrx-pg-sys` generates bindings for the
+  selected major at build time from that server's headers, and version-specific
+  extension code is gated with Rust `cfg(feature = "pgXX")`.
+- `cargo pgrx init` downloads and builds every supported PostgreSQL release
+  (with `--enable-cassert`); the extension build itself still uses `pg_config`
+  to find the selected server. pgrx 0.20 supports PostgreSQL 15 through 19.
+- pgrx 0.20 translates PostgreSQL function-like macros and static inline
+  functions into Rust instead of calling the C symbols. That is the same
+  problem pguana hits when PG19 makes `fastgetattr` and `TupleDescAttr` static
+  inline functions or gives `CompactAttribute` bitfields: a translated extern
+  can be undefined at load time or untranslatable by `translate-c`.
+- CI runs a feature matrix across majors; the docs name the supported window.
+
+pguana takes the same broad shape with Zig-native mechanics:
+
+- No Cargo features. The major is picked by the `pg_config` the build uses
+  (`PG_CONFIG` or `-Dpg-config=PATH`), and `PgConfig.discover` accepts 18 and
+  19. The build configure cache is poisoned because `PG_CONFIG` is environment
+  state the build cache does not otherwise observe; switching `PG_CONFIG`
+  rebuilds the translated bindings and shim for the new headers.
+- Translate-c runs against the selected headers on every build, as pgrx's
+  `pgrx-pg-sys` does against that major's headers. Where PG19 changes a C
+  macro, static inline function, or struct layout that translate-c cannot
+  express (or that becomes an undefined symbol), pguana wraps it in
+  `src/shim.c` with one stable signature and calls that from Zig. Extension
+  code can branch on `pguana.pg_version` when it needs its own compatibility
+  path, as pgrx extensions branch on `cfg(feature = ...)`.
+- pguana's CI runs `just ci` in two dev shells: the default (PostgreSQL 18)
+  and `pg19` (PostgreSQL 19), both provided by the flake. Local testing uses
+  `nix develop .#pg19 --command just test`, or sets `PG_CONFIG` to a PG19
+  `pg_config`. pgrx's `cargo pgrx init` download manager is not needed because
+  pguana builds against any installed server found through `pg_config`.
+
+## What the PG18/19 implementation changed
+
+- `build.zig`: `PgConfig.discover` accepts PostgreSQL 18 and 19 and names both
+  in the refusal; `extension()` and the root build call `b.graph.poisonCache()`
+  so `PG_CONFIG`/`PATH` changes reconfigure.
+- `flake.nix` and `.github/ci.yaml`: `devShells.pg19` with `postgresql_19` and
+  its `pg_config`; CI runs `just ci` in the default (18) and `pg19` shells.
+- `src/shim.c`:
+  - include `utils/typcache.h` for `lookup_rowtype_tupdesc`;
+  - `ARR_NULLBITMAP` uses `uint8` in PG19 instead of `bits8`;
+  - `pguana_tupdesc_natts`, `pguana_tupdesc_attr_name`, and
+    `pguana_tupdesc_attr_typid` replace Zig-side `TupleDesc` field access and
+    `TupleDescAttr`, whose PG19 definition uses a macro `offsetof` translate-c
+    cannot resolve and whose `CompactAttribute` has bitfields translate-c turns
+    opaque;
+  - `pguana_heap_getattr` wraps `heap_getattr` because PG19 makes `fastgetattr`
+    static inline and translate-c leaves an undefined extern;
+  - `pguana_pointer_datum` wraps `PointerGetDatum`, whose PG19 macro takes
+    `anytype` and cannot infer a Zig `@ptrCast` argument.
+- **Verified:** root tests, all 13 example test suites, all regression suites,
+  package/install, and the benchmark smoke run pass against PostgreSQL 19.0 as
+  well as PostgreSQL 18.7.

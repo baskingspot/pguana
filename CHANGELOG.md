@@ -8,7 +8,8 @@ All notable changes to pguana are recorded here. The format follows
 ### Added
 
 - `pguana.extension` and `pguana.function`: comptime manifest, argument names, defaults, volatility, parallel safety, STRICT inference, generated `CREATE FUNCTION` SQL, and the C ABI symbol exports.
-- `pguana.c`, `pguana.guard.call`, and the C shim: PostgreSQL 18 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error.
+- `pguana.c`, `pguana.guard.call`, and the C shim: PostgreSQL 18 and 19 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error.
+- PostgreSQL 18 and 19 support from one source tree: `pg_config` selects the major (`PG_CONFIG` or `-Dpg-config`), the build cache invalidates when that selection changes, and shim helpers isolate PG19 tuple/macro differences. The flake adds a `pg19` shell and CI runs `just ci` in both shells.
 - `pguana.allocator`, a singleton over `CurrentMemoryContext` like `std.heap.c_allocator`, using the NO_OOM palloc paths, plus memory context helpers.
 - `pguana.err.raise` and `raiseFmt`, taking any `pg.sqlstate.SqlState` code, with the per-backend error slot; a panic handler that reports to PostgreSQL instead of aborting the backend.
 - Scalar types: `Uuid`, `Date`, `Time`, `TimeTz`, `Timestamp`, `TimestampTz`, `Interval`, `Oid`, `Name` (`fromBytes` raises `name_too_long` past 63 bytes), `Char`, `Json`, `Jsonb`, `Numeric`.
@@ -35,4 +36,4 @@ All notable changes to pguana are recorded here. The format follows
 - Ephemeral test and regression clusters put their socket directory under `$TMPDIR` instead of the checkout, so long paths no longer hit the 107-byte Unix socket limit.
 - Control files escape single quotes in the extension comment.
 - `translate_c` and its `aro` dependency come from `baskingspot/translate-c` and `baskingspot/arocc`, copies of the upstream codeberg revisions, so CI does not depend on codeberg.org.
-- PostgreSQL 18 and `pg_config` in the Nix dev shell.
+- PostgreSQL 18 and 19 (`pg_config`) in the Nix dev shells: `default` for 18 and `pg19` for 19.
