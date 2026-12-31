@@ -10,6 +10,8 @@ const testing = std.testing;
 const build_options = @import("build_options");
 
 const cli = @import("cli");
+const stdx = @import("stdx");
+const stdio = stdx.stdio;
 
 const cluster = @import("cluster.zig");
 const helpers = @import("helpers.zig");
@@ -87,15 +89,11 @@ const ParsedOptions = union(enum) {
 pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
 
-    var stdout_buffer: [4096]u8 = undefined;
-    var stdout_file: Io.File.Writer = .initStreaming(.stdout(), init.io, &stdout_buffer);
-    const stdout = &stdout_file.interface;
-    defer flushQuietly(stdout);
-
-    var stderr_buffer: [4096]u8 = undefined;
-    var stderr_file: Io.File.Writer = .initStreaming(.stderr(), init.io, &stderr_buffer);
-    const stderr = &stderr_file.interface;
-    defer flushQuietly(stderr);
+    // stdx.stdio owns the buffered stdout and stderr streams; both must be
+    // flushed before the process exits.
+    const stdout = stdio.out.writer();
+    const stderr = stdio.err.writer();
+    defer stdio.flush();
 
     const raw = try init.minimal.args.toSlice(arena);
     const tokens = try arena.alloc([]const u8, raw.len);
@@ -122,10 +120,6 @@ pub fn main(init: std.process.Init) !u8 {
             return 1;
         },
     };
-}
-
-fn flushQuietly(writer: *Io.Writer) void {
-    writer.flush() catch return;
 }
 
 fn dispatch(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
