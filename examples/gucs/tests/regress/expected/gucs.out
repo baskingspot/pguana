@@ -1,0 +1,56 @@
+SELECT guc_snapshot();
+      guc_snapshot       
+-------------------------
+ off|10|0.50|initial|off
+(1 row)
+
+SELECT guc_limit();
+ guc_limit 
+-----------
+        10
+(1 row)
+
+SHOW pguana_gucs.enabled;
+ pguana_gucs.enabled 
+---------------------
+ off
+(1 row)
+
+SHOW pguana_gucs.row_limit;
+ pguana_gucs.row_limit 
+-----------------------
+ 10
+(1 row)
+
+SHOW pguana_gucs.ratio;
+ pguana_gucs.ratio 
+-------------------
+ 0.5
+(1 row)
+
+SHOW pguana_gucs.display_label;
+ pguana_gucs.display_label 
+---------------------------
+ initial
+(1 row)
+
+SHOW pguana_gucs.mode;
+ pguana_gucs.mode 
+------------------
+ off
+(1 row)
+
+SET pguana_gucs.enabled = on;
+SET pguana_gucs.row_limit = 25;
+SET pguana_gucs.ratio = 0.75;
+SET pguana_gucs.display_label = 'changed';
+SET pguana_gucs.mode = 'on';
+SELECT guc_snapshot(), guc_limit();
+     guc_snapshot      | guc_limit 
+-----------------------+-----------
+ on|25|0.75|changed|on |        25
+(1 row)
+
+SET pguana_gucs.mode = 'bogus';
+psql:sql/gucs.sql:14: ERROR:  invalid value for parameter "pguana_gucs.mode": "bogus"
+HINT:  Available values: off, warn, on.

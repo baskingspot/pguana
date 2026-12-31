@@ -1,0 +1,14 @@
+SELECT guc_snapshot();
+SELECT guc_limit();
+SHOW pguana_gucs.enabled;
+SHOW pguana_gucs.row_limit;
+SHOW pguana_gucs.ratio;
+SHOW pguana_gucs.display_label;
+SHOW pguana_gucs.mode;
+SET pguana_gucs.enabled = on;
+SET pguana_gucs.row_limit = 25;
+SET pguana_gucs.ratio = 0.75;
+SET pguana_gucs.display_label = 'changed';
+SET pguana_gucs.mode = 'on';
+SELECT guc_snapshot(), guc_limit();
+SET pguana_gucs.mode = 'bogus';

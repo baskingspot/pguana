@@ -397,12 +397,22 @@ pub fn extension(comptime manifest: anytype) type {
         }
 
         fn initWrapper() callconv(.c) void {
-            const init_fn = manifest.init;
-            const R = @typeInfo(@TypeOf(init_fn)).@"fn".return_type.?;
-            if (@typeInfo(R) == .error_union) {
-                init_fn() catch |e| err.rethrow(e);
-            } else {
-                init_fn();
+            if (@hasField(@TypeOf(manifest), "gucs")) {
+                const gucs = manifest.gucs;
+                const info = @typeInfo(@TypeOf(gucs)).@"struct";
+                inline for (info.field_names) |key| {
+                    const G = @field(gucs, key);
+                    G.define();
+                }
+            }
+            if (@hasField(@TypeOf(manifest), "init")) {
+                const init_fn = manifest.init;
+                const R = @typeInfo(@TypeOf(init_fn)).@"fn".return_type.?;
+                if (@typeInfo(R) == .error_union) {
+                    init_fn() catch |e| err.rethrow(e);
+                } else {
+                    init_fn();
+                }
             }
         }
 
@@ -436,7 +446,7 @@ pub fn extension(comptime manifest: anytype) type {
                 if (@hasField(@TypeOf(manifest), "output_plugin")) {
                     manifest.output_plugin.exportSymbols();
                 }
-                if (@hasField(@TypeOf(manifest), "init")) {
+                if (@hasField(@TypeOf(manifest), "init") or @hasField(@TypeOf(manifest), "gucs")) {
                     @export(&initWrapper, .{ .name = "_PG_init" });
                 }
                 @export(&magicFunc, .{ .name = "Pg_magic_func" });
