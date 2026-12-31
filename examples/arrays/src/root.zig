@@ -99,18 +99,18 @@ fn stripNulls(input: []const ?i32) ![]const i32 {
     return out.toOwnedSlice(pguana.allocator);
 }
 
+const static_names = [_]?[]const u8{ "Brandy", "Sally", null, "Anchovy" };
+
 fn staticNames() ![]const ?[]const u8 {
-    const names = [_]?[]const u8{ "Brandy", "Sally", null, "Anchovy" };
-    return &names;
+    return &static_names;
 }
 
 fn staticNamesSet() !pguana.SetOf([]const ?[]const u8) {
-    const rows = [_][]const ?[]const u8{
-        try staticNames(),
-        &.{ "Eric", "David" },
-        &.{ "ZomboDB", "PostgreSQL", "Elasticsearch" },
-    };
-    return .fromSlice(&rows);
+    var rows: std.ArrayList([]const ?[]const u8) = .empty;
+    try rows.append(pguana.allocator, &static_names);
+    try rows.append(pguana.allocator, &.{ "Eric", "David" });
+    try rows.append(pguana.allocator, &.{ "ZomboDB", "PostgreSQL", "Elasticsearch" });
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
 }
 
 pub const tests = pguana.tests(.{

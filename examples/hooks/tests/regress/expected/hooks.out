@@ -1,0 +1,16 @@
+SELECT hooks_loaded();
+ hooks_loaded 
+--------------
+ t
+(1 row)
+
+INSERT INTO hooks_items (title) VALUES ('a'), ('b');
+DELETE FROM hooks_items WHERE title = 'a';
+SELECT count(*) FROM hooks_items;
+ count 
+-------
+     1
+(1 row)
+
+DELETE FROM hooks_items;
+psql:sql/hooks.sql:5: ERROR:  DELETE queries must have a WHERE clause

@@ -1,0 +1,17 @@
+.{
+    .name = .spi,
+    .version = "0.1.0",
+    .fingerprint = 0xb2a7af11267293e1,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .pguana = .{
+            .path = "../..",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tests",
+    },
+}

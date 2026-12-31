@@ -1,0 +1,62 @@
+INSERT INTO items (id, name, qty)
+VALUES (1, 'Widget', 3)
+RETURNING id, name, qty;
+ id |  name  | qty 
+----+--------+-----
+  1 | Widget |   3
+(1 row)
+
+UPDATE items SET qty = 5 WHERE id = 1
+RETURNING id, name, qty;
+ id |  name  | qty 
+----+--------+-----
+  1 | Widget |   5
+(1 row)
+
+INSERT INTO items (id, name, qty)
+VALUES (2, 'Gadget', 1)
+RETURNING id, name, qty;
+ id |  name  | qty 
+----+--------+-----
+  2 | Gadget |   1
+(1 row)
+
+DELETE FROM items WHERE id = 2
+RETURNING id, name, qty;
+ id |  name  | qty 
+----+--------+-----
+  2 | Gadget |   1
+(1 row)
+
+SELECT * FROM audit_changes_for('public.items');
+   op   |         old_row          |         new_row          
+--------+--------------------------+--------------------------
+ insert |                          | id=1, name=Widget, qty=3
+ update | id=1, name=Widget, qty=3 | id=1, name=Widget, qty=5
+ insert |                          | id=2, name=Gadget, qty=1
+ delete | id=2, name=Gadget, qty=1 | 
+(4 rows)
+
+SELECT count(*) AS logged FROM audit.log;
+ logged 
+--------
+      4
+(1 row)
+
+SELECT audit_clear();
+ audit_clear 
+-------------
+           4
+(1 row)
+
+SELECT * FROM audit_changes_for('public.items');
+ op | old_row | new_row 
+----+---------+---------
+(0 rows)
+
+SELECT count(*) AS remaining FROM audit.log;
+ remaining 
+-----------
+         0
+(1 row)
+

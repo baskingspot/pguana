@@ -1,0 +1,85 @@
+SELECT name FROM spi_return_query() WHERE name IN ('spi_example', 'pg_class') ORDER BY name;
+    name     
+-------------
+ pg_class
+ spi_example
+(2 rows)
+
+SELECT spi_query_random_id() BETWEEN 1 AND 3;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT spi_query_title('This is a test');
+ spi_query_title 
+-----------------
+               1
+(1 row)
+
+SELECT spi_query_title('no such title');
+ spi_query_title 
+-----------------
+                
+(1 row)
+
+SELECT spi_query_by_id(1);
+ spi_query_by_id 
+-----------------
+ This is a test
+(1 row)
+
+SELECT spi_query_by_id(999);
+ spi_query_by_id 
+-----------------
+ 
+(1 row)
+
+SELECT spi_title_count('I like%');
+ spi_title_count 
+-----------------
+               1
+(1 row)
+
+SELECT spi_title_count('%');
+ spi_title_count 
+-----------------
+               3
+(1 row)
+
+SELECT spi_insert_title('Inserted title');
+ spi_insert_title 
+------------------
+                4
+(1 row)
+
+SELECT * FROM spi_insert_title2('Inserted title 2');
+ id |      title       
+----+------------------
+  5 | Inserted title 2
+(1 row)
+
+SELECT spi_delete_titles('Inserted title%');
+ spi_delete_titles 
+-------------------
+                 2
+(1 row)
+
+SELECT spi_subtransaction_recover();
+ spi_subtransaction_recover 
+----------------------------
+                          0
+(1 row)
+
+SELECT spi_subtransaction_insert('Committed in subtransaction') > 0;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT title FROM spi_example WHERE title = 'Committed in subtransaction';
+            title            
+-----------------------------
+ Committed in subtransaction
+(1 row)
+

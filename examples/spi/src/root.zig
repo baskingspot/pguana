@@ -1,0 +1,471 @@
+//! spi: SPI queries, prepared statements, and transactions, shaped like pgrx's
+//! spi example.
+
+const std = @import("std");
+const testing = std.testing;
+
+const pguana = @import("pguana");
+
+pub const extension = pguana.extension(.{
+    .sql = .{
+        pguana.sql(
+            \\CREATE TABLE spi_example (
+            \\    id serial8 NOT NULL PRIMARY KEY,
+            \\    title text
+            \\);
+            \\
+            \\INSERT INTO spi_example (title) VALUES ('This is a test');
+            \\INSERT INTO spi_example (title) VALUES ('Hello There!');
+            \\INSERT INTO spi_example (title) VALUES ('I like pudding');
+        ,
+            .{ .name = "schema", .bootstrap = true },
+        ),
+    },
+    .functions = .{
+        .spi_return_query = pguana.function(spiReturnQuery, .{}),
+        .spi_query_random_id = pguana.function(spiQueryRandomId, .{
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .spi_query_title = pguana.function(spiQueryTitle, .{
+            .args = .{"title"},
+        }),
+        .spi_query_by_id = pguana.function(spiQueryById, .{
+            .args = .{"id"},
+        }),
+        .spi_insert_title = pguana.function(spiInsertTitle, .{
+            .args = .{"title"},
+        }),
+        .spi_insert_title2 = pguana.function(spiInsertTitle2, .{
+            .args = .{"title"},
+        }),
+        .spi_title_count = pguana.function(spiTitleCount, .{
+            .args = .{"prefix"},
+        }),
+        .spi_delete_titles = pguana.function(spiDeleteTitles, .{
+            .args = .{"pattern"},
+        }),
+        .spi_subtransaction_recover = pguana.function(spiSubtransactionRecover, .{}),
+        .spi_subtransaction_insert = pguana.function(spiSubtransactionInsert, .{
+            .args = .{"title"},
+        }),
+    },
+});
+
+const ClassRow = struct {
+    oid: i64,
+    name: []const u8,
+};
+
+const TitleRow = struct {
+    id: i64,
+    title: []const u8,
+};
+
+fn spiReturnQuery() !pguana.Table(ClassRow) {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rows = try conn.queryAs(
+        ClassRow,
+        "SELECT oid::bigint AS oid, relname::text AS name FROM pg_class ORDER BY oid",
+        .{},
+    );
+    return .fromSlice(rows);
+}
+
+fn spiQueryRandomId() !?i64 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query("SELECT id FROM spi_example ORDER BY random() LIMIT 1", .{});
+    if (!rows.next()) return null;
+    const id = try rows.row().get(i64, 0);
+    return id;
+}
+
+fn spiQueryTitle(title: []const u8) !?i64 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query("SELECT id FROM spi_example WHERE title = $1", .{title});
+    if (!rows.next()) return null;
+    const found = try rows.row().get(i64, 0);
+    return found;
+}
+
+fn spiQueryById(id: i64) !?[]const u8 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT id, title FROM spi_example WHERE id = $1",
+        .{id},
+    );
+    if (!rows.next()) return null;
+    const row = rows.row();
+    _ = try row.get(i64, 0);
+    const title = try row.getByName(?[]const u8, "title");
+    return title;
+}
+
+fn spiInsertTitle(title: []const u8) !?i64 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.execRows(
+        "INSERT INTO spi_example (title) VALUES ($1) RETURNING id",
+        .{title},
+    );
+    if (!rows.next()) return null;
+    const id = try rows.row().get(i64, 0);
+    return id;
+}
+
+fn spiInsertTitle2(title: []const u8) !pguana.Table(TitleRow) {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var stmt = try conn.prepare(
+        "INSERT INTO spi_example (title) VALUES ($1) RETURNING id, title",
+        .{[]const u8},
+    );
+    defer stmt.free();
+    const rows = try stmt.queryAs(TitleRow, .{title});
+    return .fromSlice(rows);
+}
+
+fn spiTitleCount(prefix: []const u8) !i64 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var stmt = try conn.prepare(
+        "SELECT count(*)::bigint FROM spi_example WHERE title LIKE $1",
+        .{[]const u8},
+    );
+    defer stmt.free();
+    var rows = try stmt.query(.{prefix});
+    if (!rows.next()) return 0;
+    const count = try rows.row().get(i64, 0);
+    return count;
+}
+
+fn spiDeleteTitles(pattern: []const u8) !i64 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const affected = try conn.exec(
+        "DELETE FROM spi_example WHERE title LIKE $1",
+        .{pattern},
+    );
+    return @intCast(affected);
+}
+
+fn failingInsert() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec(
+        "INSERT INTO spi_example (title) VALUES ('subtransaction rollback')",
+        .{},
+    );
+    _ = try conn.query("SELECT 1 / 0", .{});
+}
+
+fn spiSubtransactionRecover() !i64 {
+    pguana.txn.subtransaction(failingInsert) catch |e| {
+        if (e != error.PgError) return e;
+    };
+    pguana.err.clear();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT count(*)::bigint FROM spi_example WHERE title = 'subtransaction rollback'",
+        .{},
+    );
+    if (!rows.next()) return 0;
+    const remaining = try rows.row().get(i64, 0);
+    return remaining;
+}
+
+const SubtransactionInsert = struct {
+    title: []const u8,
+
+    pub fn call(self: SubtransactionInsert) !i64 {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        var rows = try conn.execRows(
+            "INSERT INTO spi_example (title) VALUES ($1) RETURNING id",
+            .{self.title},
+        );
+        if (!rows.next()) {
+            return pguana.err.raise(.internal_error, "INSERT returned no rows", .{});
+        }
+        const id = try rows.row().get(i64, 0);
+        return id;
+    }
+};
+
+fn spiSubtransactionInsert(title: []const u8) !i64 {
+    return pguana.txn.subtransaction(SubtransactionInsert{ .title = title });
+}
+
+pub const tests = pguana.tests(.{
+    .cases = .{
+        pguana.case("pg_class table", testSpiReturnQuery, .{}),
+        pguana.case("random id", testSpiQueryRandomId, .{}),
+        pguana.case("query title", testSpiQueryTitle, .{}),
+        pguana.case("query by id", testSpiQueryById, .{}),
+        pguana.case("insert returning", testSpiInsertTitle, .{}),
+        pguana.case("insert table", testSpiInsertTitle2, .{}),
+        pguana.case("prepare", testSpiPrepare, .{}),
+        pguana.case("exec", testSpiExec, .{}),
+        pguana.case("array params", testSpiArrayParams, .{}),
+        pguana.case("null params", testSpiNullParams, .{}),
+        pguana.case("param overrides", testSpiParamOverrides, .{}),
+        pguana.case("borrow and get", testSpiBorrowAndGet, .{}),
+        pguana.case("prepared mismatch", testSpiPreparedMismatch, .{}),
+        pguana.case("spi errors", testSpiStatusError, .{}),
+        pguana.case("rollback recovers", testSubtransactionRollback, .{}),
+        pguana.case("subtransaction commit", testSubtransactionCommit, .{}),
+    },
+});
+
+fn testSpiReturnQuery() !void {
+    var table = try spiReturnQuery();
+    var saw_example = false;
+    var row_count: usize = 0;
+    while (try table.next()) |row| {
+        row_count += 1;
+        try testing.expect(row.oid > 0);
+        if (std.mem.eql(u8, row.name, "spi_example")) saw_example = true;
+    }
+    try testing.expect(row_count > 0);
+    try testing.expect(saw_example);
+}
+
+fn testSpiQueryRandomId() !void {
+    const maybe_id = try spiQueryRandomId();
+    try testing.expect(maybe_id != null);
+    const id = maybe_id.?;
+    try testing.expect(id >= 1 and id <= 3);
+}
+
+fn testSpiQueryTitle() !void {
+    const found = try spiQueryTitle("This is a test");
+    try testing.expect(found != null);
+    try testing.expectEqual(@as(i64, 1), found.?);
+    try testing.expect((try spiQueryTitle("no such title")) == null);
+}
+
+fn testSpiQueryById() !void {
+    const title = try spiQueryById(1);
+    try testing.expect(title != null);
+    try testing.expectEqualStrings("This is a test", title.?);
+    try testing.expect((try spiQueryById(999)) == null);
+}
+
+fn testSpiInsertTitle() !void {
+    const maybe_id = try spiInsertTitle("Inserted by test");
+    try testing.expect(maybe_id != null);
+    const id = maybe_id.?;
+    try testing.expect(id > 3);
+    // A read-only SPI query keeps the snapshot from the start of this call,
+    // so read back the row over the read-write path.
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.execRows(
+        "SELECT title FROM spi_example WHERE id = $1",
+        .{id},
+    );
+    try testing.expect(rows.next());
+    try testing.expectEqualStrings("Inserted by test", try rows.row().get([]const u8, 0));
+}
+
+fn testSpiInsertTitle2() !void {
+    var table = try spiInsertTitle2("Inserted by table test");
+    const maybe_row = try table.next();
+    try testing.expect(maybe_row != null);
+    const row = maybe_row.?;
+    try testing.expect(row.id > 3);
+    try testing.expectEqualStrings("Inserted by table test", row.title);
+    try testing.expect((try table.next()) == null);
+}
+
+fn testSpiPrepare() !void {
+    try testing.expectEqual(@as(i64, 1), try spiTitleCount("I like%"));
+    try testing.expectEqual(@as(i64, 3), try spiTitleCount("%"));
+    try testing.expectEqual(@as(i64, 0), try spiTitleCount("no match%"));
+}
+
+fn testSpiExec() !void {
+    _ = try spiInsertTitle("exec row 1");
+    _ = try spiInsertTitle("exec row 2");
+    try testing.expectEqual(@as(i64, 2), try spiDeleteTitles("exec row %"));
+    try testing.expectEqual(@as(i64, 0), try spiTitleCount("exec row %"));
+}
+
+fn testSpiArrayParams() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const ids: []const i64 = &.{ 2, 4, 6 };
+    var rows = try conn.query(
+        "SELECT count(*)::bigint FROM unnest($1::bigint[]) AS x WHERE x >= 4",
+        .{ids},
+    );
+    try testing.expect(rows.next());
+    try testing.expectEqual(@as(i64, 2), try rows.row().get(i64, 0));
+
+    var null_array = try conn.query(
+        "SELECT ($1::bigint[] IS NULL)::boolean",
+        .{@as(?[]const i64, null)},
+    );
+    try testing.expect(null_array.next());
+    try testing.expect(try null_array.row().get(bool, 0));
+}
+
+fn testSpiNullParams() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var null_scalar = try conn.query(
+        "SELECT ($1::bigint IS NULL)::boolean",
+        .{@as(?i64, null)},
+    );
+    try testing.expect(null_scalar.next());
+    try testing.expect(try null_scalar.row().get(bool, 0));
+}
+
+fn testSpiParamOverrides() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var override = try conn.query(
+        "SELECT $1::bigint",
+        .{pguana.param(.int8, 9000000000)},
+    );
+    try testing.expect(override.next());
+    try testing.expectEqual(@as(i64, 9000000000), try override.row().get(i64, 0));
+
+    var text_param = try conn.query(
+        "SELECT $1::text = 'literal'",
+        .{pguana.param(.text, "literal")},
+    );
+    try testing.expect(text_param.next());
+    try testing.expect(try text_param.row().get(bool, 0));
+
+    var literal_param = try conn.query(
+        "SELECT $1::text = 'direct literal'",
+        .{"direct literal"},
+    );
+    try testing.expect(literal_param.next());
+    try testing.expect(try literal_param.row().get(bool, 0));
+
+    var override_null = try conn.query(
+        "SELECT ($1::bigint IS NULL)::boolean",
+        .{pguana.param(.int8, null)},
+    );
+    try testing.expect(override_null.next());
+    try testing.expect(try override_null.row().get(bool, 0));
+}
+
+fn testSpiBorrowAndGet() !void {
+    var copied: []const u8 = &.{};
+    var text_view: pguana.Text = undefined;
+    var bytea_view: pguana.Bytea = undefined;
+    {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        var rows = try conn.query(
+            "SELECT 'outlives the connection'::text AS t, 42::bigint AS n, " ++
+                "ARRAY[1,2,3]::bigint[] AS a, '\\xdeadbeef'::bytea AS b",
+            .{},
+        );
+        try testing.expect(rows.next());
+        const row = rows.row();
+        try testing.expectEqualStrings(
+            "outlives the connection",
+            try row.borrow([]const u8, 0),
+        );
+        try testing.expectEqualStrings(
+            "outlives the connection",
+            try row.borrowByName([]const u8, "t"),
+        );
+        const borrowed_text = try row.borrowByName(pguana.Text, "t");
+        try testing.expectEqualStrings(
+            "outlives the connection",
+            borrowed_text.bytes(),
+        );
+        copied = try row.getByName([]const u8, "t");
+        try testing.expectEqualStrings("outlives the connection", copied);
+        try testing.expectEqual(@as(i64, 42), try row.getByName(i64, "n"));
+        const arr = try row.getByName([]const i64, "a");
+        try testing.expectEqual(@as(usize, 3), arr.len);
+        try testing.expectEqual(@as(i64, 2), arr[1]);
+        text_view = try row.getByName(pguana.Text, "t");
+        bytea_view = try row.getByName(pguana.Bytea, "b");
+        try testing.expectEqualStrings("outlives the connection", text_view.bytes());
+        try testing.expectEqualSlices(
+            u8,
+            &.{ 0xde, 0xad, 0xbe, 0xef },
+            bytea_view.bytes(),
+        );
+    }
+    try testing.expectEqualStrings("outlives the connection", copied);
+    try testing.expectEqualStrings("outlives the connection", text_view.bytes());
+    try testing.expectEqualSlices(u8, &.{ 0xde, 0xad, 0xbe, 0xef }, bytea_view.bytes());
+}
+
+fn testSpiPreparedMismatch() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var stmt = try conn.prepare("SELECT $1::bigint", .{i64});
+    defer stmt.free();
+    try testing.expectError(error.PgError, stmt.query(.{@as(i32, 1)}));
+    try testing.expectEqualStrings("42804", pguana.err.current().sqlstate);
+    pguana.err.clear();
+    try testing.expectError(error.PgError, stmt.query(.{}));
+    try testing.expectEqualStrings("22023", pguana.err.current().sqlstate);
+    pguana.err.clear();
+}
+
+fn testSpiStatusError() !void {
+    var conn = try pguana.spi.connect();
+    conn.finish();
+    const result = conn.query("SELECT 1", .{});
+    try testing.expectError(error.PgError, result);
+    const report = pguana.err.current();
+    try testing.expectEqualStrings("XX000", report.sqlstate);
+    try testing.expect(std.mem.find(u8, report.message, "SPI query failed") != null);
+    try testing.expect(std.mem.find(u8, report.message, "SPI_ERROR_UNCONNECTED") != null);
+    pguana.err.clear();
+}
+
+fn testSubtransactionRollback() !void {
+    const outcome = pguana.txn.subtransaction(failingInsert);
+    try testing.expectError(error.PgError, outcome);
+    const report = pguana.err.current();
+    try testing.expectEqualStrings("22012", report.sqlstate);
+    try testing.expect(std.mem.find(u8, report.message, "division by zero") != null);
+    pguana.err.clear();
+
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT count(*)::bigint FROM spi_example WHERE title = 'subtransaction rollback'",
+        .{},
+    );
+    try testing.expect(rows.next());
+    try testing.expectEqual(@as(i64, 0), try rows.row().get(i64, 0));
+
+    var alive = try conn.query("SELECT 1", .{});
+    try testing.expect(alive.next());
+    try testing.expectEqual(@as(i32, 1), try alive.row().get(i32, 0));
+}
+
+fn testSubtransactionCommit() !void {
+    const id = try pguana.txn.subtransaction(
+        SubtransactionInsert{ .title = "committed in subtransaction" },
+    );
+    try testing.expect(id > 3);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.execRows(
+        "SELECT title FROM spi_example WHERE id = $1",
+        .{id},
+    );
+    try testing.expect(rows.next());
+    try testing.expectEqualStrings(
+        "committed in subtransaction",
+        try rows.row().get([]const u8, 0),
+    );
+}

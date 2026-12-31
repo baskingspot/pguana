@@ -24,7 +24,7 @@ Build and extension declaration:
 - `pguana.extension(.{ .functions, .types, .sql, .init })`
 - `pguana.function(impl, options)`, `pguana.arg(name, options)`, `pguana.default(value)`, `pguana.sqlDefault(expr)`
 - `pguana.sql(text, options)` (use `@embedFile` for files)
-- `pguana.enum(T, options)`, `pguana.composite(T, options)`, `pguana.base(T, options)`, `pguana.alias(T, options)`
+- `pguana.enumType(T, options)`, `pguana.composite(T, options)`, `pguana.base(T, options)`, `pguana.alias(T, options)`
 - `pguana.tests(.{ .cases, .setup, .setup_sql, .postgresql_conf })`, `pguana.case(name, func, options)`
 - `pguana.FnCall` (wraps the raw `FunctionCallInfo`: `.raw`, `.collation()`, `.fnExtra(*T)`)
 
@@ -365,7 +365,7 @@ const Ip4 = struct {
 
 pub const extension = pguana.extension(.{
     .types = .{
-        .job_status = pguana.enum(Status, .{}),
+        .job_status = pguana.enumType(Status, .{}),
         .point = pguana.composite(Point, .{}),
         .tag = pguana.base(Tag, .{
             .encode = Tag.encode, // fn (Tag, std.mem.Allocator) ![]u8
@@ -390,7 +390,7 @@ fn advance(s: Status) Status {
 }
 ```
 
-- `pguana.enum(T, .{})` generates `CREATE TYPE ... AS ENUM (...)` and maps
+- `pguana.enumType(T, .{})` generates `CREATE TYPE ... AS ENUM (...)` and maps
   tags to labels; conversion goes through the enum's I/O. `.name` defaults to
   the manifest key.
 - `pguana.composite(T, .{})` generates `CREATE TYPE ... AS (...)` from the
@@ -839,12 +839,17 @@ from the proposal above:
 - Arrays are the copied `[]const T` / `[]const ?T` forms, using
   `deconstruct_array` and `construct_md_array` with `get_typlenbyvalalign`,
   and `get_array_type` for the array OID.
-- The implemented surface is the list in `README.md`: scalar types (`bool`,
-  `i16`, `i32`, `i64`, `f32`, `f64`, `[]const u8`, `pguana.Text`,
-  `pguana.Bytea`, `?T`), arrays, `pguana.SetOf`, `pguana.Table`, `pguana.raw`,
-  `pguana.guard.call`, the allocator, `pguana.err`, `pguana.spi`,
-  in-backend tests, generated SQL, and the `pguana` command. Custom types,
-  `.sql` blocks, `.init`, triggers, and the rest are still the target.
+- The implemented surface is the list in `README.md`: scalar types including
+  `Uuid`, date/time, `Oid`, `Name`, `Char`, `Json`/`Jsonb`, `Numeric`, copied
+  arrays, `pguana.SetOf`, `pguana.Table`; custom types through `pguana.enumType`
+  (`enum` is a Zig keyword), `pguana.composite`, `pguana.base`, and
+  `pguana.alias` in the manifest `.types`; `pguana.sql` blocks and `.init`;
+  triggers (`pguana.Trigger`, `TriggerTuple`, `TriggerResult`);
+  `pguana.txn.subtransaction`; SPI (`prepare`, `execRows`, `borrow`,
+  `pguana.param`); `pguana.raw`, `pguana.guard.call`, the allocator,
+  `pguana.err`, in-backend tests, generated SQL, and the `pguana` command.
+  Aggregates, operators, casts, background workers, cursors, migrations, and
+  packaging are still the target.
 
 ## Open questions for Matt
 

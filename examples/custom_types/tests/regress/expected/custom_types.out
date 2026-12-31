@@ -1,0 +1,163 @@
+SET TIME ZONE 'UTC';
+SELECT mood_up('ok'::mood);
+ mood_up 
+---------
+ happy
+(1 row)
+
+SELECT mood_up('happy'::mood);
+ mood_up 
+---------
+ happy
+(1 row)
+
+SELECT moods_up(ARRAY['sad','ok']::mood[]);
+  moods_up  
+------------
+ {ok,happy}
+(1 row)
+
+SELECT point_add('(1,2)'::point2d, '(3,4)'::point2d);
+ point_add 
+-----------
+ (4,6)
+(1 row)
+
+SELECT points_shift(ARRAY['(0,0)','(1,1)']::point2d[], 2, 3);
+   points_shift    
+-------------------
+ {"(2,3)","(3,4)"}
+(1 row)
+
+SELECT tag_bump('0000000000000001'::tag);
+     tag_bump     
+------------------
+ 0000000000000002
+(1 row)
+
+SELECT tag_bump_array(ARRAY['0000000000000001'::tag, '000000000000000a'::tag]);
+           tag_bump_array            
+-------------------------------------
+ {0000000000000002,000000000000000b}
+(1 row)
+
+SELECT uuid_echo('00010203-0405-0607-0809-0a0b0c0d0e0f'::uuid);
+              uuid_echo               
+--------------------------------------
+ 00010203-0405-0607-0809-0a0b0c0d0e0f
+(1 row)
+
+SELECT uuids_echo(ARRAY['00010203-0405-0607-0809-0a0b0c0d0e0f']::uuid[]);
+               uuids_echo               
+----------------------------------------
+ {00010203-0405-0607-0809-0a0b0c0d0e0f}
+(1 row)
+
+SELECT date_echo('2000-01-02'::date);
+ date_echo  
+------------
+ 2000-01-02
+(1 row)
+
+SELECT time_echo('12:34:56.5'::time);
+ time_echo  
+------------
+ 12:34:56.5
+(1 row)
+
+SELECT timetz_echo('12:34:56+02'::timetz);
+ timetz_echo 
+-------------
+ 12:34:56+02
+(1 row)
+
+SELECT timestamp_echo('2000-01-02 03:04:05.5'::timestamp);
+    timestamp_echo     
+-----------------------
+ 2000-01-02 03:04:05.5
+(1 row)
+
+SELECT timestamptz_echo('2000-01-02 03:04:05+00'::timestamptz);
+    timestamptz_echo    
+------------------------
+ 2000-01-02 03:04:05+00
+(1 row)
+
+SELECT interval_echo('1 mons 2 days 3 seconds'::interval);
+     interval_echo     
+-----------------------
+ 1 mon 2 days 00:00:03
+(1 row)
+
+SELECT oid_echo(1234::oid);
+ oid_echo 
+----------
+     1234
+(1 row)
+
+SELECT name_echo('hello'::name);
+ name_echo 
+-----------
+ hello
+(1 row)
+
+SELECT char_echo('x'::"char");
+ char_echo 
+-----------
+ x
+(1 row)
+
+SELECT json_echo('{"a": 1}'::json);
+ json_echo 
+-----------
+ {"a": 1}
+(1 row)
+
+SELECT jsonb_echo('{"a": 1}'::jsonb);
+ jsonb_echo 
+------------
+ {"a": 1}
+(1 row)
+
+SELECT numeric_echo('123.450'::numeric);
+ numeric_echo 
+--------------
+      123.450
+(1 row)
+
+SELECT json_text('{"a": 1}'::json);
+ json_text 
+-----------
+ {"a": 1}
+(1 row)
+
+SELECT jsonb_text('{"a": 1}'::jsonb);
+ jsonb_text 
+------------
+ {"a": 1}
+(1 row)
+
+SELECT numeric_text('123.450'::numeric);
+ numeric_text 
+--------------
+ 123.450
+(1 row)
+
+SELECT ip4_echo('192.168.1.1/32'::inet);
+  ip4_echo   
+-------------
+ 192.168.1.1
+(1 row)
+
+SELECT tag_out('0000000000000001'::tag);
+     tag_out      
+------------------
+ 0000000000000001
+(1 row)
+
+SELECT tag_send('0000000000000001'::tag);
+      tag_send      
+--------------------
+ \x0000000000000001
+(1 row)
+

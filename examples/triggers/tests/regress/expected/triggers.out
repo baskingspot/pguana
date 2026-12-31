@@ -1,0 +1,65 @@
+INSERT INTO test (id, title, description, payload)
+VALUES (1, 'Fox', 'a fox', '{"kind":"fox"}')
+RETURNING id, title, description;
+ id | title | description 
+----+-------+-------------
+  1 | Bear  | a fox
+(1 row)
+
+INSERT INTO test (id, title, description, payload)
+VALUES (2, 'Goat', 'a goat', '{"kind":"goat"}')
+RETURNING id, title;
+ id | title 
+----+-------
+  2 | Goat
+(1 row)
+
+UPDATE test SET title = 'Elk' WHERE id = 2
+RETURNING id, title;
+ id |     title     
+----+---------------
+  2 | Elk (updated)
+(1 row)
+
+UPDATE test SET description = 'a changed goat' WHERE id = 2
+RETURNING id, title, description;
+ id |     title     |  description   
+----+---------------+----------------
+  2 | Elk (updated) | a changed goat
+(1 row)
+
+INSERT INTO test (id, title, description) VALUES (3, 'Keep', 'stay')
+RETURNING id, title;
+ id | title 
+----+-------
+  3 | Keep
+(1 row)
+
+DELETE FROM test WHERE id = 3
+RETURNING id, title;
+ id | title 
+----+-------
+(0 rows)
+
+INSERT INTO test (id, title, description) VALUES (4, 'Drop', 'go')
+RETURNING id, title;
+ id | title 
+----+-------
+  4 | Drop
+(1 row)
+
+DELETE FROM test WHERE id = 4
+RETURNING id, title;
+ id | title 
+----+-------
+  4 | Drop
+(1 row)
+
+SELECT id, title, description, payload FROM test ORDER BY id;
+ id |     title     |  description   |     payload      
+----+---------------+----------------+------------------
+  1 | Bear          | a fox          | {"kind": "fox"}
+  2 | Elk (updated) | a changed goat | {"kind": "goat"}
+  3 | Keep          | stay           | 
+(3 rows)
+

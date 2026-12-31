@@ -14,33 +14,41 @@ This project is incubating. It is a proof of concept: the API will change.
 ## What works
 
 - `pguana.extension` and `pguana.function`: arg names, defaults, volatility,
-  parallel safety, STRICT inference, and generated `CREATE FUNCTION` SQL.
+  parallel safety, STRICT inference, `_PG_init` via `.init`, raw SQL blocks via
+  `.sql` (with `.bootstrap`), and generated `CREATE FUNCTION` SQL.
+- Types: `bool`, `i16`, `i32`, `i64`, `f32`, `f64`, `[]const u8` (text),
+  `pguana.Text`, `pguana.Bytea`, `pguana.Uuid`, `pguana.Date`, `Time`,
+  `TimeTz`, `Timestamp`, `TimestampTz`, `Interval`, `Oid`, `Name`, `Char`,
+  `Json`, `Jsonb`, `Numeric`, `?T`, copied arrays `[]const T` and
+  `[]const ?T`, `pguana.SetOf(T)` (`RETURNS SETOF`) and `pguana.Table(Row)`
+  (`RETURNS TABLE`).
+- Custom types in the manifest's `.types`: `pguana.enumType(T, .{})`,
+  `pguana.composite(T, .{})`, `pguana.base(T, .{ .encode, .decode })`, and
+  `pguana.alias(T, .{ .sql, .parse, .format })`, with DDL generation.
+- Triggers: `pguana.Trigger`, `TriggerTuple`, and `TriggerResult` with an
+  injected `pguana.Trigger` parameter.
 - `pguana.raw`: PostgreSQL 18 server headers translated at build time.
   `pguana.guard.call` runs a fallible C call with a PostgreSQL exception frame
-  so errors unwind as Zig errors.
-- `pguana.allocator`: a `std.mem.Allocator` over `CurrentMemoryContext`,
-  using the NO_OOM palloc paths.
+  so errors unwind as Zig errors; hooks register through `_PG_init`.
+- `pguana.allocator`: a singleton `std.mem.Allocator` over
+  `CurrentMemoryContext` using the NO_OOM palloc paths.
 - `pguana.err.raise` and `raiseFmt`: SQLSTATE, message, detail, and hint
   carried through a Zig error return and re-raised at the boundary. The code
   type is `pg.sqlstate.SqlState`. Functions return ordinary `!T` error unions;
   any error becomes a PostgreSQL error at the boundary.
-- Arrays: `[]const T` and `[]const ?T` parameters and results map to `T[]`
-  (built-in element types), copied in and out.
-- `pguana.SetOf(T)` (`RETURNS SETOF`) and `pguana.Table(Row)` (`RETURNS TABLE`,
-  columns from the struct fields), built from a slice or an iterator.
-- `pguana.spi`: guarded connect and finish, typed bind parameters, `query`,
-  `exec`, `queryAs`, `row.get`, and `row.getByName`.
+- `pguana.spi`: guarded connect and finish, typed bind parameters and
+  `pguana.param`, `query`, `queryAs`, `exec`, `execRows`, `prepare`,
+  `row.get` and `row.getByName` (copied), `row.borrow` and `borrowByName`.
+- `pguana.txn.subtransaction(fn)` for work that rolls back without aborting
+  the outer transaction.
 - `pguana.tests` and `pguana.case`: in-backend tests, one transaction per
   case, with expected errors.
 - The `pguana` command, built on baskingspot/cli and talking to PostgreSQL
   through baskingspot/pg. The build helper wires it to the steps `zig build
   test`, `run`, `regress`, `start`, `stop`, `status`, and `install-pg`.
 
-Not implemented yet: custom types, triggers, aggregates, operators, casts,
-background workers, prepared statements, cursors, migrations, and packaging.
-There are two examples: `examples/hello` (scalars, SPI, errors, tests) and
-`examples/strings` (arrays, `SetOf`, `Table`), shaped like pgrx's examples and
-run by `just ci`.
+Not implemented yet: aggregates, operators, casts, background workers,
+cursors, migrations, and packaging.
 
 ## Requirements
 
@@ -59,8 +67,12 @@ zig build test         # host tests and in-backend tests in a fresh cluster
 zig build regress      # SQL regression tests from tests/regress
 ```
 
-The example extensions live in `examples/hello/src/root.zig` and
-`examples/strings/src/root.zig`.
+Examples are the end-to-end tests: `hello` (scalars, SPI, errors),
+`strings` and `srf` (text, arrays, set-returning functions), `arrays`,
+`errors` (details, hints, panics), `custom_types` (enum, composite, base,
+alias, scalars), `spi` (queries, parameters, prepared statements,
+subtransactions), `triggers`, `hooks` (`_PG_init` hooks), and `audit` (a
+trigger plus SPI audit log).
 
 ## Work on it
 

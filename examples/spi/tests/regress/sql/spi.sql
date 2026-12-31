@@ -1,0 +1,14 @@
+SELECT name FROM spi_return_query() WHERE name IN ('spi_example', 'pg_class') ORDER BY name;
+SELECT spi_query_random_id() BETWEEN 1 AND 3;
+SELECT spi_query_title('This is a test');
+SELECT spi_query_title('no such title');
+SELECT spi_query_by_id(1);
+SELECT spi_query_by_id(999);
+SELECT spi_title_count('I like%');
+SELECT spi_title_count('%');
+SELECT spi_insert_title('Inserted title');
+SELECT * FROM spi_insert_title2('Inserted title 2');
+SELECT spi_delete_titles('Inserted title%');
+SELECT spi_subtransaction_recover();
+SELECT spi_subtransaction_insert('Committed in subtransaction') > 0;
+SELECT title FROM spi_example WHERE title = 'Committed in subtransaction';
