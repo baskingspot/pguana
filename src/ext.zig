@@ -2,6 +2,7 @@
 //! defaults, comptime-validated SQL generation, and the C symbol exports.
 
 const std = @import("std");
+const Io = std.Io;
 const testing = std.testing;
 
 const raw = @import("pguana_raw");
@@ -147,7 +148,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         var optional = false;
         for (fn_info.param_types) |maybe_T| {
             const T = maybe_T orelse @compileError("pguana: generic parameters are not supported");
-            if (T == types.FnCall) continue;
+            if (types.isInjected(T)) continue;
             n += 1;
             if (@typeInfo(T) == .optional) optional = true;
         }
@@ -196,15 +197,16 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             inline for (info.param_types) |maybe_T| {
                 const T = maybe_T orelse
                     @compileError("pguana: generic parameters are not supported");
-                if (T != types.FnCall) {
+                if (!types.isInjected(T)) {
                     const a = arg_list[arg_index];
                     arg_index += 1;
                     if (arg_index > 1) out = out ++ ", ";
-                    out = out ++ sqlgen.quoteIdent(a.name) ++ " " ++ types.sqlType(T);
+                    out = out ++ sqlgen.quoteIdent(a.name);
+                    if (a.variadic) out = out ++ " VARIADIC";
+                    out = out ++ " " ++ types.sqlType(T);
                     if (a.default) |d| {
                         out = out ++ " DEFAULT " ++ d.text;
                     }
-                    if (a.variadic) out = out ++ " VARIADIC";
                 }
             }
             out = out ++ ") RETURNS " ++ types.returnClause(ret_zig);
@@ -232,8 +234,8 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             inline for (info.param_types, 0..) |maybe_T, i| {
                 const T = maybe_T orelse
                     @compileError("pguana: generic parameters are not supported");
-                if (T == types.FnCall) {
-                    call_args[i] = types.FnCall{ .raw = fcinfo };
+                if (comptime types.isInjected(T)) {
+                    call_args[i] = T.pguanaInject(fcinfo);
                 } else {
                     call_args[i] = try types.decodeArg(T, fcinfo, arg_index);
                     arg_index += 1;
@@ -270,11 +272,42 @@ fn magicFunc() callconv(.c) *const raw.Pg_magic_struct {
     return shim.pguana_magic();
 }
 
+pub const SqlBlock = struct {
+    text: []const u8,
+    name: ?[]const u8,
+    bootstrap: bool,
+};
+
+/// A raw SQL statement emitted in the generated extension script. Blocks with
+/// `.bootstrap = true` go before the generated functions; the rest go after
+/// them in manifest order.
+pub fn sql(comptime text: []const u8, comptime options: anytype) SqlBlock {
+    return .{
+        .text = text,
+        .name = optionOrDefault(?[]const u8, options, "name", null),
+        .bootstrap = optionOrDefault(bool, options, "bootstrap", false),
+    };
+}
+
 // ziglint-ignore: Z005 -- the public API name is pguana.extension, see docs/slop/api.md
 pub fn extension(comptime manifest: anytype) type {
     return struct {
+        fn writeSqlBlocks(writer: anytype, comptime bootstrap: bool) !void {
+            if (!@hasField(@TypeOf(manifest), "sql")) return;
+            const blocks = manifest.sql;
+            const info = @typeInfo(@TypeOf(blocks)).@"struct";
+            inline for (info.field_names) |fname| {
+                const block = @field(blocks, fname);
+                if (block.bootstrap == bootstrap) {
+                    try writer.writeAll(block.text);
+                    try writer.writeAll("\n\n");
+                }
+            }
+        }
+
         pub fn writeSchema(writer: anytype) !void {
             try writer.writeAll("-- pguana: generated, do not edit\n\n");
+            try writeSqlBlocks(writer, true);
             if (@hasField(@TypeOf(manifest), "functions")) {
                 const funcs = manifest.functions;
                 const info = @typeInfo(@TypeOf(funcs)).@"struct";
@@ -283,6 +316,17 @@ pub fn extension(comptime manifest: anytype) type {
                     const statement = comptime Desc.sqlSignature(key);
                     try writer.writeAll(statement);
                 }
+            }
+            try writeSqlBlocks(writer, false);
+        }
+
+        fn initWrapper() callconv(.c) void {
+            const init_fn = manifest.init;
+            const R = @typeInfo(@TypeOf(init_fn)).@"fn".return_type.?;
+            if (@typeInfo(R) == .error_union) {
+                init_fn() catch |e| err.rethrow(e);
+            } else {
+                init_fn();
             }
         }
 
@@ -296,6 +340,9 @@ pub fn extension(comptime manifest: anytype) type {
                         Desc.exportSymbols(key);
                     }
                 }
+                if (@hasField(@TypeOf(manifest), "init")) {
+                    @export(&initWrapper, .{ .name = "_PG_init" });
+                }
                 @export(&magicFunc, .{ .name = "Pg_magic_func" });
             }
         }
@@ -307,6 +354,25 @@ test "default renders literals" {
     try testing.expectEqualStrings("3", default(3).text);
     try testing.expectEqualStrings("NULL", default(null).text);
     try testing.expectEqualStrings("'it''s'", default("it's").text);
+}
+
+test "sql blocks are emitted around generated functions" {
+    const manifest_type = extension(.{
+        .functions = .{},
+        .sql = .{
+            sql("CREATE TABLE t ();", .{ .name = "t", .bootstrap = true }),
+            sql("CREATE TRIGGER tr AFTER INSERT ON t EXECUTE FUNCTION f();", .{}),
+        },
+    });
+    var buf: [1024]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buf);
+    try manifest_type.writeSchema(&writer);
+    const out = writer.buffered();
+    try testing.expect(std.mem.find(u8, out, "CREATE TABLE t ();") != null);
+    try testing.expect(std.mem.find(u8, out, "CREATE TRIGGER") != null);
+    const table_pos = std.mem.find(u8, out, "CREATE TABLE t ();").?;
+    const trigger_pos = std.mem.find(u8, out, "CREATE TRIGGER").?;
+    try testing.expect(table_pos < trigger_pos);
 }
 
 test "sqlType maps the scalar types" {

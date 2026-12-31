@@ -86,8 +86,8 @@ fn pickAbsolute(ctx: *Context, given: ?[]const u8, fallback: []const u8) ![]cons
 fn resolveName(ctx: *Context, root: []const u8, given: ?[]const u8) ![]const u8 {
     if (given) |name| return name;
     const io = ctx.io;
-    const alloc = ctx.arena;
-    const ext_dir = try path.join(alloc, &.{ root, "zig-out", "share", "extension" });
+    const arena = ctx.arena;
+    const ext_dir = try path.join(arena, &.{ root, "zig-out", "share", "extension" });
     var dir = Dir.openDirAbsolute(io, ext_dir, .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound, error.NotDir => {
             try helpers.report(ctx, "no extension control file under {s}; pass --name", .{ext_dir});
@@ -106,7 +106,7 @@ fn resolveName(ctx: *Context, root: []const u8, given: ?[]const u8) ![]const u8 
         count += 1;
         if (found == null) {
             const stem = entry.name[0 .. entry.name.len - ".control".len];
-            found = try alloc.dupe(u8, stem);
+            found = try arena.dupe(u8, stem);
         }
     }
     if (count == 1) return found.?;

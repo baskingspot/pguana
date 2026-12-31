@@ -37,10 +37,24 @@ pub const Bytea = struct {
 pub const FnCall = struct {
     raw: raw.FunctionCallInfo,
 
+    pub fn pguanaInject(fcinfo: raw.FunctionCallInfo) FnCall {
+        return .{ .raw = fcinfo };
+    }
+
     pub fn collation(self: FnCall) raw.Oid {
         return self.raw[0].fncollation;
     }
 };
+
+/// True when `T` is supplied by the wrapper rather than decoded from a SQL
+/// argument. A type opts in with `pub fn pguana_injected(fcinfo) T`.
+pub fn isInjected(comptime T: type) bool {
+    if (T == FnCall) return true;
+    return switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => @hasDecl(T, "pguanaInject"),
+        else => false,
+    };
+}
 
 fn isArrayType(comptime T: type) bool {
     const info = @typeInfo(T);
@@ -50,6 +64,12 @@ fn isArrayType(comptime T: type) bool {
 }
 
 fn sqlTypeComptime(comptime T: type) []const u8 {
+    switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => {
+            if (@hasDecl(T, "pguana_sql_name")) return T.pguana_sql_name;
+        },
+        else => {},
+    }
     if (T == void) return "void";
     if (T == bool) return "boolean";
     if (T == i16) return "smallint";
@@ -104,8 +124,8 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
 
         pub fn iterate(state: anytype) err.Error!Self {
             const State = @TypeOf(state);
-            const alloc = palloc.allocator;
-            const copy = alloc.create(State) catch |e| return err.record(e);
+            const gpa = palloc.allocator;
+            const copy = gpa.create(State) catch |e| return err.record(e);
             copy.* = state;
             const Fn = struct {
                 fn next(ctx: *anyopaque) err.Error!?T {
@@ -234,6 +254,12 @@ pub fn encodeDatum(comptime T: type, value: T) err.Error!raw.Datum {
     if (T == Text) return value.datum;
     if (T == Bytea) return value.datum;
     if (comptime isArrayType(T)) return encodeArray(T, value);
+    switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => {
+            if (@hasDecl(T, "pguanaToDatum")) return value.pguanaToDatum();
+        },
+        else => {},
+    }
     @compileError("pguana: cannot encode " ++ @typeName(T) ++ " as a datum");
 }
 
@@ -246,8 +272,8 @@ fn decodeArray(comptime T: type, d: raw.Datum) err.Error!T {
     var nelems: c_int = 0;
     shim.pguana_array_split(d, oidFor(Elem), &elems, &nulls, &nelems);
     const n: usize = @intCast(nelems);
-    const alloc = palloc.allocator;
-    const out = alloc.alloc(E, n) catch |e| return err.record(e);
+    const gpa = palloc.allocator;
+    const out = gpa.alloc(E, n) catch |e| return err.record(e);
     var i: usize = 0;
     while (i < n) : (i += 1) {
         if (comptime optional_elem) {
@@ -274,9 +300,9 @@ fn encodeArray(comptime T: type, items: T) err.Error!raw.Datum {
     var datums: []raw.Datum = &.{};
     var nulls: []bool = &.{};
     if (n > 0) {
-        const alloc = palloc.allocator;
-        datums = alloc.alloc(raw.Datum, n) catch |e| return err.record(e);
-        nulls = alloc.alloc(bool, n) catch |e| return err.record(e);
+        const gpa = palloc.allocator;
+        datums = gpa.alloc(raw.Datum, n) catch |e| return err.record(e);
+        nulls = gpa.alloc(bool, n) catch |e| return err.record(e);
     }
     for (items, 0..) |item, i| {
         if (comptime optional_elem) {

@@ -21,6 +21,7 @@ pub const default = ext.default;
 pub const extension = ext.extension;
 pub const function = ext.function;
 pub const Parallel = ext.Parallel;
+pub const sql = ext.sql;
 pub const sqlDefault = ext.sqlDefault;
 pub const Strict = ext.Strict;
 pub const Volatility = ext.Volatility;
