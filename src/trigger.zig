@@ -144,11 +144,11 @@ pub const Args = struct {
     items: ?[*]const ?[*:0]const u8,
     count: usize,
 
-    pub fn len(self: Args) usize {
+    pub fn len(self: *const Args) usize {
         return self.count;
     }
 
-    pub fn get(self: Args, index: usize) ?[]const u8 {
+    pub fn get(self: *const Args, index: usize) ?[]const u8 {
         if (index >= self.count) return null;
         const ptrs = self.items orelse return null;
         const p = ptrs[index] orelse return null;
@@ -168,7 +168,7 @@ pub const TriggerTuple = struct {
     };
 
     /// The raw datum and NULL flag for a 0-based column.
-    pub fn datum(self: TriggerTuple, col: usize) !Field {
+    pub fn datum(self: *const TriggerTuple, col: usize) !Field {
         const natts: usize = self.columnCount();
         if (col >= natts) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
@@ -180,21 +180,21 @@ pub const TriggerTuple = struct {
 
     /// Decode a 0-based column. `?T` returns null for a NULL column; a bare
     /// `T` raises `null_value_not_allowed`.
-    pub fn get(self: TriggerTuple, comptime T: type, col: usize) !T {
+    pub fn get(self: *const TriggerTuple, comptime T: type, col: usize) !T {
         const field = try self.datum(col);
         const oid = self.columnOid(col) orelse
             return err.raise(.internal_error, "column has no type OID", .{});
         return types.decodeChecked(T, field.datum, field.isnull, oid, custom.Empty);
     }
 
-    fn columnOid(self: TriggerTuple, col: usize) ?c.Oid {
+    fn columnOid(self: *const TriggerTuple, col: usize) ?c.Oid {
         if (col >= self.columnCount()) return null;
         const oid = shim.pguana_tupdesc_attr_typid(self.desc, @intCast(col));
         return if (oid == 0) null else oid;
     }
 
     /// Decode a column by name.
-    pub fn getByName(self: TriggerTuple, comptime T: type, name: []const u8) !T {
+    pub fn getByName(self: *const TriggerTuple, comptime T: type, name: []const u8) !T {
         const col = self.findColumn(name) orelse {
             return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
         };
@@ -203,7 +203,7 @@ pub const TriggerTuple = struct {
 
     /// Return a new tuple with a 0-based column replaced. `?T` with null sets
     /// the column to NULL. The new tuple is allocated in CurrentMemoryContext.
-    pub fn set(self: TriggerTuple, comptime T: type, col: usize, value: T) !TriggerTuple {
+    pub fn set(self: *const TriggerTuple, comptime T: type, col: usize, value: T) !TriggerTuple {
         const oid = self.columnOid(col) orelse
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         try types.checkOidWith(T, oid, custom.Empty);
@@ -212,13 +212,13 @@ pub const TriggerTuple = struct {
     }
 
     /// Return a new tuple with a column set to NULL.
-    pub fn setNull(self: TriggerTuple, col: usize) !TriggerTuple {
+    pub fn setNull(self: *const TriggerTuple, col: usize) !TriggerTuple {
         return self.modify(col, 0, true);
     }
 
     /// Return a new tuple with a named column replaced.
     pub fn setByName(
-        self: TriggerTuple,
+        self: *const TriggerTuple,
         comptime T: type,
         name: []const u8,
         value: T,
@@ -230,13 +230,13 @@ pub const TriggerTuple = struct {
     }
 
     /// Number of columns in the row, including dropped columns.
-    pub fn columnCount(self: TriggerTuple) usize {
+    pub fn columnCount(self: *const TriggerTuple) usize {
         return @intCast(shim.pguana_tupdesc_natts(self.desc));
     }
 
     /// Name of a 0-based column, or null when the column was dropped or the
     /// index is out of range.
-    pub fn columnName(self: TriggerTuple, col: usize) ?[]const u8 {
+    pub fn columnName(self: *const TriggerTuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(col)) orelse return null;
         return mem.span(name);
@@ -245,7 +245,7 @@ pub const TriggerTuple = struct {
     /// Render a 0-based column as text with its type's output function, or
     /// null for a NULL value. Dropped columns are null. The slice lives in
     /// CurrentMemoryContext until the next context reset.
-    pub fn columnText(self: TriggerTuple, col: usize) !?[]const u8 {
+    pub fn columnText(self: *const TriggerTuple, col: usize) !?[]const u8 {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
@@ -260,7 +260,7 @@ pub const TriggerTuple = struct {
     }
 
     /// Return a new tuple with a named column set to NULL.
-    pub fn setNullByName(self: TriggerTuple, name: []const u8) !TriggerTuple {
+    pub fn setNullByName(self: *const TriggerTuple, name: []const u8) !TriggerTuple {
         const col = self.findColumn(name) orelse {
             return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
         };
@@ -268,7 +268,7 @@ pub const TriggerTuple = struct {
     }
 
     /// Find the 0-based column index for a name.
-    pub fn findColumn(self: TriggerTuple, name: []const u8) ?usize {
+    pub fn findColumn(self: *const TriggerTuple, name: []const u8) ?usize {
         const natts = self.columnCount();
         var i: usize = 0;
         while (i < natts) : (i += 1) {
@@ -278,7 +278,7 @@ pub const TriggerTuple = struct {
         return null;
     }
 
-    fn modify(self: TriggerTuple, col: usize, value: c.Datum, is_null: bool) !TriggerTuple {
+    fn modify(self: *const TriggerTuple, col: usize, value: c.Datum, is_null: bool) !TriggerTuple {
         const natts: usize = self.columnCount();
         if (col >= natts) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});

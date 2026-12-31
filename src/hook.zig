@@ -179,7 +179,7 @@ pub const process_utility = struct {
 
         /// Forward to the previously installed hook, or to
         /// `standard_ProcessUtility` when there is none.
-        pub fn next(self: Args) void {
+        pub fn next(self: *const Args) void {
             if (previous) |prev| {
                 prev(
                     self.pstmt,
@@ -206,7 +206,7 @@ pub const process_utility = struct {
         }
 
         /// The utility statement's node tag, or null when there is none.
-        pub fn utilityTag(self: Args) ?UtilityTag {
+        pub fn utilityTag(self: *const Args) ?UtilityTag {
             if (self.pstmt == null) return null;
             const utility = self.pstmt[0].utilityStmt;
             if (utility == null) return null;
@@ -214,18 +214,18 @@ pub const process_utility = struct {
         }
 
         /// True when the current user is a superuser.
-        pub fn isSuperuser(_: Args) bool {
+        pub fn isSuperuser(_: *const Args) bool {
             return c.superuser();
         }
     };
 
     var previous: c.ProcessUtility_hook_type = null;
-    var active_hook: ?*const fn (Args) void = null;
+    var active_hook: ?*const fn (*const Args) void = null;
     var installed = false;
 
     /// Install or replace the handler. The first call captures the previous
     /// hook and chains to it from `Args.next`.
-    pub fn set(hook: *const fn (Args) void) void {
+    pub fn set(hook: *const fn (*const Args) void) void {
         active_hook = hook;
         if (!installed) {
             previous = c.ProcessUtility_hook;
@@ -265,7 +265,7 @@ pub const process_utility = struct {
         };
         var boundary = err.beginBoundary();
         if (active_hook) |hook| {
-            hook(args);
+            hook(&args);
             boundary.check();
         } else {
             args.next();
@@ -287,18 +287,18 @@ pub const post_parse_analyze = struct {
         jstate: hook_params[2].?,
 
         /// Forward to the previously installed hook, if any.
-        pub fn next(self: Args) void {
+        pub fn next(self: *const Args) void {
             if (previous) |prev| prev(self.pstate, self.query, self.jstate);
         }
 
         /// The analyzed query's statement kind, or null when there is no query.
-        pub fn commandType(self: Args) ?Command {
+        pub fn commandType(self: *const Args) ?Command {
             if (self.query == null) return null;
             return commandFromC(self.query[0].commandType);
         }
 
         /// True when the analyzed query has a `WHERE` clause in its jointree.
-        pub fn hasWhereClause(self: Args) bool {
+        pub fn hasWhereClause(self: *const Args) bool {
             if (self.query == null) return false;
             const jointree = self.query[0].jointree;
             return jointree != null and jointree[0].quals != null;
@@ -306,10 +306,10 @@ pub const post_parse_analyze = struct {
     };
 
     var previous: c.post_parse_analyze_hook_type = null;
-    var active_hook: ?*const fn (Args) void = null;
+    var active_hook: ?*const fn (*const Args) void = null;
     var installed = false;
 
-    pub fn set(hook: *const fn (Args) void) void {
+    pub fn set(hook: *const fn (*const Args) void) void {
         active_hook = hook;
         if (!installed) {
             previous = c.post_parse_analyze_hook;
@@ -338,7 +338,7 @@ pub const post_parse_analyze = struct {
         };
         var boundary = err.beginBoundary();
         if (active_hook) |hook| {
-            hook(args);
+            hook(&args);
             boundary.check();
         } else {
             args.next();

@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const c_allocator = std.heap.c_allocator;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -25,8 +26,6 @@ const debug = std.debug.runtime_safety;
 const ConnToken = if (debug) u64 else void;
 
 const DebugState = if (debug) struct {
-    const c_allocator = std.heap.c_allocator;
-
     var next_id: u64 = 0;
     var active: std.AutoHashMapUnmanaged(u64, void) = .empty;
 
@@ -257,7 +256,7 @@ pub fn Conn(comptime Registry: type) type {
 
         /// Execute a read-write statement that returns no rows (DML, DDL,
         /// utility) and return the number of rows affected.
-        pub fn exec(self: *Self, sql: []const u8, params: anytype) Error!u64 {
+        pub fn exec(self: *const Self, sql: []const u8, params: anytype) Error!u64 {
             _ = self;
             const status = try execute(Registry, sql, params, false);
             try checkStatus("SPI exec", status);
@@ -267,7 +266,7 @@ pub fn Conn(comptime Registry: type) type {
         /// Execute a read-write statement and return a cursor over its result
         /// rows. Use this for `INSERT ... RETURNING` and locking selects.
         pub fn execRows(
-            self: *Self,
+            self: *const Self,
             sql: []const u8,
             params: anytype,
         ) Error!Rows(Registry) {
@@ -284,7 +283,7 @@ pub fn Conn(comptime Registry: type) type {
 
         /// Execute a read-only query and return a cursor over the result.
         pub fn query(
-            self: *Self,
+            self: *const Self,
             sql: []const u8,
             params: anytype,
         ) Error!Rows(Registry) {
@@ -304,7 +303,7 @@ pub fn Conn(comptime Registry: type) type {
         /// Returns null when the query returns no rows; a NULL column raises
         /// unless `T` is optional.
         pub fn queryOne(
-            self: *Self,
+            self: *const Self,
             comptime T: type,
             sql: []const u8,
             params: anytype,
@@ -318,7 +317,7 @@ pub fn Conn(comptime Registry: type) type {
         /// Use this instead of `queryOne` when the query must see rows written
         /// earlier in the same backend call.
         pub fn execRowsOne(
-            self: *Self,
+            self: *const Self,
             comptime T: type,
             sql: []const u8,
             params: anytype,
@@ -331,7 +330,7 @@ pub fn Conn(comptime Registry: type) type {
         /// struct fields to result columns by name. The rows live in the memory
         /// context that was current before `connect`.
         pub fn queryAs(
-            self: *Self,
+            self: *const Self,
             comptime T: type,
             sql: []const u8,
             params: anytype,
@@ -344,7 +343,7 @@ pub fn Conn(comptime Registry: type) type {
         /// struct fields to result columns by name. Use this instead of `queryAs`
         /// when the query must see rows written earlier in the same backend call.
         pub fn execRowsAs(
-            self: *Self,
+            self: *const Self,
             comptime T: type,
             sql: []const u8,
             params: anytype,
@@ -409,7 +408,7 @@ pub fn Conn(comptime Registry: type) type {
         /// The plan lives in the SPI connection and is freed by `finish` or by
         /// `Stmt.free`.
         pub fn prepare(
-            self: *Self,
+            self: *const Self,
             sql: []const u8,
             comptime arg_types: anytype,
         ) Error!Stmt(Registry) {
@@ -548,14 +547,14 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-write and return the number of rows affected.
-        pub fn exec(self: *Self, params: anytype) Error!u64 {
+        pub fn exec(self: *const Self, params: anytype) Error!u64 {
             const status = try self.run(params, false);
             try checkStatus("SPI statement exec", status);
             return c.SPI_processed;
         }
 
         /// Execute the plan read-only and return a cursor over its result rows.
-        pub fn query(self: *Self, params: anytype) Error!Rows(Registry) {
+        pub fn query(self: *const Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, true);
             return makeRows(
                 Registry,
@@ -568,7 +567,7 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-write and return a cursor over its result rows.
-        pub fn execRows(self: *Self, params: anytype) Error!Rows(Registry) {
+        pub fn execRows(self: *const Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, false);
             return makeRows(
                 Registry,
@@ -584,33 +583,33 @@ pub fn Stmt(comptime Registry: type) type {
         /// row, copied into the memory context that was current before `connect`.
         /// Returns null when the plan returns no rows; a NULL column raises unless
         /// `T` is optional.
-        pub fn queryOne(self: *Self, comptime T: type, params: anytype) Error!One(T) {
+        pub fn queryOne(self: *const Self, comptime T: type, params: anytype) Error!One(T) {
             var rows = try self.query(params);
             return firstValue(Registry, T, &rows);
         }
 
         /// Execute the plan read-write and return the first column of its first
         /// row, copied into the memory context that was current before `connect`.
-        pub fn execRowsOne(self: *Self, comptime T: type, params: anytype) Error!One(T) {
+        pub fn execRowsOne(self: *const Self, comptime T: type, params: anytype) Error!One(T) {
             var rows = try self.execRows(params);
             return firstValue(Registry, T, &rows);
         }
 
         /// Execute the plan read-only and collect the rows into a slice of `T`,
         /// matching struct fields to columns by name.
-        pub fn queryAs(self: *Self, comptime T: type, params: anytype) Error![]T {
+        pub fn queryAs(self: *const Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.query(params);
             return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
         }
 
         /// Execute the plan read-write and collect the rows into a slice of `T`,
         /// matching struct fields to columns by name.
-        pub fn execRowsAs(self: *Self, comptime T: type, params: anytype) Error![]T {
+        pub fn execRowsAs(self: *const Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.execRows(params);
             return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
         }
 
-        fn run(self: *Self, params: anytype, read_only: bool) Error!c_int {
+        fn run(self: *const Self, params: anytype, read_only: bool) Error!c_int {
             assertConnLive(self.conn_id);
             if (comptime debug) {
                 if (self.freed) @panic("pguana: prepared statement used after free");
@@ -707,7 +706,7 @@ pub fn Rows(comptime Registry: type) type {
             return true;
         }
 
-        pub fn row(self: *Self) Row(Registry) {
+        pub fn row(self: *const Self) Row(Registry) {
             assertBatchLive(self.conn_id, self.batch);
             if (comptime debug) {
                 if (!self.row_valid) @panic("pguana: row() called without a current row");
@@ -736,7 +735,7 @@ pub fn Row(comptime Registry: type) type {
         /// Copy a 0-based column into the memory context that was current
         /// before `connect`, so it outlives the connection. A NULL column
         /// raises unless `T` is optional.
-        pub fn get(self: Self, comptime T: type, col: usize) Error!T {
+        pub fn get(self: *const Self, comptime T: type, col: usize) Error!T {
             const field = try self.readField(col);
             return decodeCopied(
                 Registry,
@@ -750,20 +749,20 @@ pub fn Row(comptime Registry: type) type {
 
         /// Copy a column by name into the memory context that was current before
         /// `connect`.
-        pub fn getByName(self: Self, comptime T: type, name: []const u8) Error!T {
+        pub fn getByName(self: *const Self, comptime T: type, name: []const u8) Error!T {
             return self.get(T, try self.findColumn(name));
         }
 
         /// Read a 0-based column without copying. A slice points into SPI memory
         /// and is valid only until the next SPI execution on the connection or
         /// `finish`; copy it with `get` to keep it longer.
-        pub fn borrow(self: Self, comptime T: type, col: usize) Error!T {
+        pub fn borrow(self: *const Self, comptime T: type, col: usize) Error!T {
             const field = try self.readField(col);
             return decodeColumn(Registry, T, field.datum, field.isnull, field.oid);
         }
 
         /// Borrow a column by name; same lifetime as `borrow`.
-        pub fn borrowByName(self: Self, comptime T: type, name: []const u8) Error!T {
+        pub fn borrowByName(self: *const Self, comptime T: type, name: []const u8) Error!T {
             return self.borrow(T, try self.findColumn(name));
         }
 
@@ -773,7 +772,7 @@ pub fn Row(comptime Registry: type) type {
             oid: c.Oid,
         };
 
-        fn readField(self: Self, col: usize) Error!Field {
+        fn readField(self: *const Self, col: usize) Error!Field {
             assertBatchLive(self.conn_id, self.batch);
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
@@ -803,7 +802,7 @@ pub fn Row(comptime Registry: type) type {
             };
         }
 
-        fn findColumn(self: Self, name: []const u8) Error!usize {
+        fn findColumn(self: *const Self, name: []const u8) Error!usize {
             assertBatchLive(self.conn_id, self.batch);
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});

@@ -241,7 +241,7 @@ pub const Reader = struct {
         return .{ .value = shim.pguana_wal_reader_current_lsn(self.state) };
     }
 
-    pub fn raw(self: *Reader) *c.XLogReaderState {
+    pub fn raw(self: *const Reader) *c.XLogReaderState {
         return self.state;
     }
 
@@ -300,19 +300,19 @@ pub const Record = struct {
     main_data: []const u8,
     token: ReaderToken,
 
-    pub fn maxBlockId(self: Record) ?u8 {
+    pub fn maxBlockId(self: *const Record) ?u8 {
         assertRecordLive(self.token);
         const max = shim.pguana_wal_record_max_block_id(self.state);
         if (max < 0) return null;
         return @intCast(max);
     }
 
-    pub fn block(self: Record, id: u8) ?BlockRef {
+    pub fn block(self: *const Record, id: u8) ?BlockRef {
         assertRecordLive(self.token);
         return buildBlock(self.state, id);
     }
 
-    pub fn blocks(self: Record) BlockIter {
+    pub fn blocks(self: *const Record) BlockIter {
         assertRecordLive(self.token);
         return .{
             .state = self.state,
@@ -324,7 +324,7 @@ pub const Record = struct {
 
     /// Restore the full-page image of block `block_id` into `out`.
     pub fn restoreImage(
-        self: Record,
+        self: *const Record,
         block_id: u8,
         out: *[page_size]u8,
     ) err.Error!void {
@@ -340,21 +340,21 @@ pub const Record = struct {
     }
 
     /// The resource manager name, or null for an unknown or custom id.
-    pub fn rmgrName(self: Record) ?[]const u8 {
+    pub fn rmgrName(self: *const Record) ?[]const u8 {
         const name = shim.pguana_rmgr_name(@intCast(self.rmid)) orelse return null;
         return mem.span(name);
     }
 
     /// The resource manager's record type name from `rm_identify`, or null
     /// when the resource manager has none.
-    pub fn recordType(self: Record) ?[]const u8 {
+    pub fn recordType(self: *const Record) ?[]const u8 {
         const name = shim.pguana_rmgr_identify(@intCast(self.rmid), self.info) orelse return null;
         return mem.span(name);
     }
 
     /// A human-readable description from `rm_desc`, copied into `allocator`.
     /// Returns an empty slice when the resource manager has no describer.
-    pub fn description(self: Record, allocator: Allocator) err.Error![]const u8 {
+    pub fn description(self: *const Record, allocator: Allocator) err.Error![]const u8 {
         assertRecordLive(self.token);
         const previous_context = palloc.currentContext();
         const scratch = self.desc_context;

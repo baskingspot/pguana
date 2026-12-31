@@ -228,7 +228,7 @@ pub const Ephemeral = struct {
         self.* = undefined;
     }
 
-    fn waitReady(self: *Ephemeral, ctx: *Context) !void {
+    fn waitReady(self: *const Ephemeral, ctx: *Context) !void {
         const io = ctx.io;
         const started_at: Io.Timestamp = .now(io, .awake);
         while (true) {
@@ -249,7 +249,7 @@ pub const Ephemeral = struct {
         }
     }
 
-    fn tryConnect(self: *Ephemeral, ctx: *Context) bool {
+    fn tryConnect(self: *const Ephemeral, ctx: *Context) bool {
         var failure: ?wire.Failure = null;
         defer {
             if (failure) |*info| info.deinit();

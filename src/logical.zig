@@ -80,21 +80,21 @@ pub const Context = struct {
         };
     }
 
-    pub fn options(self: *Context) Options {
+    pub fn options(self: *const Context) Options {
         const list = self.raw.output_plugin_options;
         return .{ .list = if (list == null) null else @ptrCast(list) };
     }
 
-    pub fn slotName(self: *Context) []const u8 {
+    pub fn slotName(self: *const Context) []const u8 {
         const name = shim.pguana_logical_slot_name(self.raw) orelse return "";
         return mem.span(name);
     }
 
-    pub fn memoryContext(self: *Context) palloc.MemoryContext {
+    pub fn memoryContext(self: *const Context) palloc.MemoryContext {
         return self.raw.context;
     }
 
-    pub fn allocator(self: *Context) Allocator {
+    pub fn allocator(self: *const Context) Allocator {
         return palloc.contextAllocator(self.raw.context);
     }
 
@@ -398,17 +398,17 @@ pub const Tuple = struct {
         unchanged_toast: bool,
     };
 
-    pub fn columnCount(self: Tuple) usize {
+    pub fn columnCount(self: *const Tuple) usize {
         return @intCast(shim.pguana_tupdesc_natts(self.desc));
     }
 
-    pub fn columnName(self: Tuple, col: usize) ?[]const u8 {
+    pub fn columnName(self: *const Tuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(col)) orelse return null;
         return mem.span(name);
     }
 
-    fn field(self: Tuple, col: usize) err.Error!Field {
+    fn field(self: *const Tuple, col: usize) err.Error!Field {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
@@ -424,18 +424,18 @@ pub const Tuple = struct {
         return .{ .datum = datum, .is_null = is_null, .unchanged_toast = unchanged };
     }
 
-    pub fn isNull(self: Tuple, col: usize) err.Error!bool {
+    pub fn isNull(self: *const Tuple, col: usize) err.Error!bool {
         return (try self.field(col)).is_null;
     }
 
-    pub fn isUnchangedToast(self: Tuple, col: usize) err.Error!bool {
+    pub fn isUnchangedToast(self: *const Tuple, col: usize) err.Error!bool {
         return (try self.field(col)).unchanged_toast;
     }
 
     /// Decode a 0-based column. `?T` returns null for a NULL column; a bare
     /// `T` raises `null_value_not_allowed`. An unchanged on-disk TOAST value
     /// raises `feature_not_supported`.
-    pub fn get(self: Tuple, comptime T: type, col: usize) err.Error!T {
+    pub fn get(self: *const Tuple, comptime T: type, col: usize) err.Error!T {
         const value = try self.field(col);
         if (value.unchanged_toast) {
             return err.raise(
@@ -451,7 +451,7 @@ pub const Tuple = struct {
         return types.decodeChecked(T, value.datum, value.is_null, oid, custom.Empty);
     }
 
-    pub fn getByName(self: Tuple, comptime T: type, name: []const u8) err.Error!T {
+    pub fn getByName(self: *const Tuple, comptime T: type, name: []const u8) err.Error!T {
         const natts = self.columnCount();
         var index: usize = 0;
         while (index < natts) : (index += 1) {
@@ -465,7 +465,7 @@ pub const Tuple = struct {
     /// Render a 0-based column as text with its type's output function, or
     /// null for NULL. The slice lives in the current memory context. An
     /// unchanged on-disk TOAST value raises `feature_not_supported`.
-    pub fn columnText(self: Tuple, col: usize) err.Error!?[]const u8 {
+    pub fn columnText(self: *const Tuple, col: usize) err.Error!?[]const u8 {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
@@ -496,7 +496,7 @@ pub const Change = struct {
     raw: *c.ReorderBufferChange,
     relation: Relation,
 
-    pub fn kind(self: Change) err.Error!ChangeKind {
+    pub fn kind(self: *const Change) err.Error!ChangeKind {
         return switch (shim.pguana_logical_change_action(self.raw)) {
             c.REORDER_BUFFER_CHANGE_INSERT => .insert,
             c.REORDER_BUFFER_CHANGE_UPDATE => .update,
@@ -505,29 +505,29 @@ pub const Change = struct {
         };
     }
 
-    pub fn lsn(self: Change) Lsn {
+    pub fn lsn(self: *const Change) Lsn {
         return .{ .value = shim.pguana_logical_change_lsn(self.raw) };
     }
 
-    pub fn originId(self: Change) u32 {
+    pub fn originId(self: *const Change) u32 {
         return shim.pguana_logical_change_origin(self.raw);
     }
 
     /// The OLD tuple for UPDATE and DELETE, when logged.
-    pub fn oldTuple(self: Change) ?Tuple {
+    pub fn oldTuple(self: *const Change) ?Tuple {
         const heap = shim.pguana_logical_change_old_tuple(self.raw);
         if (heap == null) return null;
         return .{ .heap = heap.?, .desc = self.relation.tableDesc() };
     }
 
     /// The NEW tuple for INSERT and UPDATE, when logged.
-    pub fn newTuple(self: Change) ?Tuple {
+    pub fn newTuple(self: *const Change) ?Tuple {
         const heap = shim.pguana_logical_change_new_tuple(self.raw);
         if (heap == null) return null;
         return .{ .heap = heap.?, .desc = self.relation.tableDesc() };
     }
 
-    pub fn relationLocator(self: Change) wal.RelFileLocator {
+    pub fn relationLocator(self: *const Change) wal.RelFileLocator {
         var spc_oid: u32 = 0;
         var db_oid: u32 = 0;
         var rel_number: u32 = 0;
@@ -539,7 +539,7 @@ pub const Change = struct {
         };
     }
 
-    pub fn truncateInfo(self: Change) TruncateInfo {
+    pub fn truncateInfo(self: *const Change) TruncateInfo {
         return .{ .raw = self.raw };
     }
 };

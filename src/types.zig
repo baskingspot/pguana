@@ -105,7 +105,7 @@ pub const Name = struct {
 
     pub const pguana_sql_name = "name";
 
-    pub fn bytes(self: Name) []const u8 {
+    pub fn bytes(self: *const Name) []const u8 {
         assert(self.data[name_data_len - 1] == 0);
         return mem.sliceTo(&self.data, 0);
     }
@@ -206,7 +206,7 @@ pub const AnyElement = struct {
 
     pub const pguana_sql_name = "anyelement";
 
-    pub fn get(self: AnyElement, comptime T: type) err.Error!T {
+    pub fn get(self: *const AnyElement, comptime T: type) err.Error!T {
         try checkOidWith(T, self.oid, custom.Empty);
         return decodeDatumWith(T, self.datum, self.oid, custom.Empty);
     }
@@ -219,7 +219,7 @@ pub const AnyElement = struct {
         };
     }
 
-    pub fn typeOid(self: AnyElement) c.Oid {
+    pub fn typeOid(self: *const AnyElement) c.Oid {
         return self.oid;
     }
 };
@@ -233,19 +233,19 @@ pub const AnyArray = struct {
 
     pub const pguana_sql_name = "anyarray";
 
-    pub fn len(self: AnyArray) usize {
+    pub fn len(self: *const AnyArray) usize {
         return @intCast(shim.pguana_array_len(self.datum));
     }
 
-    pub fn isEmpty(self: AnyArray) bool {
+    pub fn isEmpty(self: *const AnyArray) bool {
         return self.len() == 0;
     }
 
-    pub fn elementOid(self: AnyArray) c.Oid {
+    pub fn elementOid(self: *const AnyArray) c.Oid {
         return shim.pguana_array_element_type(self.array_oid);
     }
 
-    pub fn getAny(self: AnyArray, i: usize) err.Error!?AnyElement {
+    pub fn getAny(self: *const AnyArray, i: usize) err.Error!?AnyElement {
         var value: c.Datum = 0;
         var isnull: bool = true;
         if (!shim.pguana_array_get(self.datum, @intCast(i), &value, &isnull)) {
@@ -255,12 +255,12 @@ pub const AnyArray = struct {
         return .{ .datum = value, .oid = self.elementOid() };
     }
 
-    pub fn as(self: AnyArray, comptime T: type) err.Error!Array(T) {
+    pub fn as(self: *const AnyArray, comptime T: type) err.Error!Array(T) {
         try checkOidWith(T, shim.pguana_array_element_type(self.array_oid), custom.Empty);
         return .{ .datum = self.datum };
     }
 
-    pub fn get(self: AnyArray, comptime T: type, i: usize) err.Error!?T {
+    pub fn get(self: *const AnyArray, comptime T: type, i: usize) err.Error!?T {
         const view = try self.as(T);
         return view.get(i);
     }

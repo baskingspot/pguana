@@ -91,7 +91,7 @@ pub const Bench = struct {
         return true;
     }
 
-    pub fn keepAlive(self: *Bench, value: anytype) void {
+    pub fn keepAlive(self: *const Bench, value: anytype) void {
         _ = self;
         std.mem.doNotOptimizeAway(value);
     }
