@@ -4,7 +4,9 @@ Working notes for AI coding agents in baskingspot/pguana.
 
 ## What this is
 
-A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics. It is incubating: unstable, with no promises about its API.
+A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics. It is incubating: unstable, with no promises about its API. Targets Zig 0.17 and PostgreSQL 18+.
+
+The API design proposal is `docs/slop/api.md`; read it before changing the public shape.
 
 ## Environment
 
