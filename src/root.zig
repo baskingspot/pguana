@@ -1,10 +1,11 @@
 //! pguana: a toolkit for writing PostgreSQL extensions in Zig.
 //!
-//! `pguana.extension` declares the SQL surface: functions, generated schema,
-//! and the C symbols PostgreSQL loads. `pguana.raw` is the translated
+//! `pguana.extension` declares the SQL surface: functions, types, raw SQL
+//! blocks, and the C symbols PostgreSQL loads. `pguana.raw` is the translated
 //! PostgreSQL header surface; `pguana.guard.call` runs a fallible C call with
 //! an exception frame so errors unwind as Zig errors.
 
+const custom = @import("custom.zig");
 const ext = @import("ext.zig");
 const tests_mod = @import("tests.zig");
 const types = @import("types.zig");
@@ -14,8 +15,7 @@ pub const raw = @import("pguana_raw");
 /// `PG_VERSION_NUM` of the headers this extension was built against.
 pub const pg_version = raw.PG_VERSION_NUM;
 
-pub const err = @import("err.zig");
-pub const Error = err.Error;
+// Extension declaration.
 pub const arg = ext.arg;
 pub const default = ext.default;
 pub const extension = ext.extension;
@@ -25,6 +25,37 @@ pub const sql = ext.sql;
 pub const sqlDefault = ext.sqlDefault;
 pub const Strict = ext.Strict;
 pub const Volatility = ext.Volatility;
+
+// Custom types.
+pub const alias = custom.alias;
+pub const base = custom.base;
+pub const composite = custom.composite;
+pub const enumType = custom.enumType;
+
+// Value types.
+pub const Bytea = types.Bytea;
+pub const Char = types.Char;
+pub const Date = types.Date;
+pub const FnCall = types.FnCall;
+pub const Interval = types.Interval;
+pub const Json = types.Json;
+pub const Jsonb = types.Jsonb;
+pub const Name = types.Name;
+pub const Numeric = types.Numeric;
+pub const Oid = types.Oid;
+pub const SetOf = types.SetOf;
+pub const Table = types.Table;
+pub const Text = types.Text;
+pub const Time = types.Time;
+pub const TimeTz = types.TimeTz;
+pub const Timestamp = types.Timestamp;
+pub const TimestampTz = types.TimestampTz;
+pub const Uuid = types.Uuid;
+pub const sqlType = types.sqlType;
+
+// Runtime.
+pub const err = @import("err.zig");
+pub const Error = err.Error;
 pub const guard = @import("guard.zig");
 pub const mem = @import("mem.zig");
 pub const allocator = mem.allocator;
@@ -32,19 +63,27 @@ pub const contextAllocator = mem.contextAllocator;
 pub const currentContext = mem.currentContext;
 pub const MemoryContext = mem.MemoryContext;
 pub const panic = @import("panic.zig").panic;
+pub const txn = @import("txn.zig");
+
+// SPI.
 pub const spi = @import("spi.zig");
+pub const param = spi.param;
+pub const Param = spi.Param;
+pub const ParamKind = spi.ParamKind;
+
+// Triggers.
+pub const Trigger = @import("trigger.zig").Trigger;
+pub const TriggerResult = @import("trigger.zig").TriggerResult;
+pub const TriggerTuple = @import("trigger.zig").TriggerTuple;
+
+// Tests.
 pub const case = tests_mod.testCase;
 pub const tests = tests_mod.tests;
-pub const Bytea = types.Bytea;
-pub const FnCall = types.FnCall;
-pub const SetOf = types.SetOf;
-pub const sqlType = types.sqlType;
-pub const Table = types.Table;
-pub const Text = types.Text;
 
 test {
     _ = ext;
     _ = types;
+    _ = custom;
     _ = err;
     _ = @import("sqlgen.zig");
 }

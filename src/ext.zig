@@ -3,10 +3,12 @@
 
 const std = @import("std");
 const Io = std.Io;
+const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
 const raw = @import("pguana_raw");
 
+const custom = @import("custom.zig");
 const err = @import("err.zig");
 const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
@@ -172,6 +174,8 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
     };
 
     return struct {
+        const Self = @This();
+
         pub const call = impl;
         pub const fn_type = Fn;
         pub const arg_list = args;
@@ -186,7 +190,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             break :blk R;
         };
 
-        pub fn sqlSignature(comptime key: []const u8) []const u8 {
+        pub fn sqlSignatureWith(comptime key: []const u8, comptime Registry: type) []const u8 {
             @setEvalBranchQuota(100_000);
             const name = sql_name_override orelse key;
             var out: []const u8 = "CREATE FUNCTION ";
@@ -203,13 +207,13 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
                     if (arg_index > 1) out = out ++ ", ";
                     out = out ++ sqlgen.quoteIdent(a.name);
                     if (a.variadic) out = out ++ " VARIADIC";
-                    out = out ++ " " ++ types.sqlType(T);
+                    out = out ++ " " ++ types.sqlTypeWith(T, Registry);
                     if (a.default) |d| {
                         out = out ++ " DEFAULT " ++ d.text;
                     }
                 }
             }
-            out = out ++ ") RETURNS " ++ types.returnClause(ret_zig);
+            out = out ++ ") RETURNS " ++ types.returnClauseWith(ret_zig, Registry);
             out = out ++ "\nLANGUAGE C";
             out = out ++ switch (volatility_opt) {
                 .@"volatile" => " VOLATILE",
@@ -226,7 +230,14 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             return out;
         }
 
-        fn invoke(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+        pub fn sqlSignature(comptime key: []const u8) []const u8 {
+            return sqlSignatureWith(key, custom.Empty);
+        }
+
+        fn invokeWith(
+            fcinfo: raw.FunctionCallInfo,
+            comptime Registry: type,
+        ) err.Error!raw.Datum {
             const info = @typeInfo(fn_type).@"fn";
             const Tuple = std.meta.ArgsTuple(fn_type);
             var call_args: Tuple = undefined;
@@ -237,33 +248,47 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
                 if (comptime types.isInjected(T)) {
                     call_args[i] = T.pguanaInject(fcinfo);
                 } else {
-                    call_args[i] = try types.decodeArg(T, fcinfo, arg_index);
+                    call_args[i] = try types.decodeArgWith(T, fcinfo, arg_index, Registry);
                     arg_index += 1;
                 }
             }
             const R = info.return_type.?;
             if (@typeInfo(R) == .error_union) {
                 const value = @call(.auto, call, call_args) catch |e| return err.record(e);
-                return types.encodeReturn(@typeInfo(R).error_union.payload, fcinfo, value);
+                return types.encodeReturnWith(
+                    @typeInfo(R).error_union.payload,
+                    fcinfo,
+                    value,
+                    Registry,
+                );
             } else {
                 const value = @call(.auto, call, call_args);
-                return types.encodeReturn(R, fcinfo, value);
+                return types.encodeReturnWith(R, fcinfo, value, Registry);
             }
         }
 
-        fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
-            return invoke(fcinfo) catch |e| err.rethrow(e);
+        fn invoke(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+            return invokeWith(fcinfo, custom.Empty);
         }
 
-        fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
-            return shim.pguana_finfo();
+        pub fn exportSymbolsWith(comptime key: []const u8, comptime Registry: type) void {
+            const W = struct {
+                fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+                    return Self.invokeWith(fcinfo, Registry) catch |e| err.rethrow(e);
+                }
+
+                fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
+                    return shim.pguana_finfo();
+                }
+            };
+            comptime {
+                @export(&W.callWrapper, .{ .name = key });
+                @export(&W.finfoWrapper, .{ .name = "pg_finfo_" ++ key });
+            }
         }
 
         pub fn exportSymbols(comptime key: []const u8) void {
-            comptime {
-                @export(&callWrapper, .{ .name = key });
-                @export(&finfoWrapper, .{ .name = "pg_finfo_" ++ key });
-            }
+            return exportSymbolsWith(key, custom.Empty);
         }
     };
 }
@@ -291,6 +316,11 @@ pub fn sql(comptime text: []const u8, comptime options: anytype) SqlBlock {
 
 // ziglint-ignore: Z005 -- the public API name is pguana.extension, see docs/slop/api.md
 pub fn extension(comptime manifest: anytype) type {
+    const types_table = comptime blk: {
+        if (@hasField(@TypeOf(manifest), "types")) break :blk manifest.types;
+        break :blk @as(struct {}, .{});
+    };
+    const Registry = custom.Registry(types_table);
     return struct {
         fn writeSqlBlocks(writer: anytype, comptime bootstrap: bool) !void {
             if (!@hasField(@TypeOf(manifest), "sql")) return;
@@ -305,15 +335,29 @@ pub fn extension(comptime manifest: anytype) type {
             }
         }
 
+        fn writeTypes(writer: anytype) !void {
+            if (!@hasField(@TypeOf(manifest), "types")) return;
+            const tinfo = @typeInfo(@TypeOf(manifest.types)).@"struct";
+            inline for (.{ custom.Kind.@"enum", custom.Kind.base, custom.Kind.composite }) |want| {
+                inline for (tinfo.field_names) |key| {
+                    const Desc = @field(manifest.types, key);
+                    if (Desc.kind == want) {
+                        try Desc.writeDdl(key, Registry, writer);
+                    }
+                }
+            }
+        }
+
         pub fn writeSchema(writer: anytype) !void {
             try writer.writeAll("-- pguana: generated, do not edit\n\n");
             try writeSqlBlocks(writer, true);
+            try writeTypes(writer);
             if (@hasField(@TypeOf(manifest), "functions")) {
                 const funcs = manifest.functions;
                 const info = @typeInfo(@TypeOf(funcs)).@"struct";
                 inline for (info.field_names) |key| {
                     const Desc = @field(funcs, key);
-                    const statement = comptime Desc.sqlSignature(key);
+                    const statement = comptime Desc.sqlSignatureWith(key, Registry);
                     try writer.writeAll(statement);
                 }
             }
@@ -332,12 +376,21 @@ pub fn extension(comptime manifest: anytype) type {
 
         pub fn exportAll() void {
             comptime {
+                if (@hasField(@TypeOf(manifest), "types")) {
+                    const tinfo = @typeInfo(@TypeOf(manifest.types)).@"struct";
+                    for (tinfo.field_names) |key| {
+                        const Desc = @field(manifest.types, key);
+                        if (@hasDecl(Desc, "exportSymbols")) {
+                            Desc.exportSymbols(key);
+                        }
+                    }
+                }
                 if (@hasField(@TypeOf(manifest), "functions")) {
                     const funcs = manifest.functions;
                     const info = @typeInfo(@TypeOf(funcs)).@"struct";
                     for (info.field_names) |key| {
                         const Desc = @field(funcs, key);
-                        Desc.exportSymbols(key);
+                        Desc.exportSymbolsWith(key, Registry);
                     }
                 }
                 if (@hasField(@TypeOf(manifest), "init")) {
@@ -347,6 +400,10 @@ pub fn extension(comptime manifest: anytype) type {
             }
         }
     };
+}
+
+fn expectContains(haystack: []const u8, needle: []const u8) !void {
+    try testing.expect(std.mem.find(u8, haystack, needle) != null);
 }
 
 test "default renders literals" {
@@ -380,4 +437,81 @@ test "sqlType maps the scalar types" {
     try testing.expectEqualStrings("integer", types.sqlType(i32));
     try testing.expectEqualStrings("integer", types.sqlType(?i32));
     try testing.expectEqualStrings("bytea", types.sqlType(types.Bytea));
+    try testing.expectEqualStrings("uuid", types.sqlType(types.Uuid));
+    try testing.expectEqualStrings("date", types.sqlType(types.Date));
+    try testing.expectEqualStrings("time", types.sqlType(types.Time));
+    try testing.expectEqualStrings("timetz", types.sqlType(types.TimeTz));
+    try testing.expectEqualStrings("timestamp", types.sqlType(types.Timestamp));
+    try testing.expectEqualStrings("timestamptz", types.sqlType(types.TimestampTz));
+    try testing.expectEqualStrings("interval", types.sqlType(types.Interval));
+    try testing.expectEqualStrings("oid", types.sqlType(types.Oid));
+    try testing.expectEqualStrings("name", types.sqlType(types.Name));
+    try testing.expectEqualStrings("\"char\"", types.sqlType(types.Char));
+    try testing.expectEqualStrings("json", types.sqlType(types.Json));
+    try testing.expectEqualStrings("jsonb", types.sqlType(types.Jsonb));
+    try testing.expectEqualStrings("numeric", types.sqlType(types.Numeric));
+    try testing.expectEqualStrings("uuid[]", types.sqlType([]const types.Uuid));
+}
+
+test "custom types emit DDL before functions" {
+    const Mood = enum { sad, happy };
+    const Point = struct { x: f64, y: i32 };
+    const Tag = struct {
+        const Self = @This();
+
+        raw: u64,
+        pub fn encode(self: Self, allocator: Allocator) ![]u8 {
+            _ = self;
+            return allocator.alloc(u8, 0);
+        }
+        pub fn decode(bytes: []const u8) !Self {
+            _ = bytes;
+            return .{ .raw = 0 };
+        }
+    };
+    const Impl = struct {
+        fn advance(m: Mood) Mood {
+            return m;
+        }
+        fn shift(p: Point, dx: f64) Point {
+            return .{ .x = p.x + dx, .y = p.y };
+        }
+        fn bump(t: Tag) Tag {
+            return t;
+        }
+    };
+    const manifest = extension(.{
+        .types = .{
+            .mood = custom.enumType(Mood, .{}),
+            .point = custom.composite(Point, .{}),
+            .tag = custom.base(Tag, .{
+                .encode = Tag.encode,
+                .decode = Tag.decode,
+            }),
+        },
+        .functions = .{
+            .advance = function(Impl.advance, .{ .args = .{"m"} }),
+            .shift = function(Impl.shift, .{ .args = .{ "p", "dx" } }),
+            .bump = function(Impl.bump, .{ .args = .{"t"} }),
+        },
+    });
+    var buf: [8192]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buf);
+    try manifest.writeSchema(&writer);
+    const out = writer.buffered();
+    try expectContains(out, "CREATE TYPE \"mood\" AS ENUM ('sad', 'happy');");
+    try expectContains(out, "CREATE TYPE \"point\" AS (\"x\" double precision, \"y\" integer);");
+    try expectContains(out, "CREATE TYPE \"tag\";");
+    try expectContains(out, "CREATE FUNCTION \"tag_in\"(cstring) RETURNS \"tag\"");
+    try expectContains(out, "AS 'MODULE_PATHNAME', 'tag_in';");
+    try expectContains(out, "INTERNALLENGTH = variable");
+    try expectContains(out, "CREATE FUNCTION \"advance\"(\"m\" mood) RETURNS mood");
+    try expectContains(
+        out,
+        "CREATE FUNCTION \"shift\"(\"p\" point, \"dx\" double precision) RETURNS point",
+    );
+    try expectContains(out, "CREATE FUNCTION \"bump\"(\"t\" tag) RETURNS tag");
+    const tag_pos = std.mem.find(u8, out, "CREATE TYPE \"tag\";").?;
+    const fn_pos = std.mem.find(u8, out, "CREATE FUNCTION \"advance\"").?;
+    try testing.expect(tag_pos < fn_pos);
 }

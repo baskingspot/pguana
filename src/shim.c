@@ -9,9 +9,12 @@
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "varatt.h"
+#include "access/heapam.h"
+#include "access/htup_details.h"
 #include "executor/spi.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/date.h"
 #include "utils/elog.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
@@ -73,6 +76,203 @@ Datum pguana_make_bytea(const char *data, int len) {
         memcpy(VARDATA(b), data, (Size) len);
     }
     return PointerGetDatum(b);
+}
+
+int pguana_arg_cstring_bytes(FunctionCallInfo fcinfo, int i, const char **out) {
+    const char *s = DatumGetCString(fcinfo->args[i].value);
+    *out = s;
+    return (int) strlen(s);
+}
+
+int pguana_arg_stringinfo_bytes(FunctionCallInfo fcinfo, int i, const char **out) {
+    StringInfo buf = (StringInfo) DatumGetPointer(fcinfo->args[i].value);
+    int remaining = buf->len - buf->cursor;
+    *out = buf->data + buf->cursor;
+    buf->cursor = buf->len;
+    return remaining;
+}
+
+Datum pguana_make_cstring(const char *data, int len) {
+    char *s = (char *) palloc((Size) len + 1);
+    if (len > 0) {
+        memcpy(s, data, (Size) len);
+    }
+    s[len] = '\0';
+    return CStringGetDatum(s);
+}
+
+/* --- scalar datum helpers ---------------------------------------------- */
+
+void pguana_uuid_get(Datum d, uint8_t *out) {
+    memcpy(out, DatumGetPointer(d), 16);
+}
+
+Datum pguana_uuid_make(const uint8_t *bytes) {
+    uint8_t *p = (uint8_t *) palloc(16);
+    memcpy(p, bytes, 16);
+    return PointerGetDatum(p);
+}
+
+void pguana_interval_get(Datum d, int64 *time, int32 *day, int32 *month) {
+    Interval *v = (Interval *) DatumGetPointer(d);
+    *time = v->time;
+    *day = v->day;
+    *month = v->month;
+}
+
+Datum pguana_interval_make(int64 time, int32 day, int32 month) {
+    Interval *v = (Interval *) palloc(sizeof(Interval));
+    v->time = time;
+    v->day = day;
+    v->month = month;
+    return PointerGetDatum(v);
+}
+
+void pguana_timetz_get(Datum d, int64 *time, int32 *zone) {
+    TimeTzADT *v = (TimeTzADT *) DatumGetPointer(d);
+    *time = v->time;
+    *zone = v->zone;
+}
+
+Datum pguana_timetz_make(int64 time, int32 zone) {
+    TimeTzADT *v = (TimeTzADT *) palloc(sizeof(TimeTzADT));
+    v->time = time;
+    v->zone = zone;
+    return PointerGetDatum(v);
+}
+
+void pguana_name_get(Datum d, char *out) {
+    Name n = DatumGetName(d);
+    memcpy(out, NameStr(*n), NAMEDATALEN);
+}
+
+Datum pguana_name_make(const char *data) {
+    Name n = (Name) palloc0(NAMEDATALEN);
+    memcpy(NameStr(*n), data, NAMEDATALEN);
+    return NameGetDatum(n);
+}
+
+/* --- type I/O through PostgreSQL's catalog functions ------------------- */
+
+int pguana_type_output_text(Datum d, Oid typid, const char **out) {
+    Oid typoutput;
+    bool typisvarlena;
+    getTypeOutputInfo(typid, &typoutput, &typisvarlena);
+    char *text = OidOutputFunctionCall(typoutput, d);
+    *out = text;
+    return (int) strlen(text);
+}
+
+Datum pguana_type_input_text(Oid typid, const char *data, int len) {
+    Oid typinput;
+    Oid typioparam;
+    getTypeInputInfo(typid, &typinput, &typioparam);
+    char *buf = (char *) palloc((Size) len + 1);
+    if (len > 0) {
+        memcpy(buf, data, (Size) len);
+    }
+    buf[len] = '\0';
+    return OidInputFunctionCall(typinput, buf, typioparam, -1);
+}
+
+/* --- type OID resolution from the executing function's catalog entry --- */
+
+Oid pguana_fn_arg_type(FunctionCallInfo fcinfo, int argnum) {
+    if (fcinfo == NULL || fcinfo->flinfo == NULL) {
+        return InvalidOid;
+    }
+    Oid oid = get_fn_expr_argtype(fcinfo->flinfo, argnum);
+    if (!OidIsValid(oid) && OidIsValid(fcinfo->flinfo->fn_oid)) {
+        Oid *argtypes = NULL;
+        int nargs = 0;
+        get_func_signature(fcinfo->flinfo->fn_oid, &argtypes, &nargs);
+        if (argnum >= 0 && argnum < nargs) {
+            oid = argtypes[argnum];
+        }
+        if (argtypes != NULL) {
+            pfree(argtypes);
+        }
+    }
+    return oid;
+}
+
+Oid pguana_fn_ret_type(FunctionCallInfo fcinfo) {
+    if (fcinfo == NULL || fcinfo->flinfo == NULL) {
+        return InvalidOid;
+    }
+    Oid oid = get_fn_expr_rettype(fcinfo->flinfo);
+    if (!OidIsValid(oid) && OidIsValid(fcinfo->flinfo->fn_oid)) {
+        oid = get_func_rettype(fcinfo->flinfo->fn_oid);
+    }
+    return oid;
+}
+
+Oid pguana_array_element_type(Oid array_oid) {
+    return get_element_type(array_oid);
+}
+
+/* --- composite datums -------------------------------------------------- */
+
+void pguana_composite_deform(
+    Datum d,
+    Datum **values,
+    bool **nulls,
+    Oid **types,
+    int *natts
+) {
+    HeapTupleHeader td = DatumGetHeapTupleHeader(d);
+    Oid type_id = HeapTupleHeaderGetTypeId(td);
+    int32 typmod = HeapTupleHeaderGetTypMod(td);
+    TupleDesc tupdesc = lookup_rowtype_tupdesc(type_id, typmod);
+    int n = tupdesc->natts;
+
+    Datum *vals = (Datum *) palloc(sizeof(Datum) * (Size) n);
+    bool *nulls_arr = (bool *) palloc(sizeof(bool) * (Size) n);
+    Oid *types_arr = (Oid *) palloc(sizeof(Oid) * (Size) n);
+
+    HeapTupleData tmptup;
+    memset(&tmptup, 0, sizeof(tmptup));
+    tmptup.t_len = HeapTupleHeaderGetDatumLength(td);
+    ItemPointerSetInvalid(&tmptup.t_self);
+    tmptup.t_tableOid = InvalidOid;
+    tmptup.t_data = td;
+    heap_deform_tuple(&tmptup, tupdesc, vals, nulls_arr);
+
+    for (int i = 0; i < n; i++) {
+        types_arr[i] = TupleDescAttr(tupdesc, i)->atttypid;
+    }
+    ReleaseTupleDesc(tupdesc);
+
+    *values = vals;
+    *nulls = nulls_arr;
+    *types = types_arr;
+    *natts = n;
+}
+
+void pguana_composite_field_types(Oid typid, Oid **types, int *natts) {
+    TupleDesc tupdesc = lookup_rowtype_tupdesc(typid, -1);
+    int n = tupdesc->natts;
+    Oid *types_arr = (Oid *) palloc(sizeof(Oid) * (Size) n);
+    for (int i = 0; i < n; i++) {
+        types_arr[i] = TupleDescAttr(tupdesc, i)->atttypid;
+    }
+    ReleaseTupleDesc(tupdesc);
+    *types = types_arr;
+    *natts = n;
+}
+
+Datum pguana_composite_make(Oid typid, const Datum *values, const bool *nulls, int n) {
+    TupleDesc tupdesc = lookup_rowtype_tupdesc(typid, -1);
+    if (tupdesc->natts != n) {
+        ReleaseTupleDesc(tupdesc);
+        ereport(ERROR, (
+            errcode(ERRCODE_DATATYPE_MISMATCH),
+            errmsg("pguana: composite field count does not match the SQL type")
+        ));
+    }
+    HeapTuple tuple = heap_form_tuple(tupdesc, (Datum *) values, (bool *) nulls);
+    ReleaseTupleDesc(tupdesc);
+    return HeapTupleGetDatum(tuple);
 }
 
 /* --- the error slot ---------------------------------------------------- */
@@ -258,6 +458,10 @@ void pguana_srf_begin(FunctionCallInfo fcinfo, void **store, void **desc) {
 
 int pguana_srf_ncols(void *desc) {
     return ((TupleDesc) desc)->natts;
+}
+
+Oid pguana_srf_column_type(void *desc, int i) {
+    return TupleDescAttr((TupleDesc) desc, i)->atttypid;
 }
 
 void pguana_srf_put(void *store, void *desc, const Datum *values, const bool *nulls) {

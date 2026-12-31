@@ -6,6 +6,7 @@ const mem = std.mem;
 
 const raw = @import("pguana_raw");
 
+const custom = @import("custom.zig");
 const err = @import("err.zig");
 const palloc = @import("mem.zig");
 const shim = @import("shim.zig");
@@ -32,6 +33,121 @@ pub const Bytea = struct {
         return ptr[0..@intCast(len)];
     }
 };
+
+/// A UUID stored as 16 bytes by reference.
+pub const Uuid = struct {
+    bytes: [16]u8,
+
+    pub const pguana_sql_name = "uuid";
+
+    pub fn fromBytes(bytes: [16]u8) Uuid {
+        return .{ .bytes = bytes };
+    }
+};
+
+/// PostgreSQL `date`: days since 2000-01-01.
+pub const Date = struct {
+    days: i32,
+
+    pub const pguana_sql_name = "date";
+};
+
+/// PostgreSQL `time`: microseconds since midnight.
+pub const Time = struct {
+    micros: i64,
+
+    pub const pguana_sql_name = "time";
+};
+
+/// PostgreSQL `timetz`: time of day and numeric zone offset in seconds.
+pub const TimeTz = struct {
+    time: i64,
+    zone: i32,
+
+    pub const pguana_sql_name = "timetz";
+};
+
+/// PostgreSQL `timestamp`: microseconds since 2000-01-01.
+pub const Timestamp = struct {
+    micros: i64,
+
+    pub const pguana_sql_name = "timestamp";
+};
+
+/// PostgreSQL `timestamptz`: microseconds since 2000-01-01 UTC.
+pub const TimestampTz = struct {
+    micros: i64,
+
+    pub const pguana_sql_name = "timestamptz";
+};
+
+/// PostgreSQL `interval`, in PostgreSQL's months/days/microseconds split.
+pub const Interval = struct {
+    time: i64,
+    day: i32,
+    month: i32,
+
+    pub const pguana_sql_name = "interval";
+};
+
+/// PostgreSQL `oid`, distinct from `u32` in signatures.
+pub const Oid = struct {
+    value: u32,
+
+    pub const pguana_sql_name = "oid";
+};
+
+/// PostgreSQL `name`: up to 63 bytes plus a NUL terminator.
+pub const name_data_len = 64;
+
+pub const Name = struct {
+    data: [name_data_len]u8,
+
+    pub const pguana_sql_name = "name";
+
+    pub fn bytes(self: Name) []const u8 {
+        var n: usize = 0;
+        while (n < name_data_len and self.data[n] != 0) : (n += 1) {}
+        return self.data[0..n];
+    }
+
+    pub fn fromBytes(text: []const u8) Name {
+        var out: Name = .{ .data = @splat(0) };
+        const n = @min(text.len, name_data_len - 1);
+        @memcpy(out.data[0..n], text[0..n]);
+        return out;
+    }
+};
+
+/// PostgreSQL `"char"`, the one-byte internal character type.
+pub const Char = struct {
+    value: u8,
+
+    pub const pguana_sql_name = "\"char\"";
+};
+
+fn DatumView(comptime oid_const: c_int, comptime sql_name: []const u8) type {
+    return struct {
+        const Self = @This();
+
+        datum: raw.Datum,
+
+        pub const pguana_sql_name = sql_name;
+
+        pub fn bytes(self: Self) []const u8 {
+            var ptr: [*]const u8 = undefined;
+            const len = shim.pguana_type_output_text(self.datum, @intCast(oid_const), &ptr);
+            return ptr[0..@intCast(len)];
+        }
+    };
+}
+
+/// PostgreSQL `json` as a borrowed datum view; `.bytes()` returns the text.
+pub const Json = DatumView(raw.JSONOID, "json");
+/// PostgreSQL `jsonb` as a borrowed datum view; `.bytes()` returns canonical text.
+pub const Jsonb = DatumView(raw.JSONBOID, "jsonb");
+/// PostgreSQL `numeric` as a borrowed datum view; `.bytes()` returns decimal text.
+pub const Numeric = DatumView(raw.NUMERICOID, "numeric");
 
 /// An injected parameter holding the raw function-call info.
 pub const FnCall = struct {
@@ -63,10 +179,11 @@ fn isArrayType(comptime T: type) bool {
     return p.size == .slice and p.child != u8;
 }
 
-fn sqlTypeComptime(comptime T: type) []const u8 {
+fn sqlTypeComptimeWith(comptime T: type, comptime Registry: type) []const u8 {
     switch (@typeInfo(T)) {
         .@"struct", .@"enum", .@"union", .@"opaque" => {
             if (@hasDecl(T, "pguana_sql_name")) return T.pguana_sql_name;
+            if (comptime Registry.has(T)) return Registry.sqlName(T);
         },
         else => {},
     }
@@ -82,19 +199,23 @@ fn sqlTypeComptime(comptime T: type) []const u8 {
     if (T == Bytea) return "bytea";
     if (T == FnCall) @compileError("pguana: FnCall has no SQL type");
     const info = @typeInfo(T);
-    if (info == .optional) return sqlTypeComptime(info.optional.child);
+    if (info == .optional) return sqlTypeComptimeWith(info.optional.child, Registry);
     if (info == .pointer) {
         const p = info.pointer;
         if (p.size == .slice) {
             if (p.child == u8) return "text";
-            return sqlTypeComptime(p.child) ++ "[]";
+            return sqlTypeComptimeWith(p.child, Registry) ++ "[]";
         }
     }
     @compileError("pguana: no SQL type for " ++ @typeName(T));
 }
 
+pub fn sqlTypeWith(comptime T: type, comptime Registry: type) []const u8 {
+    return comptime sqlTypeComptimeWith(T, Registry);
+}
+
 pub fn sqlType(comptime T: type) []const u8 {
-    return comptime sqlTypeComptime(T);
+    return sqlTypeWith(T, custom.Empty);
 }
 
 pub const SrfKind = enum { setof, table };
@@ -125,7 +246,7 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
         pub fn iterate(state: anytype) err.Error!Self {
             const State = @TypeOf(state);
             const gpa = palloc.allocator;
-            const copy = gpa.create(State) catch |e| return err.record(e);
+            const copy = try gpa.create(State);
             copy.* = state;
             const Fn = struct {
                 fn next(ctx: *anyopaque) err.Error!?T {
@@ -170,22 +291,26 @@ pub fn isSrf(comptime T: type) bool {
 }
 
 /// The text after `RETURNS` in a generated `CREATE FUNCTION`.
-pub fn returnClause(comptime T: type) []const u8 {
+pub fn returnClauseWith(comptime T: type, comptime Registry: type) []const u8 {
     return comptime blk: {
         @setEvalBranchQuota(100_000);
         if (isSrf(T)) {
             const row_type = T.pguana_row;
-            if (T.pguana_srf == .setof) break :blk "SETOF " ++ sqlType(row_type);
+            if (T.pguana_srf == .setof) break :blk "SETOF " ++ sqlTypeWith(row_type, Registry);
             var out: []const u8 = "TABLE (";
             const info = @typeInfo(row_type).@"struct";
             for (info.field_names, info.field_types, 0..) |fname, ftype, i| {
                 if (i > 0) out = out ++ ", ";
-                out = out ++ sqlgen.quoteIdent(fname) ++ " " ++ sqlType(ftype);
+                out = out ++ sqlgen.quoteIdent(fname) ++ " " ++ sqlTypeWith(ftype, Registry);
             }
             break :blk out ++ ")";
         }
-        break :blk sqlType(T);
+        break :blk sqlTypeWith(T, Registry);
     };
+}
+
+pub fn returnClause(comptime T: type) []const u8 {
+    return returnClauseWith(T, custom.Empty);
 }
 
 pub fn oidFor(comptime T: type) raw.Oid {
@@ -197,18 +322,54 @@ pub fn oidFor(comptime T: type) raw.Oid {
     if (T == f64) return @intCast(raw.FLOAT8OID);
     if (T == []const u8 or T == Text) return @intCast(raw.TEXTOID);
     if (T == Bytea) return @intCast(raw.BYTEAOID);
+    if (T == Uuid) return @intCast(raw.UUIDOID);
+    if (T == Date) return @intCast(raw.DATEOID);
+    if (T == Time) return @intCast(raw.TIMEOID);
+    if (T == TimeTz) return @intCast(raw.TIMETZOID);
+    if (T == Timestamp) return @intCast(raw.TIMESTAMPOID);
+    if (T == TimestampTz) return @intCast(raw.TIMESTAMPTZOID);
+    if (T == Interval) return @intCast(raw.INTERVALOID);
+    if (T == Oid) return @intCast(raw.OIDOID);
+    if (T == Name) return @intCast(raw.NAMEOID);
+    if (T == Char) return @intCast(raw.CHAROID);
+    if (T == Json) return @intCast(raw.JSONOID);
+    if (T == Jsonb) return @intCast(raw.JSONBOID);
+    if (T == Numeric) return @intCast(raw.NUMERICOID);
     const info = @typeInfo(T);
     if (info == .optional) return oidFor(info.optional.child);
     if (comptime isArrayType(T)) return shim.pguana_array_oid(oidFor(info.pointer.child));
     @compileError("pguana: no parameter OID for " ++ @typeName(T));
 }
 
-pub fn decodeArg(comptime T: type, fcinfo: raw.FunctionCallInfo, idx: c_int) err.Error!T {
+fn needsOid(comptime T: type, comptime Registry: type) bool {
+    if (comptime Registry.has(T)) return true;
+    const info = @typeInfo(T);
+    if (info == .optional) return needsOid(info.optional.child, Registry);
+    if (info == .pointer) {
+        const p = info.pointer;
+        if (p.size == .slice and p.child != u8) {
+            const child = p.child;
+            const elem = if (@typeInfo(child) == .optional)
+                @typeInfo(child).optional.child
+            else
+                child;
+            return needsOid(elem, Registry);
+        }
+    }
+    return false;
+}
+
+pub fn decodeArgWith(
+    comptime T: type,
+    fcinfo: raw.FunctionCallInfo,
+    idx: c_int,
+    comptime Registry: type,
+) err.Error!T {
     if (T == FnCall) return .{ .raw = fcinfo };
     const info = @typeInfo(T);
     if (info == .optional) {
         if (shim.pguana_arg_isnull(fcinfo, idx)) return null;
-        return decodeArg(info.optional.child, fcinfo, idx);
+        return decodeArgWith(info.optional.child, fcinfo, idx, Registry);
     }
     if (shim.pguana_arg_isnull(fcinfo, idx)) {
         var buf: [64]u8 = undefined;
@@ -219,16 +380,68 @@ pub fn decodeArg(comptime T: type, fcinfo: raw.FunctionCallInfo, idx: c_int) err
         ) catch "argument is NULL";
         return err.raise(.invalid_parameter_value, message, .{});
     }
-    return decodeDatum(T, shim.pguana_arg_value(fcinfo, idx));
+    const oid: raw.Oid = if (comptime needsOid(T, Registry))
+        shim.pguana_fn_arg_type(fcinfo, idx)
+    else
+        0;
+    if (comptime needsOid(T, Registry)) {
+        if (oid == 0) {
+            return err.raise(
+                .internal_error,
+                "cannot resolve the SQL type OID for an argument",
+                .{},
+            );
+        }
+    }
+    return decodeDatumWith(T, shim.pguana_arg_value(fcinfo, idx), oid, Registry);
 }
 
-pub fn decodeDatum(comptime T: type, d: raw.Datum) err.Error!T {
+pub fn decodeArg(comptime T: type, fcinfo: raw.FunctionCallInfo, idx: c_int) err.Error!T {
+    return decodeArgWith(T, fcinfo, idx, custom.Empty);
+}
+
+pub fn decodeDatumWith(
+    comptime T: type,
+    d: raw.Datum,
+    oid: raw.Oid,
+    comptime Registry: type,
+) err.Error!T {
     if (T == bool) return raw.DatumGetBool(d);
     if (T == i16) return raw.DatumGetInt16(d);
     if (T == i32) return raw.DatumGetInt32(d);
     if (T == i64) return raw.DatumGetInt64(d);
     if (T == f32) return raw.DatumGetFloat4(d);
     if (T == f64) return raw.DatumGetFloat8(d);
+    if (T == Uuid) {
+        var bytes: [16]u8 = undefined;
+        shim.pguana_uuid_get(d, &bytes);
+        return .{ .bytes = bytes };
+    }
+    if (T == Date) return .{ .days = raw.DatumGetInt32(d) };
+    if (T == Time) return .{ .micros = raw.DatumGetInt64(d) };
+    if (T == TimeTz) {
+        var time: i64 = undefined;
+        var zone: i32 = undefined;
+        shim.pguana_timetz_get(d, &time, &zone);
+        return .{ .time = time, .zone = zone };
+    }
+    if (T == Timestamp) return .{ .micros = raw.DatumGetInt64(d) };
+    if (T == TimestampTz) return .{ .micros = raw.DatumGetInt64(d) };
+    if (T == Interval) {
+        var time: i64 = undefined;
+        var day: i32 = undefined;
+        var month: i32 = undefined;
+        shim.pguana_interval_get(d, &time, &day, &month);
+        return .{ .time = time, .day = day, .month = month };
+    }
+    if (T == Oid) return .{ .value = @intCast(raw.DatumGetObjectId(d)) };
+    if (T == Name) {
+        var data: [name_data_len]u8 = undefined;
+        shim.pguana_name_get(d, &data);
+        return .{ .data = data };
+    }
+    if (T == Char) return .{ .value = @bitCast(raw.DatumGetChar(d)) };
+    if (T == Json or T == Jsonb or T == Numeric) return .{ .datum = d };
     if (T == []const u8) {
         var ptr: [*]const u8 = undefined;
         const len = shim.pguana_text_bytes(d, &ptr);
@@ -236,109 +449,167 @@ pub fn decodeDatum(comptime T: type, d: raw.Datum) err.Error!T {
     }
     if (T == Text) return .{ .datum = d };
     if (T == Bytea) return .{ .datum = d };
-    if (comptime isArrayType(T)) return decodeArray(T, d);
+    if (comptime isArrayType(T)) return decodeArrayWith(T, d, oid, Registry);
+    switch (@typeInfo(T)) {
+        .@"struct", .@"enum", .@"union", .@"opaque" => {
+            if (comptime Registry.has(T)) return Registry.desc(T).decode(Registry, d, oid);
+        },
+        else => {},
+    }
     @compileError("pguana: cannot decode " ++ @typeName(T) ++ " from a datum");
 }
 
-pub fn encodeDatum(comptime T: type, value: T) err.Error!raw.Datum {
+pub fn decodeDatum(comptime T: type, d: raw.Datum) err.Error!T {
+    return decodeDatumWith(T, d, 0, custom.Empty);
+}
+
+pub fn encodeDatumWith(
+    comptime T: type,
+    value: T,
+    oid: raw.Oid,
+    comptime Registry: type,
+) err.Error!raw.Datum {
     if (T == bool) return raw.BoolGetDatum(value);
     if (T == i16) return raw.Int16GetDatum(value);
     if (T == i32) return raw.Int32GetDatum(value);
     if (T == i64) return raw.Int64GetDatum(value);
     if (T == f32) return raw.Float4GetDatum(value);
     if (T == f64) return raw.Float8GetDatum(value);
+    if (T == Uuid) return shim.pguana_uuid_make(&value.bytes);
+    if (T == Date) return raw.Int32GetDatum(value.days);
+    if (T == Time) return raw.Int64GetDatum(value.micros);
+    if (T == TimeTz) return shim.pguana_timetz_make(value.time, value.zone);
+    if (T == Timestamp) return raw.Int64GetDatum(value.micros);
+    if (T == TimestampTz) return raw.Int64GetDatum(value.micros);
+    if (T == Interval) return shim.pguana_interval_make(value.time, value.day, value.month);
+    if (T == Oid) return raw.ObjectIdGetDatum(@intCast(value.value));
+    if (T == Name) return shim.pguana_name_make(&value.data);
+    if (T == Char) return raw.CharGetDatum(@bitCast(value.value));
+    if (T == Json or T == Jsonb or T == Numeric) return value.datum;
     if (T == []const u8) {
         const ptr: [*]const u8 = if (value.len == 0) "" else value.ptr;
         return shim.pguana_make_text(ptr, @intCast(value.len));
     }
     if (T == Text) return value.datum;
     if (T == Bytea) return value.datum;
-    if (comptime isArrayType(T)) return encodeArray(T, value);
+    if (comptime isArrayType(T)) return encodeArrayWith(T, value, oid, Registry);
     switch (@typeInfo(T)) {
         .@"struct", .@"enum", .@"union", .@"opaque" => {
             if (@hasDecl(T, "pguanaToDatum")) return value.pguanaToDatum();
+            if (comptime Registry.has(T)) return Registry.desc(T).encode(Registry, value, oid);
         },
         else => {},
     }
     @compileError("pguana: cannot encode " ++ @typeName(T) ++ " as a datum");
 }
 
-fn decodeArray(comptime T: type, d: raw.Datum) err.Error!T {
+pub fn encodeDatum(comptime T: type, value: T) err.Error!raw.Datum {
+    return encodeDatumWith(T, value, 0, custom.Empty);
+}
+
+fn decodeArrayWith(
+    comptime T: type,
+    d: raw.Datum,
+    array_oid: raw.Oid,
+    comptime Registry: type,
+) err.Error!T {
     const E = @typeInfo(T).pointer.child;
     const optional_elem = comptime @typeInfo(E) == .optional;
     const Elem = if (optional_elem) @typeInfo(E).optional.child else E;
+    const elm_oid = if (comptime Registry.has(Elem))
+        shim.pguana_array_element_type(array_oid)
+    else
+        oidFor(Elem);
     var elems: [*]const raw.Datum = undefined;
     var nulls: [*]const bool = undefined;
     var nelems: c_int = 0;
-    shim.pguana_array_split(d, oidFor(Elem), &elems, &nulls, &nelems);
+    shim.pguana_array_split(d, elm_oid, &elems, &nulls, &nelems);
     const n: usize = @intCast(nelems);
-    const gpa = palloc.allocator;
-    const out = gpa.alloc(E, n) catch |e| return err.record(e);
+    const out = try palloc.allocator.alloc(E, n);
     var i: usize = 0;
     while (i < n) : (i += 1) {
         if (comptime optional_elem) {
             if (nulls[i]) {
                 out[i] = null;
             } else {
-                out[i] = try decodeDatum(Elem, elems[i]);
+                out[i] = try decodeDatumWith(Elem, elems[i], elm_oid, Registry);
             }
         } else {
             if (nulls[i]) {
                 return err.raise(.invalid_parameter_value, "array element is NULL", .{});
             }
-            out[i] = try decodeDatum(E, elems[i]);
+            out[i] = try decodeDatumWith(E, elems[i], elm_oid, Registry);
         }
     }
     return out;
 }
 
-fn encodeArray(comptime T: type, items: T) err.Error!raw.Datum {
+fn encodeArrayWith(
+    comptime T: type,
+    items: T,
+    array_oid: raw.Oid,
+    comptime Registry: type,
+) err.Error!raw.Datum {
     const E = @typeInfo(T).pointer.child;
     const optional_elem = comptime @typeInfo(E) == .optional;
     const Elem = if (optional_elem) @typeInfo(E).optional.child else E;
+    const elm_oid = if (comptime Registry.has(Elem))
+        shim.pguana_array_element_type(array_oid)
+    else
+        oidFor(Elem);
     const n = items.len;
-    var datums: []raw.Datum = &.{};
-    var nulls: []bool = &.{};
-    if (n > 0) {
-        const gpa = palloc.allocator;
-        datums = gpa.alloc(raw.Datum, n) catch |e| return err.record(e);
-        nulls = gpa.alloc(bool, n) catch |e| return err.record(e);
-    }
+    const gpa = palloc.allocator;
+    const datums = try gpa.alloc(raw.Datum, n);
+    const nulls = try gpa.alloc(bool, n);
     for (items, 0..) |item, i| {
         if (comptime optional_elem) {
             if (item) |v| {
-                datums[i] = try encodeDatum(Elem, v);
+                datums[i] = try encodeDatumWith(Elem, v, elm_oid, Registry);
                 nulls[i] = false;
             } else {
                 datums[i] = 0;
                 nulls[i] = true;
             }
         } else {
-            datums[i] = try encodeDatum(E, item);
+            datums[i] = try encodeDatumWith(E, item, elm_oid, Registry);
             nulls[i] = false;
         }
     }
     const elems_ptr: ?[*]const raw.Datum = if (n == 0) null else datums.ptr;
     const nulls_ptr: ?[*]const bool = if (n == 0) null else nulls.ptr;
-    return shim.pguana_array_make(elems_ptr, nulls_ptr, @intCast(n), oidFor(Elem));
+    return shim.pguana_array_make(elems_ptr, nulls_ptr, @intCast(n), elm_oid);
 }
 
 pub const MaybeDatum = struct { d: raw.Datum, isnull: bool };
 
-pub fn encodeMaybe(comptime T: type, value: T) err.Error!MaybeDatum {
+pub fn encodeMaybeWith(
+    comptime T: type,
+    value: T,
+    oid: raw.Oid,
+    comptime Registry: type,
+) err.Error!MaybeDatum {
     if (T == void) return .{ .d = 0, .isnull = true };
     const info = @typeInfo(T);
     if (info == .optional) {
         if (value) |v| {
-            const d = try encodeDatum(info.optional.child, v);
+            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
             return .{ .d = d, .isnull = false };
         }
         return .{ .d = 0, .isnull = true };
     }
-    return .{ .d = try encodeDatum(T, value), .isnull = false };
+    return .{ .d = try encodeDatumWith(T, value, oid, Registry), .isnull = false };
 }
 
-fn encodeSrf(comptime T: type, fcinfo: raw.FunctionCallInfo, value: T) err.Error!raw.Datum {
+pub fn encodeMaybe(comptime T: type, value: T) err.Error!MaybeDatum {
+    return encodeMaybeWith(T, value, 0, custom.Empty);
+}
+
+fn encodeSrfWith(
+    comptime T: type,
+    fcinfo: raw.FunctionCallInfo,
+    value: T,
+    comptime Registry: type,
+) err.Error!raw.Datum {
     const kind = T.pguana_srf;
     const row_type = T.pguana_row;
     var store: ?*anyopaque = null;
@@ -369,12 +640,14 @@ fn encodeSrf(comptime T: type, fcinfo: raw.FunctionCallInfo, value: T) err.Error
         if (comptime kind == .table) {
             const info = @typeInfo(row_type).@"struct";
             inline for (info.field_names, info.field_types, 0..) |fname, ftype, i| {
-                const encoded = try encodeMaybe(ftype, @field(row, fname));
+                const col_oid = shim.pguana_srf_column_type(desc_p, @intCast(i));
+                const encoded = try encodeMaybeWith(ftype, @field(row, fname), col_oid, Registry);
                 datums[i] = encoded.d;
                 nulls[i] = encoded.isnull;
             }
         } else {
-            const encoded = try encodeMaybe(row_type, row);
+            const col_oid = shim.pguana_srf_column_type(desc_p, 0);
+            const encoded = try encodeMaybeWith(row_type, row, col_oid, Registry);
             datums[0] = encoded.d;
             nulls[0] = encoded.isnull;
         }
@@ -383,16 +656,32 @@ fn encodeSrf(comptime T: type, fcinfo: raw.FunctionCallInfo, value: T) err.Error
     return 0;
 }
 
-pub fn encodeReturn(comptime T: type, fcinfo: raw.FunctionCallInfo, value: T) err.Error!raw.Datum {
+pub fn encodeReturnWith(
+    comptime T: type,
+    fcinfo: raw.FunctionCallInfo,
+    value: T,
+    comptime Registry: type,
+) err.Error!raw.Datum {
     if (T == void) return 0;
-    if (comptime isSrf(T)) return encodeSrf(T, fcinfo, value);
+    if (comptime isSrf(T)) return encodeSrfWith(T, fcinfo, value, Registry);
     const info = @typeInfo(T);
     if (info == .optional) {
-        if (value) |v| return encodeReturn(info.optional.child, fcinfo, v);
+        if (value) |v| return encodeReturnWith(info.optional.child, fcinfo, v, Registry);
         shim.pguana_set_isnull(fcinfo, true);
         return 0;
     }
-    return encodeDatum(T, value);
+    if (comptime needsOid(T, Registry)) {
+        const oid = shim.pguana_fn_ret_type(fcinfo);
+        if (oid == 0) {
+            return err.raise(.internal_error, "cannot resolve the SQL return type OID", .{});
+        }
+        return encodeDatumWith(T, value, oid, Registry);
+    }
+    return encodeDatumWith(T, value, 0, Registry);
+}
+
+pub fn encodeReturn(comptime T: type, fcinfo: raw.FunctionCallInfo, value: T) err.Error!raw.Datum {
+    return encodeReturnWith(T, fcinfo, value, custom.Empty);
 }
 
 /// Encode a bind parameter. The second value is the SPI null marker: 1 for
