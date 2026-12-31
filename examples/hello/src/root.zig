@@ -1,12 +1,14 @@
 //! hello: a pguana example extension.
 
 const std = @import("std");
+const testing = std.testing;
+
 const pguana = @import("pguana");
 
 pub const extension = pguana.extension(.{
     .functions = .{
         .hello = pguana.function(hello, .{
-            .args = .{ pguana.arg("name", .{ .default = pguana.default("world") }) },
+            .args = .{pguana.arg("name", .{ .default = pguana.default("world") })},
             .volatility = .immutable,
             .parallel = .safe,
         }),
@@ -108,20 +110,20 @@ pub const tests = pguana.tests(.{
 });
 
 fn testGreets() !void {
-    try std.testing.expectEqualStrings("Hello, Zig!", try hello("Zig"));
+    try testing.expectEqualStrings("Hello, Zig!", try hello("Zig"));
 }
 
 fn testAdd() !void {
-    try std.testing.expectEqual(@as(i32, 5), add(2, 3));
+    try testing.expectEqual(@as(i32, 5), add(2, 3));
 }
 
 fn testCountChars() !void {
-    try std.testing.expectEqual(@as(i32, 3), try countChars("banana", "a"));
+    try testing.expectEqual(@as(i32, 3), try countChars("banana", "a"));
 }
 
 fn testSpi() !void {
-    try std.testing.expectEqual(@as(i64, 3), try spiCount("banana", "a"));
-    try std.testing.expect(try spiPort() > 0);
+    try testing.expectEqual(@as(i64, 3), try spiCount("banana", "a"));
+    try testing.expect(try spiPort() > 0);
 }
 
 fn testQueryAs() !void {
@@ -134,8 +136,8 @@ fn testQueryAs() !void {
             "WHERE name IN ('port', 'data_directory') ORDER BY name",
         .{},
     );
-    try std.testing.expectEqual(@as(usize, 2), rows.len);
-    try std.testing.expectEqualStrings("data_directory", rows[0].name);
+    try testing.expectEqual(@as(usize, 2), rows.len);
+    try testing.expectEqualStrings("data_directory", rows[0].name);
 }
 
 fn testBadTarget() !void {
@@ -143,7 +145,7 @@ fn testBadTarget() !void {
 }
 
 test "host add" {
-    try std.testing.expectEqual(@as(i32, 5), add(2, 3));
+    try testing.expectEqual(@as(i32, 5), add(2, 3));
 }
 
 fn testBoom() !void {

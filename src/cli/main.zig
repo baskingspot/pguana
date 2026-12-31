@@ -5,6 +5,7 @@
 const std = @import("std");
 const Io = std.Io;
 const mem = std.mem;
+const stringToEnum = std.meta.stringToEnum;
 const testing = std.testing;
 const build_options = @import("build_options");
 
@@ -67,6 +68,17 @@ const version_usage =
     \\
 ;
 
+const Command = enum {
+    run,
+    @"test",
+    regress,
+    start,
+    stop,
+    status,
+    install,
+    version,
+};
+
 const ParsedOptions = union(enum) {
     options: options.Options,
     help: void,
@@ -127,18 +139,22 @@ fn dispatch(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
         return 0;
     }
     const rest = tokens[1..];
-    if (mem.eql(u8, command_name, "run")) return run_cmd.command(ctx, rest);
-    if (mem.eql(u8, command_name, "test")) return test_runner.command(ctx, rest);
-    if (mem.eql(u8, command_name, "regress")) return regress.command(ctx, rest);
-    if (mem.eql(u8, command_name, "start")) return startCommand(ctx, rest);
-    if (mem.eql(u8, command_name, "stop")) return stopCommand(ctx, rest);
-    if (mem.eql(u8, command_name, "status")) return statusCommand(ctx, rest);
-    if (mem.eql(u8, command_name, "install")) return install.command(ctx, rest);
-    if (mem.eql(u8, command_name, "version")) return versionCommand(ctx, rest);
-    if (command_name.len > 0 and command_name[0] == '-') {
-        return helpers.usage(ctx, top_usage, "unknown option '{s}'", .{command_name});
-    }
-    return helpers.usage(ctx, top_usage, "unknown command '{s}'", .{command_name});
+    const command = stringToEnum(Command, command_name) orelse {
+        if (command_name.len > 0 and command_name[0] == '-') {
+            return helpers.usage(ctx, top_usage, "unknown option '{s}'", .{command_name});
+        }
+        return helpers.usage(ctx, top_usage, "unknown command '{s}'", .{command_name});
+    };
+    return switch (command) {
+        .run => run_cmd.command(ctx, rest),
+        .@"test" => test_runner.command(ctx, rest),
+        .regress => regress.command(ctx, rest),
+        .start => startCommand(ctx, rest),
+        .stop => stopCommand(ctx, rest),
+        .status => statusCommand(ctx, rest),
+        .install => install.command(ctx, rest),
+        .version => versionCommand(ctx, rest),
+    };
 }
 
 fn parseStart(ctx: *helpers.Context, tokens: []const []const u8) !ParsedOptions {

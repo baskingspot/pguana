@@ -7,6 +7,7 @@ const Dir = Io.Dir;
 const path = Io.Dir.path;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const process = std.process;
 const testing = std.testing;
 
 const cli = @import("cli");
@@ -17,14 +18,14 @@ pub const Context = struct {
     arena: Allocator,
     stdout: *Io.Writer,
     stderr: *Io.Writer,
-    environ: std.process.Environ,
-    environ_map: *std.process.Environ.Map,
+    environ: process.Environ,
+    environ_map: *process.Environ.Map,
     prog: []const u8,
 };
 
 /// The captured output and exit status of a child process.
 pub const Capture = struct {
-    term: std.process.Child.Term,
+    term: process.Child.Term,
     stdout: []u8,
     stderr: []u8,
 
@@ -37,14 +38,14 @@ pub const Capture = struct {
 
 /// Run `argv`, wait for it, and capture its stdout and stderr.
 pub fn runCapture(gpa: Allocator, io: Io, argv: []const []const u8) !Capture {
-    const result = try std.process.run(gpa, io, .{ .argv = argv });
+    const result = try process.run(gpa, io, .{ .argv = argv });
     return .{ .term = result.term, .stdout = result.stdout, .stderr = result.stderr };
 }
 
 /// Run `argv` with its standard streams discarded and report whether it
 /// exited with status 0. A spawn or wait failure is also false.
 pub fn runQuiet(io: Io, argv: []const []const u8) bool {
-    var child = std.process.spawn(io, .{
+    var child = process.spawn(io, .{
         .argv = argv,
         .stdin = .ignore,
         .stdout = .ignore,
@@ -57,13 +58,13 @@ pub fn runQuiet(io: Io, argv: []const []const u8) bool {
 
 /// Run `argv` with standard streams inherited, and return its exit code.
 pub fn runInherited(io: Io, argv: []const []const u8) !u8 {
-    var child = try std.process.spawn(io, .{ .argv = argv });
+    var child = try process.spawn(io, .{ .argv = argv });
     defer child.kill(io);
     const term = try child.wait(io);
     return exitCode(term);
 }
 
-pub fn exitCode(term: std.process.Child.Term) u8 {
+pub fn exitCode(term: process.Child.Term) u8 {
     return switch (term) {
         .exited => |code| code,
         else => 1,
@@ -150,7 +151,7 @@ pub fn makeDirPath(ctx: *Context, dir_path: []const u8) !void {
 
 pub fn resolveAbsolute(allocator: Allocator, io: Io, value: []const u8) ![]const u8 {
     if (path.isAbsolute(value)) return value;
-    const cwd: []const u8 = try std.process.currentPathAlloc(io, allocator);
+    const cwd: []const u8 = try process.currentPathAlloc(io, allocator);
     return path.resolveAlloc(allocator, &.{ cwd, value });
 }
 
@@ -197,11 +198,11 @@ pub fn applyDestdir(
 pub fn spawnWithFile(
     io: Io,
     argv: []const []const u8,
-    environ_map: ?*const std.process.Environ.Map,
-    cwd: std.process.Child.Cwd,
+    environ_map: ?*const process.Environ.Map,
+    cwd: process.Child.Cwd,
     file: Io.File,
-) !std.process.Child {
-    return std.process.spawn(io, .{
+) !process.Child {
+    return process.spawn(io, .{
         .argv = argv,
         .environ_map = environ_map,
         .cwd = cwd,

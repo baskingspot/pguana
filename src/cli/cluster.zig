@@ -194,10 +194,10 @@ pub const Ephemeral = struct {
 
     fn waitReady(self: *Ephemeral, ctx: *Context) !void {
         const io = ctx.io;
-        const started_at = Io.Timestamp.now(io, .awake);
+        const started_at: Io.Timestamp = .now(io, .awake);
         while (true) {
             if (self.tryConnect(ctx)) return;
-            const elapsed = started_at.durationTo(Io.Timestamp.now(io, .awake));
+            const elapsed = started_at.durationTo(.now(io, .awake));
             if (elapsed.nanoseconds > 30 * std.time.ns_per_s) {
                 const log_text = helpers.readFileIfExists(
                     ctx.arena,
@@ -280,7 +280,7 @@ fn reportFailure(ctx: *Context, label: []const u8, capture: *const helpers.Captu
 }
 
 fn pickFreePort(ctx: *Context) !u16 {
-    const address: net.IpAddress = .{ .ip4 = net.Ip4Address.loopback(0) };
+    const address: net.IpAddress = .{ .ip4 = .loopback(0) };
     const socket = address.bind(ctx.io, .{ .mode = .stream }) catch |err| {
         try helpers.report(ctx, "cannot allocate an ephemeral port: {s}", .{@errorName(err)});
         return error.Reported;

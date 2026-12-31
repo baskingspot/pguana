@@ -2,6 +2,7 @@
 //! that carries SQLSTATE, message, detail, and hint across a Zig error return.
 
 const std = @import("std");
+const mem = std.mem;
 
 const shim = @import("shim.zig");
 
@@ -59,7 +60,7 @@ pub fn raise(code: Code, message: []const u8, options: RaiseOptions) Error {
 
 pub fn raiseFmt(comptime code: Code, comptime fmt: []const u8, args: anytype) Error {
     var buf: [512]u8 = undefined;
-    const message = std.mem.print(&buf, fmt, args) catch fmt;
+    const message = mem.print(&buf, fmt, args) catch fmt;
     return raise(code, message, .{});
 }
 
@@ -77,7 +78,7 @@ fn recordIntoSlot(e: anyerror) void {
         return;
     }
     var buf: [256]u8 = undefined;
-    const message = std.mem.print(
+    const message = mem.print(
         &buf,
         "unhandled Zig error: {s}",
         .{@errorName(e)},
@@ -103,10 +104,10 @@ pub const Report = struct {
 /// The pending report, borrowed from the shim's slot.
 pub fn current() Report {
     return .{
-        .sqlstate = std.mem.span(shim.pguana_slot_sqlstate()),
-        .message = std.mem.span(shim.pguana_slot_message()),
-        .detail = std.mem.span(shim.pguana_slot_detail()),
-        .hint = std.mem.span(shim.pguana_slot_hint()),
+        .sqlstate = mem.span(shim.pguana_slot_sqlstate()),
+        .message = mem.span(shim.pguana_slot_message()),
+        .detail = mem.span(shim.pguana_slot_detail()),
+        .hint = mem.span(shim.pguana_slot_hint()),
     };
 }
 

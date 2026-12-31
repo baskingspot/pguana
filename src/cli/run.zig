@@ -43,7 +43,7 @@ pub const Parsed = union(enum) {
 };
 
 pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
-    var split: usize = tokens.len;
+    var split = tokens.len;
     for (tokens, 0..) |token, index| {
         if (mem.eql(u8, token, "--")) {
             split = index;

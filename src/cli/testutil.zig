@@ -27,7 +27,7 @@ pub const Fixture = struct {
             .arena = self.arena.allocator(),
             .stdout = &self.stdout,
             .stderr = &self.stderr,
-            .environ = std.process.Environ.empty,
+            .environ = .empty,
             .environ_map = &self.env_map,
             .prog = "pguana",
         };

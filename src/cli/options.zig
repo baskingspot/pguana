@@ -1,11 +1,13 @@
 //! Command options and the default paths under a project root.
 
 const std = @import("std");
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Dir = Io.Dir;
 const path = Io.Dir.path;
 const mem = std.mem;
 const Allocator = mem.Allocator;
+const process = std.process;
 const testing = std.testing;
 
 const helpers = @import("helpers.zig");
@@ -121,9 +123,9 @@ test "defaults resolve under an absolute root" {
     var err_buffer: [256]u8 = undefined;
     var out_writer: Io.Writer = .fixed(&out_buffer);
     var err_writer: Io.Writer = .fixed(&err_buffer);
-    var env_map: std.process.Environ.Map = .init(testing.allocator);
+    var env_map: process.Environ.Map = .init(testing.allocator);
     defer env_map.deinit();
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    var arena: ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var ctx: Context = .{
         .io = testing.io,
@@ -131,7 +133,7 @@ test "defaults resolve under an absolute root" {
         .arena = arena.allocator(),
         .stdout = &out_writer,
         .stderr = &err_writer,
-        .environ = std.process.Environ.empty,
+        .environ = process.Environ.empty,
         .environ_map = &env_map,
         .prog = "pguana",
     };
@@ -151,9 +153,9 @@ test "explicit paths are kept or made absolute" {
     var err_buffer: [256]u8 = undefined;
     var out_writer: Io.Writer = .fixed(&out_buffer);
     var err_writer: Io.Writer = .fixed(&err_buffer);
-    var env_map: std.process.Environ.Map = .init(testing.allocator);
+    var env_map: process.Environ.Map = .init(testing.allocator);
     defer env_map.deinit();
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    var arena: ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var ctx: Context = .{
         .io = testing.io,
@@ -161,7 +163,7 @@ test "explicit paths are kept or made absolute" {
         .arena = arena.allocator(),
         .stdout = &out_writer,
         .stderr = &err_writer,
-        .environ = std.process.Environ.empty,
+        .environ = process.Environ.empty,
         .environ_map = &env_map,
         .prog = "pguana",
     };

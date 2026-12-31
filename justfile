@@ -12,13 +12,15 @@ test:
 
 [doc("Build the hello example and run its host and in-backend tests against a fresh PostgreSQL 18 cluster")]
 [group("test")]
+[working-directory("examples/hello")]
 example:
-    cd examples/hello && zig build test --summary all
+    zig build test --summary all
 
 [doc("Run the hello example's SQL regression tests in a fresh cluster")]
 [group("test")]
+[working-directory("examples/hello")]
 regress:
-    cd examples/hello && zig build regress
+    zig build regress
 
 [doc("Lint Zig (ziglint and baskingspot-lint), Nix, Markdown, the workflows, and this justfile")]
 [group("lint")]

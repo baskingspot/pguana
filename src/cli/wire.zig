@@ -3,6 +3,7 @@
 //! socket, the buffers, and the readiness handshake.
 
 const std = @import("std");
+const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const net = Io.net;
 const mem = std.mem;
@@ -26,7 +27,7 @@ pub const Row = []const ?[]const u8;
 
 /// A structured error kept alive after a failed startup, owned by an arena.
 pub const Failure = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: ArenaAllocator,
     error_info: ServerError,
 
     pub fn deinit(self: *Failure) void {
@@ -38,7 +39,7 @@ pub const Failure = struct {
 /// The result of one simple query. Rows, the command tag, and error fields
 /// point into the outcome's arena.
 pub const QueryOutcome = struct {
-    arena: std.heap.ArenaAllocator,
+    arena: ArenaAllocator,
     rows: []const Row,
     tag: []const u8,
     error_info: ?ServerError,
@@ -81,7 +82,7 @@ pub const Client = struct {
     pending: []const u8,
     backend_pid: ?u32,
     parameters: stdx.swiss.String([]const u8),
-    param_arena: std.heap.ArenaAllocator,
+    param_arena: ArenaAllocator,
     ready: bool,
 
     /// Open a connection on `<socket_dir>/.s.PGSQL.<port>` and complete the
@@ -102,7 +103,7 @@ pub const Client = struct {
         }) catch return error.SocketPathTooLong;
         if (socket_path.len > net.UnixAddress.max_len) return error.SocketPathTooLong;
 
-        const address = try net.UnixAddress.init(socket_path);
+        const address: net.UnixAddress = try .init(socket_path);
         const stream = try address.connect(io);
         const read_buffer = gpa.alloc(u8, 8192) catch |err| {
             stream.close(io);
@@ -320,7 +321,7 @@ fn captureFailure(
     response: pg.backend.ErrorResponse,
     failure: *?Failure,
 ) !void {
-    var arena: std.heap.ArenaAllocator = .init(gpa);
+    var arena: ArenaAllocator = .init(gpa);
     errdefer arena.deinit();
     const info = try decodeError(response, arena.allocator());
     failure.* = .{ .arena = arena, .error_info = info };
@@ -372,7 +373,7 @@ test "an error response becomes structured fields" {
         "W" ++ "at line 1\x00" ++
         "\x00";
     const message: pg.backend.Message = try .decode('E', body);
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    var arena: ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
     const err = try decodeError(message.error_response, arena.allocator());
@@ -387,7 +388,7 @@ test "an error response becomes structured fields" {
 test "the unlocalized severity fills in when severity is absent" {
     const body = "V" ++ "FATAL\x00" ++ "C" ++ "28P01\x00" ++ "M" ++ "bad password\x00" ++ "\x00";
     const message: pg.backend.Message = try .decode('E', body);
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    var arena: ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
 
     const err = try decodeError(message.error_response, arena.allocator());

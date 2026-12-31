@@ -3,10 +3,10 @@
 //! failure returns null instead of longjmping through Zig frames.
 
 const std = @import("std");
+const Alignment = std.mem.Alignment;
+const Allocator = std.mem.Allocator;
 
 const raw = @import("pguana_raw");
-
-pub const Allocator = std.mem.Allocator;
 
 pub const MemoryContext = raw.MemoryContext;
 
@@ -34,7 +34,7 @@ const vtable: Allocator.VTable = .{
 fn vtableAlloc(
     ctx: *anyopaque,
     len: usize,
-    alignment: std.mem.Alignment,
+    alignment: Alignment,
     ret_addr: usize,
 ) ?[*]u8 {
     _ = ret_addr;
@@ -53,7 +53,7 @@ fn vtableAlloc(
 fn vtableResize(
     ctx: *anyopaque,
     memory: []u8,
-    alignment: std.mem.Alignment,
+    alignment: Alignment,
     new_len: usize,
     ret_addr: usize,
 ) bool {
@@ -68,7 +68,7 @@ fn vtableResize(
 fn vtableRemap(
     ctx: *anyopaque,
     memory: []u8,
-    alignment: std.mem.Alignment,
+    alignment: Alignment,
     new_len: usize,
     ret_addr: usize,
 ) ?[*]u8 {
@@ -83,7 +83,7 @@ fn vtableRemap(
 fn vtableFree(
     ctx: *anyopaque,
     memory: []u8,
-    alignment: std.mem.Alignment,
+    alignment: Alignment,
     ret_addr: usize,
 ) void {
     _ = ctx;

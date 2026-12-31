@@ -1,6 +1,7 @@
 //! Comptime SQL text helpers shared by the manifest and the test schema.
 
 const std = @import("std");
+const fmt = std.fmt;
 
 /// A single-quoted SQL string literal.
 pub fn quoteString(comptime s: []const u8) []const u8 {
@@ -11,7 +12,7 @@ pub fn quoteString(comptime s: []const u8) []const u8 {
             if (c == '\'') {
                 out = out ++ "''";
             } else {
-                out = out ++ std.fmt.comptimePrint("{c}", .{c});
+                out = fmt.comptimePrint("{s}{c}", .{ out, c });
             }
         }
         break :blk out ++ "'";
@@ -27,7 +28,7 @@ pub fn quoteIdent(comptime s: []const u8) []const u8 {
             if (c == '"') {
                 out = out ++ "\"\"";
             } else {
-                out = out ++ std.fmt.comptimePrint("{c}", .{c});
+                out = fmt.comptimePrint("{s}{c}", .{ out, c });
             }
         }
         break :blk out ++ "\"";
