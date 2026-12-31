@@ -23,6 +23,10 @@ This project is incubating. It is a proof of concept: the API will change.
 - `pguana.err.raise` and `raiseFmt`: SQLSTATE, message, detail, and hint
   carried through a Zig error return and re-raised at the boundary. The code
   type is `pg.sqlstate.SqlState`.
+- Arrays: `[]const T` and `[]const ?T` parameters and results map to `T[]`
+  (built-in element types), copied in and out.
+- `pguana.SetOf(T)` (`RETURNS SETOF`) and `pguana.Table(Row)` (`RETURNS TABLE`,
+  columns from the struct fields), built from a slice or an iterator.
 - `pguana.spi`: guarded connect and finish, typed bind parameters, `query`,
   `exec`, `queryAs`, `row.get`, and `row.getByName`.
 - `pguana.tests` and `pguana.case`: in-backend tests, one transaction per
@@ -31,9 +35,11 @@ This project is incubating. It is a proof of concept: the API will change.
   through baskingspot/pg. The build helper wires it to the steps `zig build
   test`, `run`, `regress`, `start`, `stop`, `status`, and `install-pg`.
 
-Not implemented yet: custom types, arrays, set-returning functions, triggers,
-aggregates, operators, casts, background workers, prepared statements, cursors,
-migrations, and packaging.
+Not implemented yet: custom types, triggers, aggregates, operators, casts,
+background workers, prepared statements, cursors, migrations, and packaging.
+There are two examples: `examples/hello` (scalars, SPI, errors, tests) and
+`examples/strings` (arrays, `SetOf`, `Table`), shaped like pgrx's examples and
+run by `just ci`.
 
 ## Requirements
 
@@ -52,14 +58,15 @@ zig build test         # host tests and in-backend tests in a fresh cluster
 zig build regress      # SQL regression tests from tests/regress
 ```
 
-The example extension lives in `examples/hello/src/root.zig`.
+The example extensions live in `examples/hello/src/root.zig` and
+`examples/strings/src/root.zig`.
 
 ## Work on it
 
 Direnv loads the dev shell, and `just ci` runs what CI runs: the library and
-CLI tests, the example's host and in-backend tests, the regression suite, and
-lint. Without Nix, `zig build test` and `cd examples/hello && zig build test`
-work with Zig 0.17 and `pg_config` on `PATH`.
+CLI tests, every example's host and in-backend tests, every regression suite,
+and lint. Without Nix, `zig build test` and `cd examples/hello && zig build
+test` work with Zig 0.17 and `pg_config` on `PATH`.
 
 ## License
 

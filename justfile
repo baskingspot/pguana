@@ -10,24 +10,36 @@ default:
 test:
     zig build test --summary all
 
-[doc("Build the hello example and run its host and in-backend tests against a fresh PostgreSQL 18 cluster")]
+[doc("Build every example and run its host and in-backend tests against a fresh PostgreSQL 18 cluster")]
 [group("test")]
-[working-directory("examples/hello")]
 example:
-    zig build test --summary all
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for dir in examples/*/; do
+        echo "== ${dir}"
+        (cd "$dir" && zig build test)
+    done
 
-[doc("Run the hello example's SQL regression tests in a fresh cluster")]
+[doc("Run every example's SQL regression tests in a fresh cluster")]
 [group("test")]
-[working-directory("examples/hello")]
 regress:
-    zig build regress
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shopt -s nullglob
+    for dir in examples/*/; do
+        files=("$dir"tests/regress/sql/*.sql)
+        if [ ${#files[@]} -gt 0 ]; then
+            echo "== ${dir}"
+            (cd "$dir" && zig build regress)
+        fi
+    done
 
 [doc("Lint Zig (ziglint and baskingspot-lint), Nix, Markdown, the workflows, and this justfile")]
 [group("lint")]
 lint:
     ziglint
-    baskingspot-lint src
-    ziglint fmt --check src build.zig
+    baskingspot-lint src examples
+    ziglint fmt --check src build.zig examples
     nix fmt -- --ci
     oxfmt --check README.md AGENTS.md .github
     actionlint
@@ -37,7 +49,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    ziglint fmt src build.zig
+    ziglint fmt src build.zig examples
     nix fmt
     oxfmt README.md AGENTS.md .github
     just --fmt

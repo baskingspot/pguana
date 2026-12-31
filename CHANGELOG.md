@@ -15,6 +15,10 @@ All notable changes to pguana are recorded here. The format follows
 - `pguana.tests` and `pguana.case` with the generated `pguana_test` schema and in-backend runner.
 - The `pguana` command on `baskingspot/cli` and `baskingspot/pg`: `run`, `test`, `regress`, `start`, `stop`, `status`, `install`.
 - The build helper `pguana.build.extension` and its `zig build` steps: default install into `zig-out`, `schema`, `test`, `run`, `regress`, `start`/`stop`/`status`, `install-pg`.
-- `examples/hello`, the reference extension and end-to-end test.
+- Arrays: `[]const T` and `[]const ?T` arguments and results for the built-in scalar element types.
+- `pguana.SetOf(T)` for `RETURNS SETOF` and `pguana.Table(Row)` for `RETURNS TABLE`, from a slice or an iterator.
+- `examples/hello`, the reference extension and end-to-end test; `examples/strings`, a pgrx-shaped example for arrays, `SetOf`, and `Table`.
+- Ephemeral test and regression clusters put their socket directory under `$TMPDIR` instead of the checkout, so long paths no longer hit the 107-byte Unix socket limit.
+- Control files escape single quotes in the extension comment.
 - `translate_c` and its `aro` dependency come from `baskingspot/translate-c` and `baskingspot/arocc`, copies of the upstream codeberg revisions, so CI does not depend on codeberg.org.
 - PostgreSQL 18 and `pg_config` in the Nix dev shell.

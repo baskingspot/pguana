@@ -1,0 +1,46 @@
+SELECT return_static();
+        return_static        
+-----------------------------
+ This is a static string xxx
+(1 row)
+
+SELECT to_lowercase('PGRX');
+ to_lowercase 
+--------------
+ pgrx
+(1 row)
+
+SELECT public.substring('abcdef', 1, 3);
+ substring 
+-----------
+ bc
+(1 row)
+
+SELECT append('foo', 'bar');
+ append 
+--------
+ foobar
+(1 row)
+
+SELECT split('a,b,c', ',');
+  split  
+---------
+ {a,b,c}
+(1 row)
+
+SELECT * FROM split_set('a b c', ' ');
+ split_set 
+-----------
+ a
+ b
+ c
+(3 rows)
+
+SELECT * FROM split_table('a b c', ' ');
+ i | s 
+---+---
+ 0 | a
+ 1 | b
+ 2 | c
+(3 rows)
+

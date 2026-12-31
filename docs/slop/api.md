@@ -827,12 +827,21 @@ from the proposal above:
   `pguana_test.t<i>`; the generated SQL adds `pguana_test.cases` for the
   runner to read. `.postgresql_conf` lines go to `zig-out/test/share/pguana_test.conf`
   and `.setup_sql` is appended to the test SQL.
+- `pguana.SetOf(T)` and `pguana.Table(Row)` materialize through
+  `InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC)` in one call; the
+  executor's expected descriptor gives the columns for both `RETURNS SETOF`
+  and `RETURNS TABLE`. `.fromSlice` and `.iterate` both produce the same
+  value; `.iterate(state)` copies `state` into `CurrentMemoryContext` and
+  type-erases its `next` function, and rows are written as it is consumed.
+- Arrays are the copied `[]const T` / `[]const ?T` forms, using
+  `deconstruct_array` and `construct_md_array` with `get_typlenbyvalalign`,
+  and `get_array_type` for the array OID.
 - The implemented surface is the list in `README.md`: scalar types (`bool`,
   `i16`, `i32`, `i64`, `f32`, `f64`, `[]const u8`, `pguana.Text`,
-  `pguana.Bytea`, `?T`), `pguana.raw`, `pguana.guard.call`, the allocator,
-  `pguana.err`, `pguana.spi`, in-backend tests, generated SQL, and the
-  `pguana` command. Custom types, arrays, set-returning functions, and the
-  rest are still the target.
+  `pguana.Bytea`, `?T`), arrays, `pguana.SetOf`, `pguana.Table`, `pguana.raw`,
+  `pguana.guard.call`, the allocator, `pguana.err`, `pguana.spi`,
+  in-backend tests, generated SQL, and the `pguana` command. Custom types,
+  `.sql` blocks, `.init`, triggers, and the rest are still the target.
 
 ## Open questions for Matt
 
