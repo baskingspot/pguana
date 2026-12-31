@@ -44,6 +44,25 @@ bench *ARGS:
 bench-smoke:
     cd examples/bench && zig build bench -- --benchtime=8x --count=1 --no-env
 
+[private]
+api:
+    docgen --root src/root.zig --title pguana --repo-url https://github.com/baskingspot/pguana --rev main --format json --out docs/data
+
+[doc("Build the site into zig-out/site/pguana/: docgen JSON rendered by the theme's api.html")]
+[group("docs")]
+doc: api
+    baskingspot-docs build pguana
+
+[doc("Edit the guide with live reload (http://127.0.0.1:1111)")]
+[group("docs")]
+guide: api
+    baskingspot-docs serve pguana
+
+[doc("Deploy the rendered site to Cloudflare as an assets-only Worker (config in wrangler.jsonc). Needs CLOUDFLARE_API_TOKEN in the environment, plus CLOUDFLARE_ACCOUNT_ID if the token can see more than one account")]
+[group("docs")]
+doc-deploy: doc
+    wrangler deploy
+
 [doc("Lint Zig (ziglint and baskingspot-lint), Nix, Markdown, the workflows, and this justfile")]
 [group("lint")]
 lint:
@@ -51,7 +70,7 @@ lint:
     baskingspot-lint src examples
     ziglint fmt --check src build.zig examples
     nix fmt -- --ci
-    oxfmt --check README.md AGENTS.md .github
+    oxfmt --check README.md AGENTS.md docs/content docs/config.toml wrangler.jsonc .github
     actionlint
     zizmor .
     just --fmt --check
@@ -61,9 +80,9 @@ lint:
 fmt:
     ziglint fmt src build.zig examples
     nix fmt
-    oxfmt README.md AGENTS.md .github
+    oxfmt README.md AGENTS.md docs/content docs/config.toml wrangler.jsonc .github
     just --fmt
 
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test example regress lint bench-smoke
+ci: test example regress lint bench-smoke doc

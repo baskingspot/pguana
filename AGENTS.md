@@ -26,6 +26,15 @@ Nix must not be a requirement for using pguana. The library, the build helper, a
 
 `build.zig.zon`'s `minimum_zig_version` names the release line, and the flake follows it with `zig.fromBuildZon`. A repo that must also build on the previous release imports that version too, gives it its own shell, and runs the suite there. Say which versions this repo supports here, in this paragraph, so there is one place to look.
 
+## Docs
+
+The public guide is `docs/content/_index.md`; the API reference is generated
+from `src/root.zig` into `docs/data/api.json`. `just doc` builds the site into
+`zig-out/site/pguana/`, `just guide` serves it with live reload, and `just
+doc-deploy` publishes it with wrangler. The site is registered in
+`baskingspot/site`. Keep the README headings, the guide chapters, and
+`docs/config.toml` in step; `docs/slop/` is not linked from either.
+
 ## Rules
 
 - Commit messages are one line, `area: summary`, and every commit is signed. Do not rewrite pushed history.

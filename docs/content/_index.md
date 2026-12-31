@@ -1,0 +1,388 @@
++++
+title = "pguana"
++++
+
+A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
+
+Postgres extensions are mostly calls into Postgres C APIs behind a thin boundary, and Zig calls those APIs directly: the headers that compile the extension define the bindings, and comptime stands in for the macro layer pgrx builds on Rust. You write ordinary Zig functions, declare them in one comptime manifest, and `zig build` produces the shared library, the control file, and the SQL. Tests run inside a real PostgreSQL backend.
+
+pguana is incubating. It builds PostgreSQL 18 extensions with Zig 0.17.1.
+
+- [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
+- [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
+- [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
+- [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
+- [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
+- [Raw PostgreSQL and hooks](#raw-postgresql-and-hooks): `pguana.raw`, `pguana.guard.call`, and hook functions.
+- [Background workers](#background-workers): preload checks, latch waits, and top-level transactions.
+- [Tests and benchmarks](#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
+- [Packaging and install](#packaging-and-install): `zig build package`, `install-pg`, and upgrade scripts.
+- [Limits](#limits): what pguana does not cover yet.
+
+The [API reference](api/) documents every symbol.
+
+# Getting started
+
+## Install
+
+```sh
+zig fetch --save git+https://github.com/baskingspot/pguana
+```
+
+`zig fetch` writes the pinned commit and hash into `build.zig.zon`. A relative path dependency works for a local checkout: `.pguana = .{ .path = "../pguana" }`. pguana is not tagged yet; the git form is the install form until the first release.
+
+pguana needs Zig 0.17.1 and a PostgreSQL 18 server install. `pg_config` is found on `PATH`, from the `PG_CONFIG` environment variable, or from `-Dpg-config=PATH`.
+
+## Import it
+
+Add the build helper to `build.zig`:
+
+```zig
+const std = @import("std");
+const pguana = @import("pguana");
+
+pub fn build(b: *std.Build) !void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    try pguana.extension(b, .{
+        .name = "greeting",
+        .version = "0.1.0",
+        .comment = "A friendly greeting.",
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+}
+```
+
+`build.zig.zon` is a normal Zig package manifest. Zig prints a suggested fingerprint on the first build if the field is missing:
+
+```zig
+.{
+    .name = .greeting,
+    .version = "0.1.0",
+    .fingerprint = 0x0123456789abcdef,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{},
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
+```
+
+Declare the extension in `src/root.zig`:
+
+```zig
+const pguana = @import("pguana");
+
+pub const extension = pguana.extension(.{
+    .functions = .{
+        .greet = pguana.function(greet, .{
+            .args = .{"name"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+    },
+});
+
+fn greet(name: []const u8) ![]const u8 {
+    return pguana.allocator.print("Hello, {s}!", .{name});
+}
+```
+
+The build helper wires the useful steps:
+
+```sh
+zig build schema   # print the generated SQL
+zig build test     # host tests and in-backend tests in a fresh PostgreSQL 18 cluster
+zig build run      # dev cluster in .pguana, refresh the extension, open psql
+zig build package  # stage dist/<name>-<version>/ and a tarball
+```
+
+`zig build test` runs ordinary Zig `test` blocks and in-backend cases. `zig build run` starts a dev cluster on port 55432 with its socket under `.pguana/socket`, creates the `<name>_dev` database, and drops and recreates the extension unless `--keep` is passed. The cluster stays running after psql exits; connect with `psql -h .pguana/socket -p 55432 -U postgres -d <name>_dev`, or stop it with `zig build stop`. `zig build run -- -c "SELECT greet('Zig')"` runs one statement without an interactive session. `zig build start` prints the connection command, `zig build status` exits non-zero when the cluster is stopped, and `zig build stop` is a no-op when it is already stopped.
+
+## Read the examples
+
+[`examples/hello`](https://github.com/baskingspot/pguana/tree/main/examples/hello) is the reference extension: scalar functions, SPI, errors, and tests. The other examples isolate one area each: `strings`, `arrays`, `srf`, `errors`, `custom_types`, `operators`, `spi`, `triggers`, `hooks`, `bgworker`, `audit`, and `bench`.
+
+# The manifest
+
+`pguana.extension` takes a comptime struct whose fields declare the extension:
+
+- `.functions` maps a C symbol name to `pguana.function(impl, options)`.
+- `.types` maps SQL type names to `pguana.enumType`, `pguana.composite`, `pguana.base`, or `pguana.alias`.
+- `.sql` is a list of `pguana.sql(text, options)` blocks.
+- `.init` names the function exported as `_PG_init`.
+- `.exports` maps extra C symbol names to `pguana.symbol(fn)` for callbacks PostgreSQL looks up by name, such as a background worker entry point.
+
+The SQL name of a function is the field name; pass `.name = "sql_name"` to override it. Function options are:
+
+- `.args`: a tuple of argument names or `pguana.arg(name, .{ .default = ..., .variadic = true })`. The tuple length must match the SQL parameters.
+- `.volatility`: `.@"volatile"` (default), `.stable`, or `.immutable`.
+- `.parallel`: `.unsafe` (default), `.restricted`, or `.safe`.
+- `.strict`: `.infer` (default; STRICT unless a parameter is optional), `.strict`, or `.not_strict`.
+- `.cost`, `.rows`, `.leakproof`, `.security` (`.invoker` or `.definer`), and `.schema`.
+- `.name` overrides the SQL function name.
+
+SQL blocks run in manifest order. A block with `.bootstrap = true` runs before the generated functions; use it for tables and schemas the functions reference:
+
+```zig
+.sql = .{
+    pguana.sql(
+        "CREATE TABLE notes (id bigserial PRIMARY KEY, body text);",
+        .{ .name = "notes", .bootstrap = true },
+    ),
+    pguana.sql(
+        "CREATE FUNCTION note_count() RETURNS bigint LANGUAGE sql " ++
+            "AS $$ SELECT count(*) FROM notes $$;",
+        .{ .name = "note_count" },
+    ),
+},
+```
+
+Operators, casts, aggregates, and triggers over generated functions live in ordinary SQL blocks. `_PG_init` loads with the library; call `pguana.bgworker.requirePreload` first if extension loading must happen through `shared_preload_libraries`.
+
+# Types
+
+Function parameters and results use ordinary Zig types:
+
+- `bool`, `i16`, `i32`, `i64`, `f32`, `f64` map to the matching PostgreSQL types.
+- `[]const u8` is `text`, copied at the boundary. `pguana.Text` and `pguana.Bytea` are borrowed datum views with `.bytes()`.
+- `pguana.Uuid`, `pguana.Date`, `pguana.Time`, `pguana.TimeTz`, `pguana.Timestamp`, `pguana.TimestampTz`, `pguana.Interval`, `pguana.Oid`, `pguana.Name`, `pguana.Char`, `pguana.Json`, `pguana.Jsonb`, and `pguana.Numeric` cover the remaining built-in scalar types.
+- `?T` maps to a nullable SQL type; SQL NULL decodes as `null` and `null` encodes as SQL NULL.
+- `[]const T` and `[]const ?T` are copied arrays of the built-in element types. `pguana.Array(T)` is a borrowed array view with `len`, `isEmpty`, `get`, and a zero-copy `slice()` for inline scalar element types.
+- `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read with `.get(T)` or `.as(T)` and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`.
+- `pguana.SetOf(T)` returns `SETOF T`; `pguana.Table(Row)` returns `TABLE (...)` with column names from the struct fields. Both accept `.fromSlice` or `.iterate`.
+
+`pguana.allocator` is a `std.mem.Allocator` over the current PostgreSQL memory context, using the NO_OOM palloc paths. Allocations returned from SQL functions live until the context resets; the allocator also supports `free`.
+
+## Custom types
+
+Declare custom types in the manifest's `.types`:
+
+```zig
+const Mood = enum { sad, ok, happy };
+const Point = struct { x: f64, y: f64 };
+
+.types = .{
+    .mood = pguana.enumType(Mood, .{}),
+    .point2d = pguana.composite(Point, .{}),
+    .tag = pguana.base(Tag, .{ .encode = Tag.encode, .decode = Tag.decode }),
+    .ip4 = pguana.alias(Ipv4, .{ .sql = "inet", .parse = Ipv4.parse, .format = Ipv4.format }),
+},
+```
+
+Enums and composites get generated DDL. A base type provides `encode(value, allocator) ![]u8` and `decode(bytes) !T`. An alias maps a Zig type to an existing SQL type with parse/format functions. Custom types work as scalars and as array elements; the wrapper resolves their runtime type OIDs from the catalog.
+
+# Errors
+
+A function may return `T` or `!T`. The error set is inferred; inside the function, return `error` values normally. To raise a PostgreSQL error with a specific SQLSTATE, use `pguana.err.raise` or `raiseFmt`:
+
+```zig
+if (value < 0) {
+    return pguana.err.raise(.numeric_value_out_of_range, "value must not be negative", .{});
+}
+```
+
+`pguana.err.raise` takes a `pg.sqlstate.SqlState`, a message, and optional `.detail` and `.hint`. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+
+For a fallible raw PostgreSQL call, wrap it in `pguana.guard.call`:
+
+```zig
+const text = try pguana.guard.call(raw.get_namespace_name, .{namespace_oid});
+```
+
+`guard.call` puts a PostgreSQL exception frame around the C call, so `ereport(ERROR)` longjmps back as `error.PgError` and ordinary Zig `defer`s run. Catch the error and inspect `pguana.err.current()` for SQLSTATE, message, detail, and hint; call `pguana.err.clear()` when you swallow it.
+
+# SPI and transactions
+
+`pguana.spi.connect()` starts SPI and returns a `Conn`; `defer conn.finish()` ends it.
+
+```zig
+var conn = try pguana.spi.connect();
+defer conn.finish();
+const count = (try conn.queryOne(i64, "SELECT count(*) FROM notes WHERE body = $1", .{body})) orelse 0;
+```
+
+Parameters are a tuple of typed Zig values or `pguana.param(.int8, value)` when the SQL type must be explicit or the value is `null`. The common query methods are:
+
+- `query` returns `Rows` for a read-only query; `execRows` returns `Rows` for a read-write statement, needed to see rows written earlier in the same backend call.
+- `queryOne(T, sql, params)` and `execRowsOne(T, sql, params)` return the first column of the first row, or `null` when there is no row. When `T` is optional, a NULL column is also `null`; otherwise NULL raises `null_value_not_allowed`.
+- `queryAs(T, sql, params)` and `execRowsAs(T, sql, params)` collect rows into `[]T`, matching result columns to struct fields by name. The rows are copied into the memory context that was current before `connect`.
+- `exec(sql, params)` runs a statement that returns no rows and returns the affected row count.
+- `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs`; free it with `stmt.free()` or let `conn.finish()` clean it up.
+- `openCursor(sql, params)` returns a `Cursor`; `fetch(count)` returns the next batch of rows and `close()` releases the portal.
+
+`Rows.next()` advances and `rows.row()` returns a `Row`. `row.get(T, col)` copies a column into the pre-connect context; `row.borrow(T, col)` reads it in place until the next SPI execution or `finish`. Both have `getByName`/`borrowByName` variants.
+
+`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable:
+
+```zig
+pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
+    error.PgError => pguana.err.clear(),
+    else => return err,
+};
+```
+
+`pguana.txn.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.txn.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began; call `snapshot.end()` to pop it.
+
+# Triggers
+
+Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper injects it; the SQL return type is `trigger` when the function returns `pguana.TriggerResult`. Set `.strict = .not_strict` on the function options.
+
+```zig
+fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
+    if (trigger.operation() != .insert) return .returnNull();
+    var tuple = trigger.new() orelse return .skip();
+    const title = try tuple.getByName(?[]const u8, "title");
+    if (title) |value| {
+        if (std.mem.eql(u8, value, "Fox")) {
+            tuple = try tuple.setByName([]const u8, "title", "Bear");
+        }
+    }
+    return .returnNew(tuple);
+}
+```
+
+`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns by index or name (`get`, `set`, `setNull`, `getByName`, `setByName`) and inspects them with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
+
+# Raw PostgreSQL and hooks
+
+`pguana.raw` is the PostgreSQL 18 server header surface, translated at build time from the headers the extension is compiled against. It carries the C functions, structs, constants, and option lists needed when an API has no wrapper yet.
+
+Hooks register through `_PG_init`:
+
+```zig
+.init = init,
+
+var previous_utility_hook: raw.ProcessUtility_hook_type = null;
+
+fn init() void {
+    previous_utility_hook = raw.ProcessUtility_hook;
+    raw.ProcessUtility_hook = utilityHook;
+}
+
+const utility_fn = pguana.hookFn(raw.ProcessUtility_hook_type);
+const utility_params = @typeInfo(utility_fn).@"fn".param_types;
+
+fn utilityHook(
+    pstmt: utility_params[0].?,
+    query_string: utility_params[1].?,
+    read_only_tree: utility_params[2].?,
+    context: utility_params[3].?,
+    params: utility_params[4].?,
+    query_env: utility_params[5].?,
+    dest: utility_params[6].?,
+    completion_tag: utility_params[7].?,
+) callconv(.c) void {
+    if (previous_utility_hook) |prev| {
+        prev(pstmt, query_string, read_only_tree, context, params, query_env, dest, completion_tag);
+    } else {
+        raw.standard_ProcessUtility(pstmt, query_string, read_only_tree, context, params, query_env, dest, completion_tag);
+    }
+}
+```
+
+`pguana.hookFn` unwraps a hook global's optional function pointer type to the function type so parameter types can be read with `@typeInfo`. To raise a PostgreSQL error from a hook, call `pguana.err.raise` and `pguana.err.rethrow`. Fixed-size C string buffers use `pguana.printCString(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
+
+# Background workers
+
+A background worker registers from `_PG_init`, loaded through `shared_preload_libraries`:
+
+```zig
+fn init() !void {
+    pguana.bgworker.requirePreload("myext");
+    var worker: raw.BackgroundWorker = std.mem.zeroes(raw.BackgroundWorker);
+    _ = try pguana.printCString(&worker.bgw_name, "myext worker");
+    _ = try pguana.printCString(&worker.bgw_library_name, "myext");
+    _ = try pguana.printCString(&worker.bgw_function_name, "worker_main");
+    worker.bgw_flags = raw.BGWORKER_SHMEM_ACCESS | raw.BGWORKER_BACKEND_DATABASE_CONNECTION;
+    worker.bgw_start_time = @intCast(raw.BgWorkerStart_RecoveryFinished);
+    worker.bgw_restart_time = 1;
+    raw.RegisterBackgroundWorker(&worker);
+}
+
+fn workerMain(arg: raw.Datum) callconv(.c) void {
+    _ = arg;
+    raw.BackgroundWorkerUnblockSignals();
+    raw.BackgroundWorkerInitializeConnection("postgres", null, 0);
+    while (true) {
+        pguana.bgworker.wait(100);
+        pguana.txn.transaction(tick) catch pguana.err.clear();
+    }
+}
+
+fn tick() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("INSERT INTO log (note) VALUES ($1)", .{"tick"});
+}
+```
+
+Export the worker main with `.exports = .{ .worker_main = pguana.symbol(workerMain) }`. `pguana.bgworker.wait(timeout_ms)` waits on the worker latch, handles configuration reload and pending interrupts, and resets the latch when it fires. `pguana.txn.transaction` starts a top-level transaction with an active snapshot and commits or aborts it around the callback. In tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting.
+
+# Tests and benchmarks
+
+In-backend cases live in `pguana.tests` in `src/root.zig`. Each case runs in its own transaction against an ephemeral PostgreSQL 18 cluster:
+
+```zig
+pub const tests = pguana.tests(.{
+    .setup = setupOnce,
+    .postgresql_conf = &.{"shared_preload_libraries = 'myext'"},
+    .cases = .{
+        pguana.case("greets", testGreet, .{}),
+        pguana.case("rejects empty", testEmpty, .{
+            .expect_error = .{
+                .sqlstate = .invalid_parameter_value,
+                .message_contains = "empty",
+            },
+        }),
+    },
+});
+```
+
+A case is a function returning `!void`. `.setup` names a function called once before the cases. `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name, SQLSTATE, message, and the backend output captured from the cluster log. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`.
+
+Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests, and `--filter SUB` selects tests by name.
+
+Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
+
+```zig
+fn benchAdd(b: *pguana.Bench) void {
+    var sink: i64 = 0;
+    defer b.keepAlive(sink);
+    while (b.loop()) {
+        sink +%= add(2, 3);
+    }
+}
+
+pub const tests = pguana.tests(.{
+    .cases = .{},
+    .benchmarks = .{
+        pguana.benchmark("AddCall", benchAdd),
+    },
+});
+```
+
+`zig build bench` (or `just bench` in this repo) runs the rows and prints Go benchmark lines for `benchstat`; `--filter`, `--count`, and `--benchtime` control the run. A row's loop body runs `b.n` times inside one backend call and `b.keepAlive` keeps the result from being optimized away.
+
+# Packaging and install
+
+`zig build package` stages the install tree under `dist/<name>-<version>/` with `lib/` and `share/extension/`, and writes `dist/<name>-<version>.tar.gz`. The tarball contains the shared library, the control file, the generated extension SQL, and any upgrade scripts from `sql/`.
+
+Upgrade scripts are ordinary PostgreSQL scripts in `sql/`, named `<name>--<old>--<new>.sql`, for example `sql/greeting--0.1.0--0.1.1.sql`. They are installed beside the control file and run by `ALTER EXTENSION greeting UPDATE TO '0.1.1'`.
+
+`zig build install-pg` copies the built library and extension files into the `pg_config` prefix. To stage them under another directory, pass `--destdir`:
+
+```sh
+zig build install-pg -- --destdir /tmp/greeting-install
+```
+
+When the destination is not writable, the command names the paths it tried and suggests `--destdir` or a writable `PG_CONFIG`.
+
+# Limits
+
+Not implemented:
+
+- Custom scan and executor nodes: use `pguana.raw` and `pguana.guard.call`, or wait for a wrapper.
+- WAL decoding: no decoder API yet; read WAL with `pguana.raw`.
+- Windows: pguana targets Unix-like systems.
+- `AnyElement`/`AnyArray` decode custom element types by registry only inside the wrapper; `.get(T)` and `.as(T)` cover built-in types.

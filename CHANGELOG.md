@@ -20,11 +20,11 @@ All notable changes to pguana are recorded here. The format follows
 - `TriggerTuple.columnCount`, `columnName`, and `columnText` for row introspection.
 - `pguana.txn.transaction(fn)` for top-level transactions in background workers, and `pguana.txn.freshSnapshot()`.
 - `pguana.bgworker.requirePreload`, `pguana.bgworker.wait`, `pguana.hookFn`, and `pguana.printCString` (a `std.mem.printSentinel(..., 0)` shorthand).
-- `pguana.tests` and `pguana.case` with the generated `pguana_test` schema and in-backend runner, an optional `.setup` hook, and `.postgresql_conf` lines.
+- `pguana.tests` and `pguana.case` with the generated `pguana_test` schema and in-backend runner, an optional `.setup` hook, and `.postgresql_conf` lines. `zig build test` prints host test results; a failing in-backend case prints the backend output captured from the cluster log.
 - `pguana.tests` `.benchmarks` and `pguana.Bench`, with `pguana bench` and the `zig build bench` step: in-backend benchmark rows printed in Go benchmark format.
 - `pguana.symbol` and manifest `.exports`, to export extra C symbols such as a background worker entry point.
 - The `pguana` command on `baskingspot/cli` and `baskingspot/pg`: `run`, `test`, `bench`, `regress`, `start`, `stop`, `status`, `install`, `package`.
-- The build helper `pguana.build.extension` and its `zig build` steps: default install into `zig-out`, `schema`, `test`, `bench`, `run`, `regress`, `start`/`stop`/`status`, `package`, `install-pg`.
+- The build helper `pguana.build.extension` and its `zig build` steps: default install into `zig-out`, `schema`, `test`, `bench`, `run`, `regress`, `start`/`stop`/`status`, `package`, `install-pg`. `-Dpg-config=PATH` selects `pg_config`, `install-pg -- --destdir DIR` stages the install, `run` and `start` print the psql connection command, and `stop` is a no-op when the cluster is not running.
 - Arrays: `[]const T` and `[]const ?T` arguments and results for the built-in scalar element types.
 - `pguana.Array(T)`: a borrowed array view, passed in and out without copying, with `get`, `len`, and a zero-copy `slice()` for inline scalar element types.
 - `pguana.AnyElement` and `pguana.AnyArray` for `anyelement`/`anyarray`: `AnyElement.get(T)` and `AnyElement.from(T, value)`, `AnyArray.getAny`, `AnyArray.as(T)`, `AnyArray.get(T, i)`, and `AnyArray.fromSlice(T, items)`.
