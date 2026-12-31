@@ -144,7 +144,12 @@ pub const Ephemeral = struct {
         const base_name = try mem.print(&name_buffer, "ephemeral-{x}", .{tag});
         const root_dir = try path.join(arena, &.{ parent_dir, base_name });
         const data_dir = try path.join(arena, &.{ root_dir, "data" });
-        const socket_dir = try path.join(arena, &.{ root_dir, "socket" });
+        // Unix socket paths cap at 107 bytes, so the socket directory lives
+        // in the temporary directory, not under the checkout.
+        const tmp_base = ctx.environ_map.get("TMPDIR") orelse "/tmp";
+        var socket_buffer: [32]u8 = undefined;
+        const socket_name = try mem.print(&socket_buffer, "pguana-{x}", .{tag});
+        const socket_dir = try path.join(arena, &.{ tmp_base, socket_name });
         const log_path = try path.join(arena, &.{ root_dir, "log" });
         const pg_ctl = try path.join(arena, &.{ pg.bindir, "pg_ctl" });
         const psql = try path.join(arena, &.{ pg.bindir, "psql" });
@@ -189,6 +194,7 @@ pub const Ephemeral = struct {
             stopChild(ctx, self, child);
         }
         removeTreeQuietly(ctx.io, self.root_dir);
+        removeTreeQuietly(ctx.io, self.socket_dir);
         self.* = undefined;
     }
 
