@@ -1,4 +1,4 @@
-//! pguana: a toolkit for writing PostgreSQL extensions in Zig.
+//! A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
 //!
 //! `pguana.extension` declares the SQL surface: functions, types, raw SQL
 //! blocks, and the C symbols PostgreSQL loads. `pguana.raw` is the translated
