@@ -396,6 +396,17 @@ pub fn extension(comptime manifest: anytype) type {
             try writeSqlBlocks(writer, false);
         }
 
+        fn finiWrapper() callconv(.c) void {
+            const fini_fn = manifest.fini;
+            const R = @typeInfo(@TypeOf(fini_fn)).@"fn".return_type.?;
+            if (@typeInfo(R) == .error_union) {
+                _ = err.finish(void, fini_fn());
+            } else {
+                fini_fn();
+                err.checkBoundary();
+            }
+        }
+
         fn initWrapper() callconv(.c) void {
             if (@hasField(@TypeOf(manifest), "gucs")) {
                 const gucs = manifest.gucs;
@@ -449,6 +460,9 @@ pub fn extension(comptime manifest: anytype) type {
                 }
                 if (@hasField(@TypeOf(manifest), "init") or @hasField(@TypeOf(manifest), "gucs")) {
                     @export(&initWrapper, .{ .name = "_PG_init" });
+                }
+                if (@hasField(@TypeOf(manifest), "fini")) {
+                    @export(&finiWrapper, .{ .name = "_PG_fini" });
                 }
                 @export(&magicFunc, .{ .name = "Pg_magic_func" });
             }

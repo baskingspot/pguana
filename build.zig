@@ -94,6 +94,11 @@ pub const ExtensionOptions = struct {
     optimize: std.builtin.OptimizeMode,
     pg_config: ?[]const u8 = null,
     extra_headers: []const []const u8 = &.{},
+    relocatable: bool = true,
+    superuser: bool = true,
+    trusted: bool = false,
+    schema: ?[]const u8 = null,
+    requires: ?[]const u8 = null,
 };
 
 /// The module name the runtime uses to find the translated PostgreSQL headers.
@@ -322,23 +327,47 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const test_sql_path = test_schema_run.addOutputFileArg2(sql_file, .{});
     const test_conf_path = test_schema_run.addOutputFileArg2("pguana_test.conf", .{});
 
-    const control_comment = blk: {
+    const control_text = blk: {
         var buf: std.ArrayList(u8) = .empty;
-        for (options.comment) |c| {
-            if (c == '\'') buf.appendSlice(b.allocator, "''") catch @panic("OOM");
-            if (c != '\'') buf.append(b.allocator, c) catch @panic("OOM");
+        const appendValue = struct {
+            fn f(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) void {
+                for (value) |c| {
+                    if (c == '\'') out.appendSlice(allocator, "''") catch @panic("OOM");
+                    if (c != '\'') out.append(allocator, c) catch @panic("OOM");
+                }
+            }
+        }.f;
+        buf.appendSlice(b.allocator, "comment = '") catch @panic("OOM");
+        appendValue(b.allocator, &buf, options.comment);
+        buf.appendSlice(b.allocator, "'\ndefault_version = '") catch @panic("OOM");
+        appendValue(b.allocator, &buf, options.version);
+        buf.appendSlice(b.allocator, "'\nmodule_pathname = '") catch @panic("OOM");
+        appendValue(b.allocator, &buf, options.name);
+        buf.appendSlice(b.allocator, "'\n") catch @panic("OOM");
+        buf.appendSlice(b.allocator, if (options.relocatable)
+            "relocatable = true\n"
+        else
+            "relocatable = false\n") catch @panic("OOM");
+        buf.appendSlice(b.allocator, if (options.superuser)
+            "superuser = true\n"
+        else
+            "superuser = false\n") catch @panic("OOM");
+        buf.appendSlice(b.allocator, if (options.trusted)
+            "trusted = true\n"
+        else
+            "trusted = false\n") catch @panic("OOM");
+        if (options.schema) |schema| {
+            buf.appendSlice(b.allocator, "schema = '") catch @panic("OOM");
+            appendValue(b.allocator, &buf, schema);
+            buf.appendSlice(b.allocator, "'\n") catch @panic("OOM");
+        }
+        if (options.requires) |requires| {
+            buf.appendSlice(b.allocator, "requires = '") catch @panic("OOM");
+            appendValue(b.allocator, &buf, requires);
+            buf.appendSlice(b.allocator, "'\n") catch @panic("OOM");
         }
         break :blk buf.items;
     };
-    const control_text = b.fmt(
-        \\comment = '{s}'
-        \\default_version = '{s}'
-        \\module_pathname = '{s}'
-        \\relocatable = true
-        \\
-    ,
-        .{ control_comment, options.version, options.name },
-    );
     const control_file = b.addWriteFiles().add(control_file_name, control_text);
 
     // Production library.

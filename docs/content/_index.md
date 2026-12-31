@@ -121,6 +121,8 @@ libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build
 
 [`examples/hello`](https://github.com/baskingspot/pguana/tree/main/examples/hello) is the reference extension: scalar functions, SPI, errors, and tests. The other examples isolate one area each: `strings`, `arrays`, `srf`, `errors`, `custom_types`, `operators`, `spi`, `triggers`, `hooks`, `bgworker`, `audit`, `bench`, `walinspect`, and `logical`.
 
+`pguana.extension` also accepts `.relocatable` (default `true`), `.superuser` (default `true`), `.trusted` (default `false`), `.schema`, `.requires`, and `.extra_headers`. The first five become fields in the generated control file; `.extra_headers` adds PostgreSQL headers to the translated `pguana.c` module.
+
 # The manifest
 
 `pguana.extension` takes a comptime struct whose fields declare the extension:
@@ -130,7 +132,7 @@ libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build
 - `.sql` is a list of `pguana.sql(text, options)` blocks.
 - `.gucs` maps names to `pguana.guc.boolean`, `integer`, `real`, `string`, or `enumType` declarations; the generated `_PG_init` registers them before `.init` runs.
 - `.output_plugin` declares a logical decoding output plugin with `pguana.logical.outputPlugin`; it exports `_PG_output_plugin_init` and emits no SQL of its own.
-- `.init` names the function exported as `_PG_init`.
+- `.init` names the function exported as `_PG_init`; `.fini` names the function exported as `_PG_fini`.
 - `.exports` maps extra C symbol names to `pguana.symbol(fn)` for callbacks PostgreSQL looks up by name, such as a background worker entry point.
 
 The SQL name of a function is the field name; pass `.name = "sql_name"` to override it. Function options are:
@@ -342,7 +344,6 @@ const enabled_guc = pguana.guc.boolean(.{
 
 pub const extension = pguana.extension(.{
     .gucs = .{ .mode = mode_guc, .enabled = enabled_guc },
-    .funcs = .{},
 });
 
 fn currentMode() Mode {
