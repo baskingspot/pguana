@@ -311,64 +311,62 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 
 # C API and hooks
 
-`pguana.c` is the PostgreSQL 18 server header surface, translated at build time from the headers the extension is compiled against. It carries the C functions, structs, constants, and option lists needed when an API has no wrapper yet.
+`pguana.c` is the PostgreSQL 18 server header surface, translated at build time from the headers the extension is compiled against. It is the escape hatch for APIs without a wrapper yet; treat every use in extension code as an API gap.
 
-Hooks register through `_PG_init`:
+## Hooks
+
+Install the common hooks from `_PG_init` with the typed wrappers. Call `args.next()` to forward to the previous hook (or, for `process_utility`, PostgreSQL's `standard_ProcessUtility` when no previous hook exists):
 
 ```zig
 .init = init,
 
-var previous_utility_hook: c.ProcessUtility_hook_type = null;
-
 fn init() void {
-    previous_utility_hook = c.ProcessUtility_hook;
-    c.ProcessUtility_hook = utilityHook;
+    pguana.hooks.process_utility.set(processUtilityHook);
+    pguana.hooks.post_parse_analyze.set(postParseAnalyzeHook);
 }
 
-const utility_fn = pguana.hookFn(c.ProcessUtility_hook_type);
-const utility_params = @typeInfo(utility_fn).@"fn".param_types;
-
-fn utilityHook(
-    pstmt: utility_params[0].?,
-    query_string: utility_params[1].?,
-    read_only_tree: utility_params[2].?,
-    context: utility_params[3].?,
-    params: utility_params[4].?,
-    query_env: utility_params[5].?,
-    dest: utility_params[6].?,
-    completion_tag: utility_params[7].?,
-) callconv(.c) void {
-    if (previous_utility_hook) |prev| {
-        prev(pstmt, query_string, read_only_tree, context, params, query_env, dest, completion_tag);
-    } else {
-        c.standard_ProcessUtility(pstmt, query_string, read_only_tree, context, params, query_env, dest, completion_tag);
+fn processUtilityHook(args: pguana.hooks.process_utility.Args) void {
+    if (args.isTruncate() and !args.isSuperuser()) {
+        // raise an error or handle the statement
     }
+    args.next();
+}
+
+fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
+    if (args.isDelete() and !args.hasWhereClause()) {
+        // raise an error or handle the query
+    }
+    args.next();
 }
 ```
 
-`pguana.hookFn` unwraps a hook global's optional function pointer type to the function type so parameter types can be read with `@typeInfo`. To raise a PostgreSQL error from a hook, call `pguana.err.raise` and `pguana.err.rethrow`. Fixed-size C string buffers use `pguana.print(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
+`process_utility.Args` exposes the raw hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and helpers `isTruncate`, `isSuperuser`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `isDelete`, `hasWhereClause`, and `next`. Call `.remove()` to restore the previous hook.
+
+For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. To raise a PostgreSQL error from a hook, call `pguana.err.raise` and `pguana.err.rethrow`. Fixed-size C string buffers use `pguana.print(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
 
 # Background workers
 
 A background worker registers from `_PG_init`, loaded through `shared_preload_libraries`:
 
 ```zig
+.init = init,
+.exports = .{
+    .worker_main = pguana.bgworker.main(workerMain),
+},
+
 fn init() !void {
     pguana.bgworker.requirePreload("myext");
-    var worker: c.BackgroundWorker = std.mem.zeroes(c.BackgroundWorker);
-    _ = try pguana.print(&worker.bgw_name, "myext worker");
-    _ = try pguana.print(&worker.bgw_library_name, "myext");
-    _ = try pguana.print(&worker.bgw_function_name, "worker_main");
-    worker.bgw_flags = c.BGWORKER_SHMEM_ACCESS | c.BGWORKER_BACKEND_DATABASE_CONNECTION;
-    worker.bgw_start_time = @intCast(c.BgWorkerStart_RecoveryFinished);
-    worker.bgw_restart_time = 1;
-    c.RegisterBackgroundWorker(&worker);
+    try pguana.bgworker.register(.{
+        .name = "myext worker",
+        .library_name = "myext",
+        .function_name = "worker_main",
+        .main_arg = 42,
+    });
 }
 
-fn workerMain(arg: c.Datum) callconv(.c) void {
+fn workerMain(arg: i32) !void {
     _ = arg;
-    c.BackgroundWorkerUnblockSignals();
-    c.BackgroundWorkerInitializeConnection("postgres", null, 0);
+    try pguana.bgworker.connect("postgres", null);
     while (true) {
         pguana.bgworker.wait(100);
         pguana.txn.transaction(tick) catch pguana.err.clear();
@@ -382,7 +380,9 @@ fn tick() !void {
 }
 ```
 
-Export the worker main with `.exports = .{ .worker_main = pguana.symbol(workerMain) }`. `pguana.bgworker.wait(timeout_ms)` waits on the worker latch, handles configuration reload and pending interrupts, and resets the latch when it fires. `pguana.txn.transaction` starts a top-level transaction with an active snapshot and commits or aborts it around the callback. In tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting.
+`pguana.bgworker.register` takes an options struct with `name`, `worker_type` (defaults to the name), `library_name`, `function_name`, `start_time` (`.recovery_finished` or `.consistent_state`), `restart_time`, `main_arg`, `shared_memory`, `database_connection`, and `notify_pid`. The exported entry point is `pguana.bgworker.main(fn)`; the function takes no parameters or one `i32` (the `main_arg`), and returns `void` or `!void`. `pguana.bgworker.connect` unblocks signals and opens the database connection. `pguana.bgworker.wait(timeout_ms)` waits on the worker latch, handles configuration reload and pending interrupts, and resets the latch when it fires. `pguana.bgworker.sleep(microseconds)` sleeps in worker and test loops.
+
+For tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting. If a worker needs a raw PostgreSQL facility with no wrapper, `pguana.c` and `pguana.guard.call` remain available.
 
 # Tests and benchmarks
 

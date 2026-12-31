@@ -3,7 +3,6 @@
 //! array-parameter forms.
 
 const pguana = @import("pguana");
-const c = pguana.c;
 
 pub fn noop() i32 {
     return 42;
@@ -54,7 +53,7 @@ pub fn benchAllocPrint(b: *pguana.Bench) !void {
 
 pub fn benchGuardCall(b: *pguana.Bench) !void {
     while (b.loop()) {
-        try pguana.guard.call(c.pg_usleep, .{0});
+        try pguana.guard.call(pguana.bgworker.sleep, .{0});
     }
 }
 

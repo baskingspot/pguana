@@ -25,6 +25,7 @@ pub const sql = ext.sql;
 pub const sqlDefault = ext.sqlDefault;
 pub const symbol = ext.symbol;
 pub const hookFn = @import("hook.zig").hookFn;
+pub const hooks = @import("hook.zig");
 pub const print = @import("cstr.zig").print;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;

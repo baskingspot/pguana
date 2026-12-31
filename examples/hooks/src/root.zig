@@ -4,7 +4,6 @@ const std = @import("std");
 const testing = std.testing;
 
 const pguana = @import("pguana");
-const c = pguana.c;
 
 pub const extension = pguana.extension(.{
     .functions = .{
@@ -21,74 +20,31 @@ pub const extension = pguana.extension(.{
     .init = init,
 });
 
-var prev_process_utility: c.ProcessUtility_hook_type = null;
-var prev_post_parse_analyze: c.post_parse_analyze_hook_type = null;
-
 fn hooksLoaded() bool {
     return true;
 }
 
 fn init() void {
-    prev_process_utility = c.ProcessUtility_hook;
-    c.ProcessUtility_hook = processUtilityHook;
-    prev_post_parse_analyze = c.post_parse_analyze_hook;
-    c.post_parse_analyze_hook = postParseAnalyzeHook;
+    pguana.hooks.process_utility.set(processUtilityHook);
+    pguana.hooks.post_parse_analyze.set(postParseAnalyzeHook);
 }
 
 fn fail(message: []const u8) noreturn {
     pguana.err.rethrow(pguana.err.raise(.raise_exception, message, .{}));
 }
 
-const process_utility_fn = pguana.hookFn(c.ProcessUtility_hook_type);
-const put_params = @typeInfo(process_utility_fn).@"fn".param_types;
-
-fn processUtilityHook(
-    pstmt: put_params[0].?,
-    query_string: put_params[1].?,
-    read_only_tree: put_params[2].?,
-    context: put_params[3].?,
-    params: put_params[4].?,
-    query_env: put_params[5].?,
-    dest: put_params[6].?,
-    completion_tag: put_params[7].?,
-) callconv(.c) void {
-    if (pstmt != null) {
-        const utility = pstmt[0].utilityStmt;
-        if (utility != null and @as(c_uint, @intCast(utility[0].type)) == c.T_TruncateStmt) {
-            if (!c.superuser()) fail("only superusers can truncate");
-        }
+fn processUtilityHook(args: pguana.hooks.process_utility.Args) void {
+    if (args.isTruncate() and !args.isSuperuser()) {
+        fail("only superusers can truncate");
     }
-    if (prev_process_utility) |prev| {
-        prev(pstmt, query_string, read_only_tree, context, params, query_env, dest, completion_tag);
-    } else {
-        c.standard_ProcessUtility(
-            pstmt,
-            query_string,
-            read_only_tree,
-            context,
-            params,
-            query_env,
-            dest,
-            completion_tag,
-        );
-    }
+    args.next();
 }
 
-const post_parse_analyze_fn = pguana.hookFn(c.post_parse_analyze_hook_type);
-const ppa_params = @typeInfo(post_parse_analyze_fn).@"fn".param_types;
-
-fn postParseAnalyzeHook(
-    pstate: ppa_params[0].?,
-    query: ppa_params[1].?,
-    jstate: ppa_params[2].?,
-) callconv(.c) void {
-    if (query != null and @as(c_uint, @intCast(query[0].commandType)) == c.CMD_DELETE) {
-        const jointree = query[0].jointree;
-        if (jointree == null or jointree[0].quals == null) {
-            fail("DELETE queries must have a WHERE clause");
-        }
+fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
+    if (args.isDelete() and !args.hasWhereClause()) {
+        fail("DELETE queries must have a WHERE clause");
     }
-    if (prev_post_parse_analyze) |prev| prev(pstate, query, jstate);
+    args.next();
 }
 
 pub const tests = pguana.tests(.{

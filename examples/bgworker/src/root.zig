@@ -5,7 +5,6 @@ const std = @import("std");
 const testing = std.testing;
 
 const pguana = @import("pguana");
-const c = pguana.c;
 
 pub const extension = pguana.extension(.{
     .functions = .{
@@ -22,7 +21,7 @@ pub const extension = pguana.extension(.{
     },
     .init = init,
     .exports = .{
-        .background_worker_main = pguana.symbol(backgroundWorkerMain),
+        .background_worker_main = pguana.bgworker.main(backgroundWorkerMain),
     },
 });
 
@@ -40,23 +39,17 @@ fn bgworkerLoaded() bool {
 
 fn init() !void {
     pguana.bgworker.requirePreload("bgworker");
-    var worker: c.BackgroundWorker = std.mem.zeroes(c.BackgroundWorker);
-    _ = try pguana.print(&worker.bgw_name, "pguana background worker");
-    _ = try pguana.print(&worker.bgw_type, "pguana background worker");
-    worker.bgw_flags = c.BGWORKER_SHMEM_ACCESS | c.BGWORKER_BACKEND_DATABASE_CONNECTION;
-    worker.bgw_start_time = @intCast(c.BgWorkerStart_RecoveryFinished);
-    worker.bgw_restart_time = 1;
-    _ = try pguana.print(&worker.bgw_library_name, "bgworker");
-    _ = try pguana.print(&worker.bgw_function_name, "background_worker_main");
-    worker.bgw_main_arg = c.Int32GetDatum(42);
-    worker.bgw_notify_pid = 0;
-    c.RegisterBackgroundWorker(&worker);
+    try pguana.bgworker.register(.{
+        .name = "pguana background worker",
+        .worker_type = "pguana background worker",
+        .library_name = "bgworker",
+        .function_name = "background_worker_main",
+        .main_arg = 42,
+    });
 }
 
-fn backgroundWorkerMain(arg: c.Datum) callconv(.c) void {
-    _ = arg;
-    c.BackgroundWorkerUnblockSignals();
-    c.BackgroundWorkerInitializeConnection("postgres", null, 0);
+fn backgroundWorkerMain() !void {
+    try pguana.bgworker.connect("postgres", null);
     while (true) {
         pguana.bgworker.wait(100);
         pguana.txn.transaction(insertTick) catch {
@@ -98,7 +91,7 @@ fn testWorkerWrites() !void {
             break :blk readLogCount() catch 0;
         };
         if (count > 0) return;
-        c.pg_usleep(50_000);
+        pguana.bgworker.sleep(50_000);
     }
     return error.WorkerNeverWrote;
 }
