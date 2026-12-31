@@ -10,6 +10,7 @@
 #include "miscadmin.h"
 #include "varatt.h"
 #include "access/heapam.h"
+#include "access/tupmacs.h"
 #include "access/htup_details.h"
 #include "executor/spi.h"
 #include "utils/array.h"
@@ -474,4 +475,57 @@ int64_t pguana_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t) ts.tv_sec * 1000000000LL + (int64_t) ts.tv_nsec;
+}
+
+/* Zero-copy array views: the header fields of a flat ArrayType and one
+ * element datum at a time, read in place. */
+int pguana_array_len(Datum d) {
+    ArrayType *arr = DatumGetArrayTypeP(d);
+    if (ARR_NDIM(arr) == 0) return 0;
+    return ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
+}
+
+void pguana_array_view(Datum d, const char **data, int *nitems, int *hasnull, int *ndim) {
+    ArrayType *arr = DatumGetArrayTypeP(d);
+    *ndim = ARR_NDIM(arr);
+    *hasnull = ARR_HASNULL(arr) ? 1 : 0;
+    if (ARR_NDIM(arr) == 0) {
+        *nitems = 0;
+        *data = NULL;
+        return;
+    }
+    *nitems = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
+    *data = ARR_DATA_PTR(arr);
+}
+
+bool pguana_array_get(Datum d, int index, Datum *value, bool *isnull) {
+    ArrayType *arr = DatumGetArrayTypeP(d);
+    *value = 0;
+    *isnull = true;
+    if (ARR_NDIM(arr) == 0) return false;
+    int nitems = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
+    if (index < 0 || index >= nitems) return false;
+    bool hasnull = ARR_HASNULL(arr);
+    bits8 *bitmap = hasnull ? ARR_NULLBITMAP(arr) : NULL;
+    if (hasnull && bitmap && (bitmap[index / 8] & (1 << (index % 8))) == 0) return true;
+    int16 typlen;
+    bool typbyval;
+    char typalign;
+    get_typlenbyvalalign(ARR_ELEMTYPE(arr), &typlen, &typbyval, &typalign);
+    const char *p = ARR_DATA_PTR(arr);
+    for (int i = 0; i < index; i++) {
+        if (hasnull && bitmap && (bitmap[i / 8] & (1 << (i % 8))) == 0) continue;
+        p = (const char *) att_align_nominal((uintptr_t) p, typalign);
+        p = att_addlength_pointer(p, typlen, p);
+    }
+    p = (const char *) att_align_nominal((uintptr_t) p, typalign);
+    *isnull = false;
+    if (typlen == -1) {
+        *value = PointerGetDatum(p);
+    } else if (typbyval) {
+        *value = fetch_att(p, true, typlen);
+    } else {
+        *value = PointerGetDatum(p);
+    }
+    return true;
 }

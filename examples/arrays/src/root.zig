@@ -52,6 +52,26 @@ pub const extension = pguana.extension(.{
             .volatility = .immutable,
             .parallel = .safe,
         }),
+        .view_sum = pguana.function(viewSum, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .view_slice_sum = pguana.function(viewSliceSum, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .view_passthrough = pguana.function(viewPassthrough, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
+        .view_first_text = pguana.function(viewFirstText, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
     },
 });
 
@@ -108,6 +128,31 @@ fn stripNulls(input: []const ?i32) ![]const i32 {
     return out.toOwnedSlice(pguana.allocator);
 }
 
+fn viewSum(input: pguana.Array(i32)) !i64 {
+    var sum: i64 = 0;
+    var i: usize = 0;
+    while (i < input.len()) : (i += 1) {
+        if (try input.get(i)) |value| sum += value;
+    }
+    return sum;
+}
+
+fn viewSliceSum(input: pguana.Array(i32)) ?i64 {
+    const items = input.slice() orelse return null;
+    var sum: i64 = 0;
+    for (items) |value| sum += value;
+    return sum;
+}
+
+fn viewPassthrough(input: pguana.Array(i32)) pguana.Array(i32) {
+    return input;
+}
+
+fn viewFirstText(input: pguana.Array([]const u8)) !?[]const u8 {
+    const value = try input.get(0);
+    return value;
+}
+
 const static_names = [_]?[]const u8{ "Brandy", "Sally", null, "Anchovy" };
 
 fn staticNames() ![]const ?[]const u8 {
@@ -132,6 +177,8 @@ pub const tests = pguana.tests(.{
         pguana.case("strips nulls", testStripNulls, .{}),
         pguana.case("returns arrays of text with nulls", testStaticNames, .{}),
         pguana.case("returns a set of arrays", testStaticNamesSet, .{}),
+        pguana.case("reads an array view zero-copy", testArrayView, .{}),
+        pguana.case("slices an array view", testArrayViewSlice, .{}),
         pguana.case("rejects mismatched lengths", testLengthError, .{
             .expect_error = .{
                 .sqlstate = .invalid_parameter_value,
@@ -194,6 +241,41 @@ fn testStaticNamesSet() !void {
     try testing.expectEqualStrings("David", second[1].?);
     _ = try set.next();
     try testing.expect((try set.next()) == null);
+}
+
+fn testArrayView() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query("SELECT view_sum('{1,NULL,2,5}'::int[])", .{});
+    try testing.expect(rows.next());
+    try testing.expectEqual(@as(i64, 8), try rows.row().get(i64, 0));
+
+    var text = try conn.query("SELECT view_first_text('{alpha,beta}'::text[])", .{});
+    try testing.expect(text.next());
+    try testing.expectEqualStrings("alpha", (try text.row().get(?[]const u8, 0)).?);
+
+    var pass = try conn.query("SELECT view_passthrough('{4,5,6}'::int[])", .{});
+    try testing.expect(pass.next());
+    const passed = try pass.row().borrow(pguana.Array(i32), 0);
+    const passed_slice = passed.slice().?;
+    try testing.expectEqual(@as(usize, 3), passed_slice.len);
+    try testing.expectEqual(@as(i32, 5), passed_slice[1]);
+}
+
+fn testArrayViewSlice() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query("SELECT view_slice_sum('{10,20,30}'::int[])", .{});
+    try testing.expect(rows.next());
+    try testing.expectEqual(@as(i64, 60), try rows.row().get(i64, 0));
+
+    var nulls = try conn.query("SELECT view_slice_sum('{1,NULL,3}'::int[])", .{});
+    try testing.expect(nulls.next());
+    try testing.expect((try nulls.row().get(?i64, 0)) == null);
+
+    var empty = try conn.query("SELECT view_slice_sum('{}'::int[])", .{});
+    try testing.expect(empty.next());
+    try testing.expectEqual(@as(i64, 0), try empty.row().get(i64, 0));
 }
 
 fn testLengthError() !void {

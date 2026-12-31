@@ -66,5 +66,35 @@ SELECT * FROM static_names_set();
  {ZomboDB,PostgreSQL,Elasticsearch}
 (3 rows)
 
+SELECT view_sum('{1,NULL,2,5}'::int[]);
+ view_sum 
+----------
+        8
+(1 row)
+
+SELECT view_slice_sum('{10,20,30}'::int[]);
+ view_slice_sum 
+----------------
+             60
+(1 row)
+
+SELECT view_slice_sum('{1,NULL,3}'::int[]);
+ view_slice_sum 
+----------------
+               
+(1 row)
+
+SELECT view_passthrough('{4,5,6}'::int[]);
+ view_passthrough 
+------------------
+ {4,5,6}
+(1 row)
+
+SELECT view_first_text('{alpha,beta}'::text[]);
+ view_first_text 
+-----------------
+ alpha
+(1 row)
+
 SELECT sq_euclid('{0,1}'::real[], '{3}'::real[]);
-psql:sql/arrays.sql:12: ERROR:  arrays must have equal length
+psql:sql/arrays.sql:17: ERROR:  arrays must have equal length

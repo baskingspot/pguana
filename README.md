@@ -57,8 +57,7 @@ This project is incubating. It is a proof of concept: the API will change.
 Operators, casts, and aggregates are declared in `.sql` blocks over generated
 functions and custom types.
 
-Not implemented yet: zero-copy array views, `AnyElement`/`AnyArray`, and
-custom scan/executor nodes.
+Not implemented yet: `AnyElement`/`AnyArray` and custom scan/executor nodes.
 
 ## Requirements
 

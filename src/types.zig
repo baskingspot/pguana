@@ -119,6 +119,78 @@ pub const Name = struct {
     }
 };
 
+/// True when `T` is a `pguana.Array(E)` view type.
+pub fn isArrayView(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .@"struct" => @hasDecl(T, "pguana_array_elem"),
+        else => false,
+    };
+}
+
+fn hasInlineLayout(comptime T: type) bool {
+    return T == bool or T == i16 or T == i32 or T == i64 or T == f32 or T == f64 or
+        T == Uuid or T == Date or T == Time or T == Timestamp or T == TimestampTz or
+        T == Oid or T == Char;
+}
+
+/// A borrowed PostgreSQL array. Passing it in or out copies nothing, and
+/// `.get(i)` decodes one element at a time. `.slice()` returns a slice into
+/// the array's own data for the fixed-width scalar element types PostgreSQL
+/// stores inline (bool, i16, i32, i64, f32, f64, Uuid, Date, Time, Timestamp,
+/// TimestampTz, Oid, Char); it returns null for nulls, more than one
+/// dimension, or an alignment it cannot honor.
+// ziglint-ignore: Z005 -- the public API name is pguana.Array, see docs/slop/api.md
+pub fn Array(comptime T: type) type {
+    if (comptime @typeInfo(T) == .optional) {
+        @compileError("pguana: Array(T) element type must not be optional; use []const ?T");
+    }
+    return struct {
+        const Self = @This();
+
+        pub const pguana_array_elem = T;
+
+        datum: raw.Datum,
+
+        pub fn len(self: Self) usize {
+            return @intCast(shim.pguana_array_len(self.datum));
+        }
+
+        pub fn isEmpty(self: Self) bool {
+            return self.len() == 0;
+        }
+
+        pub fn get(self: Self, i: usize) err.Error!?T {
+            var value: raw.Datum = 0;
+            var isnull: bool = true;
+            if (!shim.pguana_array_get(self.datum, @intCast(i), &value, &isnull)) {
+                return null;
+            }
+            if (isnull) return null;
+            return try decodeDatumWith(T, value, oidFor(T), custom.Empty);
+        }
+
+        pub fn slice(self: Self) ?[]const T {
+            if (comptime !hasInlineLayout(T)) {
+                @compileError(
+                    "pguana: Array(" ++ @typeName(T) ++ ") has no zero-copy slice; use get()",
+                );
+            }
+            var data: ?[*]const u8 = null;
+            var nitems: c_int = 0;
+            var hasnull: c_int = 0;
+            var ndim: c_int = 0;
+            shim.pguana_array_view(self.datum, &data, &nitems, &hasnull, &ndim);
+            if (ndim > 1 or hasnull != 0) return null;
+            const n: usize = @intCast(nitems);
+            if (n == 0) return &.{};
+            const ptr = data orelse return null;
+            if (@intFromPtr(ptr) % @alignOf(T) != 0) return null;
+            const typed: [*]const T = @ptrCast(@alignCast(ptr));
+            return typed[0..n];
+        }
+    };
+}
+
 /// PostgreSQL `"char"`, the one-byte internal character type.
 pub const Char = struct {
     value: u8,
@@ -180,6 +252,9 @@ fn isArrayType(comptime T: type) bool {
 }
 
 fn sqlTypeComptimeWith(comptime T: type, comptime Registry: type) []const u8 {
+    if (comptime isArrayView(T)) {
+        return sqlTypeComptimeWith(T.pguana_array_elem, Registry) ++ "[]";
+    }
     switch (@typeInfo(T)) {
         .@"struct", .@"enum", .@"union", .@"opaque" => {
             if (@hasDecl(T, "pguana_sql_name")) return T.pguana_sql_name;
@@ -335,6 +410,7 @@ pub fn oidFor(comptime T: type) raw.Oid {
     if (T == Json) return @intCast(raw.JSONOID);
     if (T == Jsonb) return @intCast(raw.JSONBOID);
     if (T == Numeric) return @intCast(raw.NUMERICOID);
+    if (comptime isArrayView(T)) return shim.pguana_array_oid(oidFor(T.pguana_array_elem));
     const info = @typeInfo(T);
     if (info == .optional) return oidFor(info.optional.child);
     if (comptime isArrayType(T)) return shim.pguana_array_oid(oidFor(info.pointer.child));
@@ -343,6 +419,7 @@ pub fn oidFor(comptime T: type) raw.Oid {
 
 fn needsOid(comptime T: type, comptime Registry: type) bool {
     if (comptime Registry.has(T)) return true;
+    if (comptime isArrayView(T)) return needsOid(T.pguana_array_elem, Registry);
     const info = @typeInfo(T);
     if (info == .optional) return needsOid(info.optional.child, Registry);
     if (info == .pointer) {
@@ -406,6 +483,7 @@ pub fn decodeDatumWith(
     oid: raw.Oid,
     comptime Registry: type,
 ) err.Error!T {
+    if (comptime isArrayView(T)) return .{ .datum = d };
     if (T == bool) return raw.DatumGetBool(d);
     if (T == i16) return raw.DatumGetInt16(d);
     if (T == i32) return raw.DatumGetInt32(d);
@@ -469,6 +547,7 @@ pub fn encodeDatumWith(
     oid: raw.Oid,
     comptime Registry: type,
 ) err.Error!raw.Datum {
+    if (comptime isArrayView(T)) return value.datum;
     if (T == bool) return raw.BoolGetDatum(value);
     if (T == i16) return raw.Int16GetDatum(value);
     if (T == i32) return raw.Int32GetDatum(value);

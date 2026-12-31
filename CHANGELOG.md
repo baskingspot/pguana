@@ -23,6 +23,7 @@ All notable changes to pguana are recorded here. The format follows
 - The `pguana` command on `baskingspot/cli` and `baskingspot/pg`: `run`, `test`, `bench`, `regress`, `start`, `stop`, `status`, `install`, `package`.
 - The build helper `pguana.build.extension` and its `zig build` steps: default install into `zig-out`, `schema`, `test`, `bench`, `run`, `regress`, `start`/`stop`/`status`, `package`, `install-pg`.
 - Arrays: `[]const T` and `[]const ?T` arguments and results for the built-in scalar element types.
+- `pguana.Array(T)`: a borrowed array view, passed in and out without copying, with `get`, `len`, and a zero-copy `slice()` for inline scalar element types.
 - `pguana.SetOf(T)` for `RETURNS SETOF` and `pguana.Table(Row)` for `RETURNS TABLE`, from a slice or an iterator.
 - `examples/hello`, the reference extension and end-to-end test; pgrx-shaped examples `examples/strings`, `examples/arrays`, `examples/srf`, `examples/errors`, `examples/custom_types`, `examples/operators`, `examples/spi`, `examples/triggers`, `examples/hooks`, `examples/bgworker`, the `examples/audit` trigger plus SPI demo, and `examples/bench` for in-backend benchmarks.
 - Upgrade scripts in `sql/` installed beside the extension script; `zig build package` stages `dist/<name>-<version>/` and writes the tarball.

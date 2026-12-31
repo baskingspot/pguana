@@ -96,6 +96,21 @@ pub extern fn pguana_slot_detail() [*:0]const u8;
 pub extern fn pguana_slot_hint() [*:0]const u8;
 
 pub extern fn pguana_now_ns() i64;
+
+pub extern fn pguana_array_len(d: raw.Datum) c_int;
+pub extern fn pguana_array_view(
+    d: raw.Datum,
+    data: *?[*]const u8,
+    nitems: *c_int,
+    hasnull: *c_int,
+    ndim: *c_int,
+) void;
+pub extern fn pguana_array_get(
+    d: raw.Datum,
+    index: c_int,
+    value: *raw.Datum,
+    isnull: *bool,
+) bool;
 pub extern fn pguana_raise_slot() noreturn;
 
 pub extern fn pguana_array_oid(elmtype: raw.Oid) raw.Oid;
