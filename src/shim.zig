@@ -17,6 +17,10 @@ pub extern fn pguana_make_text(data: [*]const u8, len: c_int) raw.Datum;
 pub extern fn pguana_bytea_bytes(d: raw.Datum, out: *[*]const u8) c_int;
 pub extern fn pguana_make_bytea(data: [*]const u8, len: c_int) raw.Datum;
 
+/// The size of each field in the shim's error slot, including the NUL
+/// terminator. Must match PGUANA_SLOT_LEN in src/shim.c.
+pub const slot_len = 512;
+
 pub extern fn pguana_slot_set(
     sqlstate: *const [5]u8,
     message: [*:0]const u8,

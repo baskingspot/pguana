@@ -48,9 +48,9 @@ fn nul(buf: []u8, s: []const u8) [*:0]const u8 {
 /// `error.PgError`. The function's own defers run; the wrapper re-raises the
 /// slot when the error reaches the boundary.
 pub fn raise(code: Code, message: []const u8, options: RaiseOptions) Error {
-    var message_buf: [512]u8 = undefined;
-    var detail_buf: [512]u8 = undefined;
-    var hint_buf: [512]u8 = undefined;
+    var message_buf: [shim.slot_len]u8 = undefined;
+    var detail_buf: [shim.slot_len]u8 = undefined;
+    var hint_buf: [shim.slot_len]u8 = undefined;
     const message_z = nul(&message_buf, message);
     const detail_z: ?[*:0]const u8 = if (options.detail) |d| nul(&detail_buf, d) else null;
     const hint_z: ?[*:0]const u8 = if (options.hint) |h| nul(&hint_buf, h) else null;
@@ -59,7 +59,7 @@ pub fn raise(code: Code, message: []const u8, options: RaiseOptions) Error {
 }
 
 pub fn raiseFmt(comptime code: Code, comptime fmt: []const u8, args: anytype) Error {
-    var buf: [512]u8 = undefined;
+    var buf: [shim.slot_len]u8 = undefined;
     const message = mem.print(&buf, fmt, args) catch fmt;
     return raise(code, message, .{});
 }
@@ -77,13 +77,13 @@ fn recordIntoSlot(e: anyerror) void {
         shim.pguana_slot_set(Code.out_of_memory.sqlstate(), "out of memory", null, null);
         return;
     }
-    var buf: [256]u8 = undefined;
+    var buf: [shim.slot_len]u8 = undefined;
     const message = mem.print(
         &buf,
         "unhandled Zig error: {s}",
         .{@errorName(e)},
     ) catch "unhandled Zig error";
-    var zbuf: [256]u8 = undefined;
+    var zbuf: [shim.slot_len]u8 = undefined;
     const z = nul(&zbuf, message);
     shim.pguana_slot_set(Code.internal_error.sqlstate(), z, null, null);
 }
