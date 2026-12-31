@@ -224,15 +224,43 @@ pub const TriggerTuple = struct {
         return self.set(T, col, value);
     }
 
+    /// Number of columns in the row, including dropped columns.
+    pub fn columnCount(self: TriggerTuple) usize {
+        return @intCast(self.desc.*.natts);
+    }
+
+    /// Name of a 0-based column, or null when the column was dropped or the
+    /// index is out of range.
+    pub fn columnName(self: TriggerTuple, col: usize) ?[]const u8 {
+        if (col >= self.columnCount()) return null;
+        const attr = raw.TupleDescAttr(self.desc, @intCast(col));
+        if (attr == null or attr.*.attisdropped) return null;
+        return mem.sliceTo(&attr.*.attname.data, 0);
+    }
+
+    /// Render a 0-based column as text with its type's output function, or
+    /// null for a NULL value. Dropped columns are null. The slice lives in
+    /// CurrentMemoryContext until the next context reset.
+    pub fn columnText(self: TriggerTuple, col: usize) !?[]const u8 {
+        if (col >= self.columnCount()) {
+            return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
+        }
+        const attr = raw.TupleDescAttr(self.desc, @intCast(col));
+        if (attr == null or attr.*.attisdropped) return null;
+        const value = try guard.call(raw.SPI_getvalue, .{
+            self.tuple,
+            self.desc,
+            @as(c_int, @intCast(col + 1)),
+        });
+        if (value == null) return null;
+        return mem.span(@as([*:0]const u8, @ptrCast(value)));
+    }
+
     /// Find the 0-based column index for a name.
     pub fn findColumn(self: TriggerTuple, name: []const u8) ?usize {
-        const natts: usize = @intCast(self.desc.*.natts);
         var i: usize = 0;
-        while (i < natts) : (i += 1) {
-            const attr = raw.TupleDescAttr(self.desc, @intCast(i));
-            if (attr == null) continue;
-            if (attr.*.attisdropped) continue;
-            const col_name = mem.sliceTo(&attr.*.attname.data, 0);
+        while (i < self.columnCount()) : (i += 1) {
+            const col_name = self.columnName(i) orelse continue;
             if (mem.eql(u8, col_name, name)) return i;
         }
         return null;

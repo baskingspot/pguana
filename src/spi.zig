@@ -174,11 +174,42 @@ pub const Conn = struct {
         return makeRows("SPI query", status, self.caller_context);
     }
 
+    /// Run a read-only query and return the first column of its first row,
+    /// copied into the memory context that was current before `connect`.
+    /// Returns null when the query returns no rows; a NULL column raises
+    /// unless `T` is optional.
+    pub fn queryOne(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error!One(T) {
+        var rows = try self.query(sql, params);
+        return firstValue(T, &rows);
+    }
+
+    /// Run a read-write query and return the first column of its first row,
+    /// copied into the memory context that was current before `connect`.
+    /// Use this instead of `queryOne` when the query must see rows written
+    /// earlier in the same backend call.
+    pub fn execRowsOne(
+        self: *Conn,
+        comptime T: type,
+        sql: []const u8,
+        params: anytype,
+    ) Error!One(T) {
+        var rows = try self.execRows(sql, params);
+        return firstValue(T, &rows);
+    }
+
     /// Run a read-only query and copy its rows into a slice of `T`, matching
     /// struct fields to result columns by name. The rows live in the memory
     /// context that was current before `connect`.
     pub fn queryAs(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error![]T {
         var rows = try self.query(sql, params);
+        return collectRows(T, &rows, mem.contextAllocator(self.caller_context));
+    }
+
+    /// Run a read-write query and copy its rows into a slice of `T`, matching
+    /// struct fields to result columns by name. Use this instead of `queryAs`
+    /// when the query must see rows written earlier in the same backend call.
+    pub fn execRowsAs(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error![]T {
+        var rows = try self.execRows(sql, params);
         return collectRows(T, &rows, mem.contextAllocator(self.caller_context));
     }
 
@@ -311,6 +342,15 @@ pub const Stmt = struct {
         return makeRows("SPI statement query", status, self.caller_context);
     }
 
+    /// Execute the plan read-write and return the first column of its first
+    /// row, copied into the memory context that was current before `connect`.
+    /// Returns null when the plan returns no rows; a NULL column raises unless
+    /// `T` is optional.
+    pub fn queryOne(self: *Stmt, comptime T: type, params: anytype) Error!One(T) {
+        var rows = try self.query(params);
+        return firstValue(T, &rows);
+    }
+
     /// Execute the plan read-write and collect the rows into a slice of `T`,
     /// matching struct fields to columns by name.
     pub fn queryAs(self: *Stmt, comptime T: type, params: anytype) Error![]T {
@@ -357,6 +397,16 @@ pub const Stmt = struct {
     }
 };
 
+fn One(comptime T: type) type {
+    return if (@typeInfo(T) == .optional) T else ?T;
+}
+
+fn firstValue(comptime T: type, rows: *Rows) Error!One(T) {
+    if (!rows.next()) return null;
+    const value = try rows.row().get(T, 0);
+    return value;
+}
+
 pub fn connect() Error!Conn {
     const saved_context = raw.CurrentMemoryContext;
     const status = try guard.call(raw.SPI_connect, .{});
@@ -393,7 +443,7 @@ pub const Row = struct {
     /// Copy a 0-based column. Scalar values are returned by value; text,
     /// bytea, arrays, and `Text`/`Bytea` values are copied into the memory
     /// context that was current before `connect`, so they outlive the
-    /// connection.
+    /// connection. A NULL column raises unless `T` is optional.
     pub fn get(self: Row, comptime T: type, col: usize) Error!T {
         const borrowed = try self.borrow(T, col);
         const gpa = mem.contextAllocator(self.caller_context);
@@ -444,7 +494,7 @@ pub const Row = struct {
         }
         var buf: [128]u8 = undefined;
         const message = std.mem.print(&buf, "no column named {s}", .{name}) catch "no such column";
-        return err.raise(.undefined_object, message, .{});
+        return err.raise(.undefined_column, message, .{});
     }
 };
 
@@ -507,7 +557,7 @@ fn decodeColumn(comptime T: type, datum: raw.Datum, isnull: bool) Error!T {
         return value;
     }
     if (isnull) {
-        return err.raise(.invalid_parameter_value, "column is NULL", .{});
+        return err.raise(.null_value_not_allowed, "column is NULL", .{});
     }
     return types.decodeDatum(T, datum);
 }

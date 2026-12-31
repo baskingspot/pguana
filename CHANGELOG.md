@@ -11,12 +11,15 @@ All notable changes to pguana are recorded here. The format follows
 - `pguana.raw`, `pguana.guard.call`, and the C shim: PostgreSQL 18 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error.
 - `pguana.allocator`, a singleton over `CurrentMemoryContext` like `std.heap.c_allocator`, using the NO_OOM palloc paths, plus memory context helpers.
 - `pguana.err.raise` and `raiseFmt`, taking any `pg.sqlstate.SqlState` code, with the per-backend error slot; a panic handler that reports to PostgreSQL instead of aborting the backend.
-- Scalar types: `Uuid`, `Date`, `Time`, `TimeTz`, `Timestamp`, `TimestampTz`, `Interval`, `Oid`, `Name`, `Char`, `Json`, `Jsonb`, `Numeric`.
+- Scalar types: `Uuid`, `Date`, `Time`, `TimeTz`, `Timestamp`, `TimestampTz`, `Interval`, `Oid`, `Name` (`fromBytes` raises `name_too_long` past 63 bytes), `Char`, `Json`, `Jsonb`, `Numeric`.
 - Custom types in the manifest `.types`: `pguana.enumType`, `pguana.composite`, `pguana.base`, and `pguana.alias`, with generated DDL and SQL type OID resolution.
 - Triggers: `pguana.Trigger` (injected parameter), `TriggerTuple`, and `TriggerResult`.
 - `pguana.sql` blocks in the manifest, with `.bootstrap`, and `_PG_init` through `.init`.
 - `pguana.txn.subtransaction(fn)`.
-- `pguana.spi`: connect/finish, typed parameters and `pguana.param`, `query`, `exec`, `execRows`, `queryAs`, `prepare`, `openCursor` with `Cursor.fetch`, `row.get`, `row.getByName`, `row.borrow`, `row.borrowByName`.
+- `pguana.spi`: connect/finish, typed parameters and `pguana.param`, `query`, `queryOne`, `exec`, `execRows`, `execRowsOne`, `queryAs`, `execRowsAs`, `prepare` with `Stmt.queryOne`, `openCursor` with `Cursor.fetch`, `row.get`, `row.getByName` (a NULL column raises `null_value_not_allowed` unless the type is optional; an unknown column name raises `undefined_column`), `row.borrow`, `row.borrowByName`.
+- `TriggerTuple.columnCount`, `columnName`, and `columnText` for row introspection.
+- `pguana.txn.transaction(fn)` for top-level transactions in background workers, and `pguana.txn.freshSnapshot()`.
+- `pguana.bgworker.requirePreload`, `pguana.bgworker.wait`, `pguana.hookFn`, and `pguana.cstr.copy` (raises `name_too_long` on overflow).
 - `pguana.tests` and `pguana.case` with the generated `pguana_test` schema and in-backend runner, an optional `.setup` hook, and `.postgresql_conf` lines.
 - `pguana.tests` `.benchmarks` and `pguana.Bench`, with `pguana bench` and the `zig build bench` step: in-backend benchmark rows printed in Go benchmark format.
 - `pguana.symbol` and manifest `.exports`, to export extra C symbols such as a background worker entry point.

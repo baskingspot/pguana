@@ -49,6 +49,65 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
     }
 }
 
+/// Run a callback inside a top-level PostgreSQL transaction with an active
+/// snapshot, committing on success and aborting on error. Use this from a
+/// background worker or other code that runs outside the executor. A SQL
+/// function called by PostgreSQL is already inside a transaction; use
+/// `subtransaction` there.
+///
+/// ```zig
+/// fn tick() !void {
+///     var conn = try pguana.spi.connect();
+///     defer conn.finish();
+///     _ = try conn.exec("INSERT INTO log (note) VALUES ($1)", .{"tick"});
+/// }
+///
+/// pguana.txn.transaction(tick) catch pguana.err.clear();
+/// ```
+///
+/// A swallowed PostgreSQL error leaves its report in the pending slot; clear
+/// it with `pguana.err.clear` when the error does not propagate.
+pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
+    raw.StartTransactionCommand();
+    raw.PushActiveSnapshot(raw.GetTransactionSnapshot());
+    if (invoke(func)) |value| {
+        raw.PopActiveSnapshot();
+        guard.call(raw.CommitTransactionCommand, .{}) catch |e| {
+            raw.AbortCurrentTransaction();
+            return e;
+        };
+        return value;
+    } else |e| {
+        raw.PopActiveSnapshot();
+        raw.AbortCurrentTransaction();
+        return e;
+    }
+}
+
+/// A pushed transaction snapshot. Pop it with `end`.
+pub const Snapshot = struct {
+    active: bool,
+
+    pub fn end(self: *Snapshot) void {
+        if (!self.active) return;
+        self.active = false;
+        raw.PopActiveSnapshot();
+    }
+};
+
+/// Push a fresh READ COMMITTED snapshot so the next SPI query sees rows
+/// committed after the current statement began. Pop it with `Snapshot.end`.
+///
+/// ```zig
+/// var snapshot = pguana.txn.freshSnapshot();
+/// defer snapshot.end();
+/// const count = try conn.queryOne(i64, "SELECT count(*) FROM t", .{});
+/// ```
+pub fn freshSnapshot() Snapshot {
+    raw.PushActiveSnapshot(raw.GetTransactionSnapshot());
+    return .{ .active = true };
+}
+
 fn invoke(func: anytype) CallResult(@TypeOf(func)) {
     switch (@typeInfo(@TypeOf(func))) {
         .@"fn", .pointer => return @call(.auto, func, .{}),

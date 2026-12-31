@@ -26,7 +26,9 @@ This project is incubating. It is a proof of concept: the API will change.
   `pguana.composite(T, .{})`, `pguana.base(T, .{ .encode, .decode })`, and
   `pguana.alias(T, .{ .sql, .parse, .format })`, with DDL generation.
 - Triggers: `pguana.Trigger`, `TriggerTuple`, and `TriggerResult` with an
-  injected `pguana.Trigger` parameter.
+  injected `pguana.Trigger` parameter. `TriggerTuple` reads and writes columns
+  by index or name, and exposes `columnCount`, `columnName`, and `columnText`
+  for row introspection.
 - `pguana.raw`: PostgreSQL 18 server headers translated at build time.
   `pguana.guard.call` runs a fallible C call with a PostgreSQL exception frame
   so errors unwind as Zig errors; hooks register through `_PG_init`.
@@ -37,10 +39,19 @@ This project is incubating. It is a proof of concept: the API will change.
   type is `pg.sqlstate.SqlState`. Functions return ordinary `!T` error unions;
   any error becomes a PostgreSQL error at the boundary.
 - `pguana.spi`: guarded connect and finish, typed bind parameters and
-  `pguana.param`, `query`, `queryAs`, `exec`, `execRows`, `prepare`,
-  `row.get` and `row.getByName` (copied), `row.borrow` and `borrowByName`.
+  `pguana.param`, `query`, `queryOne`, `queryAs`, `exec`, `execRows`,
+  `execRowsOne`, `execRowsAs`, `prepare` with `Stmt.queryOne`/`queryAs`,
+  `openCursor` with `Cursor.fetch`, `row.get` and `row.getByName` (copied),
+  `row.borrow` and `borrowByName`.
 - `pguana.txn.subtransaction(fn)` for work that rolls back without aborting
-  the outer transaction.
+  the outer transaction; `pguana.txn.transaction(fn)` for a top-level
+  transaction with a snapshot (background workers), and
+  `pguana.txn.freshSnapshot()` to push a new READ COMMITTED snapshot.
+- `pguana.bgworker.requirePreload` and `pguana.bgworker.wait` for background
+  worker registration and latch loops; `pguana.hookFn` extracts the callback
+  type from a PostgreSQL hook global; `pguana.cstr.copy` writes a fixed-size C
+  string buffer with `std.mem.printSentinel` and raises `name_too_long` on
+  overflow instead of truncating.
 - `pguana.tests` and `pguana.case`: in-backend tests, one transaction per
   case, with expected errors, an optional `.setup` hook, and
   `.postgresql_conf` lines for the ephemeral cluster. `.benchmarks` declares

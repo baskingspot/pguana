@@ -106,15 +106,21 @@ pub const Name = struct {
     pub const pguana_sql_name = "name";
 
     pub fn bytes(self: Name) []const u8 {
-        var n: usize = 0;
-        while (n < name_data_len and self.data[n] != 0) : (n += 1) {}
-        return self.data[0..n];
+        return mem.sliceTo(&self.data, 0);
     }
 
-    pub fn fromBytes(text: []const u8) Name {
+    /// Build a `name` value. Raises `name_too_long` when `text` exceeds
+    /// PostgreSQL's 63-byte limit instead of truncating it silently.
+    pub fn fromBytes(text: []const u8) err.Error!Name {
+        if (text.len >= name_data_len) {
+            return err.raiseFmt(
+                .name_too_long,
+                "name value is {d} bytes; the limit is {d}",
+                .{ text.len, name_data_len - 1 },
+            );
+        }
         var out: Name = .{ .data = @splat(0) };
-        const n = @min(text.len, name_data_len - 1);
-        @memcpy(out.data[0..n], text[0..n]);
+        @memcpy(out.data[0..text.len], text);
         return out;
     }
 };

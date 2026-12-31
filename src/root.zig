@@ -24,6 +24,7 @@ pub const Parallel = ext.Parallel;
 pub const sql = ext.sql;
 pub const sqlDefault = ext.sqlDefault;
 pub const symbol = ext.symbol;
+pub const hookFn = @import("hook.zig").hookFn;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;
 pub const Volatility = ext.Volatility;
@@ -59,6 +60,8 @@ pub const Uuid = types.Uuid;
 pub const sqlType = types.sqlType;
 
 // Runtime.
+pub const bgworker = @import("bgworker.zig");
+pub const cstr = @import("cstr.zig");
 pub const err = @import("err.zig");
 pub const Error = err.Error;
 pub const guard = @import("guard.zig");
@@ -92,5 +95,6 @@ test {
     _ = types;
     _ = custom;
     _ = err;
+    _ = @import("cstr.zig");
     _ = @import("sqlgen.zig");
 }
