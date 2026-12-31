@@ -2,7 +2,8 @@
 //! custom types example.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const pguana = @import("pguana");
@@ -18,10 +19,10 @@ const Ipv4 = struct {
     octets: [4]u8,
 
     pub fn parse(text: []const u8) !Ipv4 {
-        const slash = std.mem.findScalar(u8, text, '/');
+        const slash = mem.findScalar(u8, text, '/');
         const addr = if (slash) |idx| text[0..idx] else text;
         var out: [4]u8 = undefined;
-        var it = std.mem.splitScalar(u8, addr, '.');
+        var it = mem.splitScalar(u8, addr, '.');
         var i: usize = 0;
         while (it.next()) |part| {
             if (i >= 4) return error.InvalidIpv4;
@@ -45,13 +46,13 @@ const Tag = struct {
 
     pub fn encode(self: Tag, allocator: Allocator) ![]u8 {
         const out = try allocator.alloc(u8, 8);
-        std.mem.writeInt(u64, out[0..8], self.raw, .big);
+        mem.writeInt(u64, out[0..8], self.raw, .big);
         return out;
     }
 
     pub fn decode(bytes: []const u8) !Tag {
         if (bytes.len != 8) return error.InvalidTag;
-        return .{ .raw = std.mem.readInt(u64, bytes[0..8], .big) };
+        return .{ .raw = mem.readInt(u64, bytes[0..8], .big) };
     }
 };
 
@@ -467,7 +468,7 @@ fn testCustomTypeSearchPath() !void {
     _ = try conn.exec("CREATE TYPE hijack.mood AS ENUM ('x')", .{});
     _ = try conn.exec("SET LOCAL search_path = hijack, pg_catalog", .{});
     const mood = (try conn.queryOne(Mood, "SELECT $1", .{Mood.ok})).?;
-    try testing.expectEqual(Mood.ok, mood);
+    try testing.expectEqual(.ok, mood);
 }
 
 fn testScalarParams() !void {
@@ -503,5 +504,5 @@ test "tag round trips" {
 }
 
 test "host mood up" {
-    try testing.expectEqual(Mood.ok, moodUp(.sad));
+    try testing.expectEqual(.ok, moodUp(.sad));
 }

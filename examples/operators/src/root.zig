@@ -2,7 +2,8 @@
 //! type, shaped like pgrx's operators example.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const pguana = @import("pguana");
@@ -12,13 +13,13 @@ const Counter = struct {
 
     fn encode(self: Counter, allocator: Allocator) ![]u8 {
         const out = try allocator.alloc(u8, 8);
-        std.mem.writeInt(i64, out[0..8], self.raw, .big);
+        mem.writeInt(i64, out[0..8], self.raw, .big);
         return out;
     }
 
     fn decode(bytes: []const u8) !Counter {
         if (bytes.len != 8) return error.InvalidCounter;
-        return .{ .raw = std.mem.readInt(i64, bytes[0..8], .big) };
+        return .{ .raw = mem.readInt(i64, bytes[0..8], .big) };
     }
 };
 
