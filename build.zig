@@ -314,6 +314,18 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     b.getInstallStep().dependOn(&control_install.step);
     b.getInstallStep().dependOn(&sql_install.step);
 
+    // Upgrade scripts: every file in sql/ is installed beside the control
+    // file, where PostgreSQL looks for <name>--<old>--<new>.sql.
+    const sql_dir = std.Io.Dir.cwd().access(b.graph.io, "sql", .{});
+    if (sql_dir) |_| {
+        const upgrade_install = b.addInstallDirectory(.{
+            .source_dir = b.path("sql"),
+            .install_dir = extension_dir,
+            .install_subdir = "",
+        });
+        b.getInstallStep().dependOn(&upgrade_install.step);
+    } else |_| {}
+
     // Test build: separate library and SQL under zig-out/test.
     const test_mod = createLibraryModule(b, pguana_b, pg, user_mod, pguana_mod, true, options);
     const test_lib = b.addLibrary(.{
@@ -456,6 +468,22 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     regress_cmd.step.dependOn(&control_install.step);
     regress_cmd.step.dependOn(&sql_install.step);
     regress_step.dependOn(&regress_cmd.step);
+
+    const package_step = b.step("package", "Stage dist/<name>-<version> and a tarball of it");
+    const package_cmd = b.addRunArtifact(runner);
+    package_cmd.addArgs(&.{
+        "package",
+        "--root",
+        root_path,
+        "--name",
+        options.name,
+        "--version",
+        options.version,
+    });
+    package_cmd.step.dependOn(&lib_install.step);
+    package_cmd.step.dependOn(&control_install.step);
+    package_cmd.step.dependOn(&sql_install.step);
+    package_step.dependOn(&package_cmd.step);
 
     const install_pg_step = b.step("install-pg", "Copy the extension into the pg_config install");
     const install_cmd = b.addRunArtifact(runner);

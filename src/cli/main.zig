@@ -17,6 +17,7 @@ const cluster = @import("cluster.zig");
 const helpers = @import("helpers.zig");
 const install = @import("install.zig");
 const options = @import("options.zig");
+const package = @import("package.zig");
 const pgconfig = @import("pgconfig.zig");
 const regress = @import("regress.zig");
 const run_cmd = @import("run.zig");
@@ -32,6 +33,7 @@ const top_usage =
     \\  stop     stop the dev cluster
     \\  status   show the dev cluster status
     \\  install  copy the built extension into a PostgreSQL installation
+    \\  package  stage dist/<name>-<version> and a tarball of it
     \\  version  print the pguana version
     \\  -h, --help  show this help
     \\
@@ -78,6 +80,7 @@ const Command = enum {
     stop,
     status,
     install,
+    package,
     version,
 };
 
@@ -147,6 +150,7 @@ fn dispatch(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
         .stop => stopCommand(ctx, rest),
         .status => statusCommand(ctx, rest),
         .install => install.command(ctx, rest),
+        .package => package.command(ctx, rest),
         .version => versionCommand(ctx, rest),
     };
 }
