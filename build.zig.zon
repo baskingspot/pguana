@@ -55,10 +55,19 @@
             .url = "https://baskingspot.dev/stdx/v0.12.0.tar.gz",
             .hash = "stdx-0.12.0-CcWegndgGQDZk_VjaOmxKS6jw5rpVBkYNQLCpg3EDOV7",
         },
-        // translate-c for the PostgreSQL header bindings.
+        // translate-c for the PostgreSQL header bindings. The commit and hash
+        // are the zig-0.17.x branch; GitHub serves the same package, so the
+        // build does not depend on codeberg.
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .url = "git+https://github.com/ziglang/translate-c#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
             .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+        },
+        // translate_c's own manifest fetches aro from codeberg. The same
+        // commit and hash are on GitHub; listing it eagerly here resolves the
+        // package by hash before translate_c asks, keeping builds off codeberg.
+        .aro = .{
+            .url = "git+https://github.com/Vexu/arocc#630d99ed60fe61ccabe721f1af60881f8b2adde3",
+            .hash = "aro-0.0.0-JSD1QvCRNwC2O1Jkop9TO6sXb1U1vhrH8FnYK1VdEMKn",
         },
         // See `zig fetch --save <url>` for a command-line interface for adding dependencies.
         //.example = .{
