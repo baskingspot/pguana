@@ -45,21 +45,13 @@ const Tag = struct {
 
     pub fn encode(self: Tag, allocator: Allocator) ![]u8 {
         const out = try allocator.alloc(u8, 8);
-        var v = self.raw;
-        var i: usize = 8;
-        while (i > 0) {
-            i -= 1;
-            out[i] = @truncate(v);
-            v >>= 8;
-        }
+        std.mem.writeInt(u64, out[0..8], self.raw, .big);
         return out;
     }
 
     pub fn decode(bytes: []const u8) !Tag {
         if (bytes.len != 8) return error.InvalidTag;
-        var raw: u64 = 0;
-        for (bytes) |b| raw = (raw << 8) | b;
-        return .{ .raw = raw };
+        return .{ .raw = std.mem.readInt(u64, bytes[0..8], .big) };
     }
 };
 

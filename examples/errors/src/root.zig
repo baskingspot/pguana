@@ -73,6 +73,18 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("accepts in-range values", testRangeOk, .{}),
+        pguana.case("rejects a too-long C string", testCStringTooLong, .{
+            .expect_error = .{
+                .sqlstate = .name_too_long,
+                .message_contains = "does not fit",
+            },
+        }),
+        pguana.case("rejects a too-long name", testNameTooLong, .{
+            .expect_error = .{
+                .sqlstate = .name_too_long,
+                .message_contains = "limit is 63",
+            },
+        }),
         pguana.case("turns a panic into a PostgreSQL error", testPanic, .{
             .expect_error = .{
                 .sqlstate = .internal_error,
@@ -96,6 +108,18 @@ fn testRange() !void {
 
 fn testRangeOk() !void {
     try testing.expectEqual(@as(i32, 42), try checkRange(42));
+}
+
+fn testCStringTooLong() !void {
+    var buf: [8]u8 = undefined;
+    _ = try pguana.cstr.copy(&buf, "this does not fit");
+}
+
+fn testNameTooLong() !void {
+    _ = try pguana.Name.fromBytes(
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz" ++
+            "abcdefghijklmnop",
+    );
 }
 
 fn testPanic() !void {

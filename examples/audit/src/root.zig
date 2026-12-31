@@ -51,12 +51,7 @@ fn auditTrigger(trigger: pguana.Trigger) !pguana.TriggerResult {
     const gpa = pguana.allocator;
     const schema = try trigger.relationSchema();
     const table_name: []const u8 = try gpa.print("{s}.{s}", .{ schema, trigger.relationName() });
-    const op: []const u8 = switch (trigger.operation()) {
-        .insert => "insert",
-        .update => "update",
-        .delete => "delete",
-        .truncate => "truncate",
-    };
+    const op: []const u8 = @tagName(trigger.operation());
     const old_row: ?[]const u8 = if (trigger.old()) |old| try rowText(old, gpa) else null;
     const new_row: ?[]const u8 = if (trigger.new()) |new| try rowText(new, gpa) else null;
     var conn = try pguana.spi.connect();
@@ -71,25 +66,16 @@ fn auditTrigger(trigger: pguana.Trigger) !pguana.TriggerResult {
 
 fn rowText(tuple: pguana.TriggerTuple, gpa: Allocator) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    const natts: usize = @intCast(tuple.desc.*.natts);
     var i: usize = 0;
-    while (i < natts) : (i += 1) {
-        const attr = pguana.raw.TupleDescAttr(tuple.desc, @intCast(i));
-        if (attr == null) continue;
-        if (attr.*.attisdropped) continue;
+    while (i < tuple.columnCount()) : (i += 1) {
+        const name = tuple.columnName(i) orelse continue;
         if (out.items.len > 0) try out.appendSlice(gpa, ", ");
-        const name = mem.sliceTo(&attr.*.attname.data, 0);
         try out.appendSlice(gpa, name);
         try out.appendSlice(gpa, "=");
-        const value = try pguana.guard.call(pguana.raw.SPI_getvalue, .{
-            tuple.tuple,
-            tuple.desc,
-            @as(c_int, @intCast(i + 1)),
-        });
-        if (value == null) {
-            try out.appendSlice(gpa, "NULL");
+        if (try tuple.columnText(i)) |value| {
+            try out.appendSlice(gpa, value);
         } else {
-            try out.appendSlice(gpa, mem.span(@as([*:0]const u8, @ptrCast(value))));
+            try out.appendSlice(gpa, "NULL");
         }
     }
     return out.toOwnedSlice(gpa);
@@ -103,26 +89,15 @@ const ChangeRow = struct {
 
 /// The audit.log rows for one table, oldest first.
 fn auditChangesFor(tableName: []const u8) !pguana.Table(ChangeRow) {
-    // Pin the allocator to the caller's context: SPI_connect switches
-    // CurrentMemoryContext, and its context dies at conn.finish().
-    const gpa = pguana.contextAllocator(pguana.currentContext());
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query(
+    const rows = try conn.queryAs(
+        ChangeRow,
         "SELECT op, old_row, new_row FROM audit.log " ++
             "WHERE table_name = $1 ORDER BY id",
         .{tableName},
     );
-    var out: std.ArrayList(ChangeRow) = .empty;
-    while (rows.next()) {
-        const row = rows.row();
-        try out.append(gpa, .{
-            .op = try row.get([]const u8, 0),
-            .old_row = try row.get(?[]const u8, 1),
-            .new_row = try row.get(?[]const u8, 2),
-        });
-    }
-    return .fromSlice(try out.toOwnedSlice(gpa));
+    return .fromSlice(rows);
 }
 
 /// Delete every audit.log row and return the count.
@@ -143,24 +118,14 @@ pub const tests = pguana.tests(.{
 });
 
 fn collectChanges(tableName: []const u8) ![]ChangeRow {
-    const gpa = pguana.contextAllocator(pguana.currentContext());
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.execRows(
+    // Read-write so the query sees rows written earlier in the same statement.
+    return conn.execRowsAs(
+        ChangeRow,
         "SELECT op, old_row, new_row FROM audit_changes_for($1)",
         .{tableName},
     );
-    var out: std.ArrayList(ChangeRow) = .empty;
-    while (rows.next()) {
-        const row = rows.row();
-        try out.append(gpa, .{
-            .op = try row.get([]const u8, 0),
-            .old_row = try row.get(?[]const u8, 1),
-            .new_row = try row.get(?[]const u8, 2),
-        });
-    }
-    const slice = try out.toOwnedSlice(gpa);
-    return slice;
 }
 
 fn testRecordsInsertUpdate() !void {

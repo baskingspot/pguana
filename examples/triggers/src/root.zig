@@ -141,25 +141,25 @@ fn testFoxToBear() !void {
 fn testOtherTitle() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.execRows(
+    const title = (try conn.execRowsOne(
+        []const u8,
         "INSERT INTO test (id, title, description) VALUES (1, 'Goat', 'a goat') " ++
             "RETURNING title",
         .{},
-    );
-    try testing.expect(rows.next());
-    try testing.expectEqualStrings("Goat", try rows.row().get([]const u8, 0));
+    )).?;
+    try testing.expectEqualStrings("Goat", title);
 }
 
 fn testNullTitle() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.execRows(
+    const title = try conn.execRowsOne(
+        ?[]const u8,
         "INSERT INTO test (id, title, description) VALUES (1, NULL, 'no title') " ++
             "RETURNING title",
         .{},
     );
-    try testing.expect(rows.next());
-    try testing.expect((try rows.row().get(?[]const u8, 0)) == null);
+    try testing.expect(title == null);
 }
 
 fn testUpdateSuffix() !void {
@@ -169,12 +169,12 @@ fn testUpdateSuffix() !void {
         "INSERT INTO test (id, title, description) VALUES (1, 'Goat', 'a goat')",
         .{},
     );
-    var rows = try conn.execRows(
+    const title = (try conn.execRowsOne(
+        []const u8,
         "UPDATE test SET title = 'Elk' WHERE id = 1 RETURNING title",
         .{},
-    );
-    try testing.expect(rows.next());
-    try testing.expectEqualStrings("Elk (updated)", try rows.row().get([]const u8, 0));
+    )).?;
+    try testing.expectEqualStrings("Elk (updated)", title);
 }
 
 fn testUpdateUnchanged() !void {
@@ -203,9 +203,12 @@ fn testDeleteGuard() !void {
     );
     const removed = try conn.exec("DELETE FROM test WHERE id = 1", .{});
     try testing.expectEqual(@as(u64, 0), removed);
-    var rows = try conn.execRows("SELECT count(*) FROM test WHERE id = 1", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 1), try rows.row().get(i64, 0));
+    const remaining = (try conn.execRowsOne(
+        i64,
+        "SELECT count(*) FROM test WHERE id = 1",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(i64, 1), remaining);
 }
 
 fn testDeleteOther() !void {
@@ -217,7 +220,10 @@ fn testDeleteOther() !void {
     );
     const removed = try conn.exec("DELETE FROM test WHERE id = 1", .{});
     try testing.expectEqual(@as(u64, 1), removed);
-    var rows = try conn.execRows("SELECT count(*) FROM test WHERE id = 1", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 0), try rows.row().get(i64, 0));
+    const remaining = (try conn.execRowsOne(
+        i64,
+        "SELECT count(*) FROM test WHERE id = 1",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(i64, 0), remaining);
 }

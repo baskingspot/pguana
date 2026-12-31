@@ -253,9 +253,8 @@ pub const tests = pguana.tests(.{
 fn testSumVariadic() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT sum_variadic(1, 2, 3)", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 6), try rows.row().get(i64, 0));
+    const total = (try conn.queryOne(i64, "SELECT sum_variadic(1, 2, 3)", .{})).?;
+    try testing.expectEqual(@as(i64, 6), total);
 }
 
 fn testSqEuclid() !void {
@@ -308,13 +307,15 @@ fn testStaticNamesSet() !void {
 fn testArrayView() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT view_sum('{1,NULL,2,5}'::int[])", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 8), try rows.row().get(i64, 0));
+    const sum = (try conn.queryOne(i64, "SELECT view_sum('{1,NULL,2,5}'::int[])", .{})).?;
+    try testing.expectEqual(@as(i64, 8), sum);
 
-    var text = try conn.query("SELECT view_first_text('{alpha,beta}'::text[])", .{});
-    try testing.expect(text.next());
-    try testing.expectEqualStrings("alpha", (try text.row().get(?[]const u8, 0)).?);
+    const first = (try conn.queryOne(
+        []const u8,
+        "SELECT view_first_text('{alpha,beta}'::text[])",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("alpha", first);
 
     var pass = try conn.query("SELECT view_passthrough('{4,5,6}'::int[])", .{});
     try testing.expect(pass.next());
@@ -327,59 +328,59 @@ fn testArrayView() !void {
 fn testArrayViewSlice() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT view_slice_sum('{10,20,30}'::int[])", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 60), try rows.row().get(i64, 0));
+    const sum = (try conn.queryOne(?i64, "SELECT view_slice_sum('{10,20,30}'::int[])", .{})).?;
+    try testing.expectEqual(@as(i64, 60), sum);
 
-    var nulls = try conn.query("SELECT view_slice_sum('{1,NULL,3}'::int[])", .{});
-    try testing.expect(nulls.next());
-    try testing.expect((try nulls.row().get(?i64, 0)) == null);
+    const nulls = try conn.queryOne(?i64, "SELECT view_slice_sum('{1,NULL,3}'::int[])", .{});
+    try testing.expect(nulls == null);
 
-    var empty = try conn.query("SELECT view_slice_sum('{}'::int[])", .{});
-    try testing.expect(empty.next());
-    try testing.expectEqual(@as(i64, 0), try empty.row().get(i64, 0));
+    const empty = (try conn.queryOne(?i64, "SELECT view_slice_sum('{}'::int[])", .{})).?;
+    try testing.expectEqual(@as(i64, 0), empty);
 }
 
 fn testAnyElement() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var ints = try conn.query("SELECT any_identity(42)", .{});
-    try testing.expect(ints.next());
-    try testing.expectEqual(@as(i32, 42), try ints.row().get(i32, 0));
+    const ints = (try conn.queryOne(i32, "SELECT any_identity(42)", .{})).?;
+    try testing.expectEqual(@as(i32, 42), ints);
 
-    var texts = try conn.query("SELECT any_identity('hi'::text)", .{});
-    try testing.expect(texts.next());
-    try testing.expectEqualStrings("hi", try texts.row().get([]const u8, 0));
+    const texts = (try conn.queryOne(
+        []const u8,
+        "SELECT any_identity('hi'::text)",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("hi", texts);
 
-    var arrays = try conn.query(
+    const array_text = (try conn.queryOne(
+        []const u8,
         "SELECT array_to_string(any_identity(ARRAY[1,2]), ',')",
         .{},
-    );
-    try testing.expect(arrays.next());
-    try testing.expectEqualStrings("1,2", try arrays.row().get([]const u8, 0));
+    )).?;
+    try testing.expectEqualStrings("1,2", array_text);
 
-    var twice = try conn.query("SELECT any_twice(21)", .{});
-    try testing.expect(twice.next());
-    try testing.expectEqual(@as(i32, 42), try twice.row().get(i32, 0));
+    const twice = (try conn.queryOne(i32, "SELECT any_twice(21)", .{})).?;
+    try testing.expectEqual(@as(i32, 42), twice);
 }
 
 fn testAnyArray() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var first = try conn.query("SELECT any_first(ARRAY['a','b'])", .{});
-    try testing.expect(first.next());
-    try testing.expectEqualStrings("a", try first.row().get([]const u8, 0));
+    const first = (try conn.queryOne(
+        []const u8,
+        "SELECT any_first(ARRAY['a','b'])",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("a", first);
 
-    var count = try conn.query("SELECT any_count(ARRAY[1,2,3])", .{});
-    try testing.expect(count.next());
-    try testing.expectEqual(@as(i64, 3), try count.row().get(i64, 0));
+    const count = (try conn.queryOne(i64, "SELECT any_count(ARRAY[1,2,3])", .{})).?;
+    try testing.expectEqual(@as(i64, 3), count);
 
-    var doubled = try conn.query(
+    const doubled = (try conn.queryOne(
+        []const u8,
         "SELECT array_to_string(any_doubled(ARRAY[1,2,3]), ',')",
         .{},
-    );
-    try testing.expect(doubled.next());
-    try testing.expectEqualStrings("2,4,6", try doubled.row().get([]const u8, 0));
+    )).?;
+    try testing.expectEqualStrings("2,4,6", doubled);
 }
 
 fn testAnyMismatch() !void {

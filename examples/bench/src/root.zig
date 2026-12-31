@@ -43,7 +43,6 @@ pub const tests = pguana.tests(.{
 fn testFuncs() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT add(2, 3)", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i32, 5), try rows.row().get(i32, 0));
+    const sum = (try conn.queryOne(i32, "SELECT add(2, 3)", .{})).?;
+    try testing.expectEqual(@as(i32, 5), sum);
 }

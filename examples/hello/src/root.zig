@@ -71,20 +71,17 @@ fn boom(x: i32) !i32 {
 fn spiCount(text: []const u8, target: []const u8) !i64 {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT count_chars($1, $2)", .{ text, target });
-    if (!rows.next()) return 0;
-    return rows.row().get(i64, 0);
+    return (try conn.queryOne(i64, "SELECT count_chars($1, $2)", .{ text, target })) orelse 0;
 }
 
 fn spiPort() !i32 {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query(
+    return (try conn.queryOne(
+        i32,
         "SELECT setting::integer FROM pg_settings WHERE name = 'port'",
         .{},
-    );
-    if (!rows.next()) return 0;
-    return rows.row().get(i32, 0);
+    )) orelse 0;
 }
 
 pub const tests = pguana.tests(.{

@@ -113,42 +113,45 @@ pub const tests = pguana.tests(.{
 fn testEq() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query(
+    const ok = (try conn.queryOne(
+        bool,
         "SELECT (5::bigint)::counter = (5::bigint)::counter AND " ++
             "NOT ((5::bigint)::counter = (6::bigint)::counter)",
         .{},
-    );
-    try testing.expect(rows.next());
-    try testing.expectEqual(true, try rows.row().get(bool, 0));
+    )) orelse false;
+    try testing.expect(ok);
 }
 
 fn testLt() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query(
+    const ok = (try conn.queryOne(
+        bool,
         "SELECT (3::bigint)::counter < (5::bigint)::counter AND " ++
             "NOT ((5::bigint)::counter < (3::bigint)::counter)",
         .{},
-    );
-    try testing.expect(rows.next());
-    try testing.expectEqual(true, try rows.row().get(bool, 0));
+    )) orelse false;
+    try testing.expect(ok);
 }
 
 fn testCast() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT counter_value(42::bigint::counter)", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 42), try rows.row().get(i64, 0));
+    const value = (try conn.queryOne(
+        i64,
+        "SELECT counter_value(42::bigint::counter)",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(i64, 42), value);
 }
 
 fn testAggregate() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query(
+    const total = (try conn.queryOne(
+        i64,
         "SELECT my_sum(x) FROM (VALUES (1::bigint), (2), (3)) AS t(x)",
         .{},
-    );
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 6), try rows.row().get(i64, 0));
+    )).?;
+    try testing.expectEqual(@as(i64, 6), total);
 }

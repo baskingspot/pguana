@@ -39,12 +39,8 @@ fn fail(message: []const u8) noreturn {
     pguana.err.rethrow(pguana.err.raise(.raise_exception, message, .{}));
 }
 
-fn HookFn(comptime HookType: type) type {
-    return @typeInfo(@typeInfo(HookType).optional.child).pointer.child;
-}
-
-const ProcessUtilityFn = HookFn(raw.ProcessUtility_hook_type);
-const put_params = @typeInfo(ProcessUtilityFn).@"fn".param_types;
+const process_utility_fn = pguana.hookFn(raw.ProcessUtility_hook_type);
+const put_params = @typeInfo(process_utility_fn).@"fn".param_types;
 
 fn processUtilityHook(
     pstmt: put_params[0].?,
@@ -78,8 +74,8 @@ fn processUtilityHook(
     }
 }
 
-const PostParseAnalyzeFn = HookFn(raw.post_parse_analyze_hook_type);
-const ppa_params = @typeInfo(PostParseAnalyzeFn).@"fn".param_types;
+const post_parse_analyze_fn = pguana.hookFn(raw.post_parse_analyze_hook_type);
+const ppa_params = @typeInfo(post_parse_analyze_fn).@"fn".param_types;
 
 fn postParseAnalyzeHook(
     pstate: ppa_params[0].?,
@@ -120,9 +116,8 @@ fn testDeleteWithWhere() !void {
     _ = try conn.exec("INSERT INTO hooks_items (title) VALUES ('a'), ('b')", .{});
     const deleted = try conn.exec("DELETE FROM hooks_items WHERE title = 'a'", .{});
     try testing.expectEqual(@as(u64, 1), deleted);
-    var rows = try conn.execRows("SELECT count(*) FROM hooks_items", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 1), try rows.row().get(i64, 0));
+    const remaining = (try conn.execRowsOne(i64, "SELECT count(*) FROM hooks_items", .{})).?;
+    try testing.expectEqual(@as(i64, 1), remaining);
 }
 
 fn testTruncate() !void {
@@ -130,7 +125,6 @@ fn testTruncate() !void {
     defer conn.finish();
     _ = try conn.exec("INSERT INTO hooks_items (title) VALUES ('a')", .{});
     _ = try conn.exec("TRUNCATE hooks_items", .{});
-    var rows = try conn.execRows("SELECT count(*) FROM hooks_items", .{});
-    try testing.expect(rows.next());
-    try testing.expectEqual(@as(i64, 0), try rows.row().get(i64, 0));
+    const remaining = (try conn.execRowsOne(i64, "SELECT count(*) FROM hooks_items", .{})).?;
+    try testing.expectEqual(@as(i64, 0), remaining);
 }
