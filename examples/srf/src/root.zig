@@ -58,7 +58,7 @@ const Series = struct {
     }
 };
 
-fn generateSeries(start: i64, finish: i64, step: i64) pguana.Error!pguana.SetOf(i64) {
+fn generateSeries(start: i64, finish: i64, step: i64) !pguana.SetOf(i64) {
     if (step == 0) {
         return pguana.err.raise(.invalid_parameter_value, "step must not be zero", .{});
     }
@@ -82,7 +82,7 @@ const SeriesTable = struct {
     }
 };
 
-fn generateSeriesTable(start: i64, finish: i64, step: i64) pguana.Error!pguana.Table(SeriesRow) {
+fn generateSeriesTable(start: i64, finish: i64, step: i64) !pguana.Table(SeriesRow) {
     if (step == 0) {
         return pguana.err.raise(.invalid_parameter_value, "step must not be zero", .{});
     }
@@ -110,7 +110,7 @@ const Squares = struct {
     }
 };
 
-fn squares(count: i32, start: i32) pguana.Error!pguana.Table(SquareRow) {
+fn squares(count: i32, start: i32) !pguana.Table(SquareRow) {
     if (count < 0) {
         return pguana.err.raise(.invalid_parameter_value, "count must not be negative", .{});
     }
@@ -122,24 +122,24 @@ pub const ResultRow = struct {
     b: ?i32,
 };
 
-fn resultTable() pguana.Error!pguana.Table(ResultRow) {
-    const rows = pguana.allocator.alloc(ResultRow, 3) catch |e| return pguana.err.record(e);
+fn resultTable() !pguana.Table(ResultRow) {
+    const rows = try pguana.allocator.alloc(ResultRow, 3);
     rows[0] = .{ .a = 1, .b = 2 };
     rows[1] = .{ .a = null, .b = 3 };
     rows[2] = .{ .a = 4, .b = null };
-    return pguana.Table(ResultRow).fromSlice(rows);
+    return .fromSlice(rows);
 }
 
 pub const OneColRow = struct {
     a: ?i32,
 };
 
-fn oneCol() pguana.Error!pguana.Table(OneColRow) {
-    const rows = pguana.allocator.alloc(OneColRow, 3) catch |e| return pguana.err.record(e);
+fn oneCol() !pguana.Table(OneColRow) {
+    const rows = try pguana.allocator.alloc(OneColRow, 3);
     rows[0] = .{ .a = 1 };
     rows[1] = .{ .a = null };
     rows[2] = .{ .a = 42 };
-    return pguana.Table(OneColRow).fromSlice(rows);
+    return .fromSlice(rows);
 }
 
 pub const tests = pguana.tests(.{

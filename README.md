@@ -22,7 +22,8 @@ This project is incubating. It is a proof of concept: the API will change.
   using the NO_OOM palloc paths.
 - `pguana.err.raise` and `raiseFmt`: SQLSTATE, message, detail, and hint
   carried through a Zig error return and re-raised at the boundary. The code
-  type is `pg.sqlstate.SqlState`.
+  type is `pg.sqlstate.SqlState`. Functions return ordinary `!T` error unions;
+  any error becomes a PostgreSQL error at the boundary.
 - Arrays: `[]const T` and `[]const ?T` parameters and results map to `T[]`
   (built-in element types), copied in and out.
 - `pguana.SetOf(T)` (`RETURNS SETOF`) and `pguana.Table(Row)` (`RETURNS TABLE`,

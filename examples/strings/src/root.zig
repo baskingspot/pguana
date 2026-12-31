@@ -56,7 +56,7 @@ fn toLowercase(input: []const u8) ![]const u8 {
     return out;
 }
 
-fn substring(input: []const u8, start: i32, finish: i32) pguana.Error![]const u8 {
+fn substring(input: []const u8, start: i32, finish: i32) ![]const u8 {
     if (start < 0 or finish < start or @as(usize, @intCast(finish)) > input.len) {
         return pguana.err.raise(.invalid_parameter_value, "substring bounds are out of range", .{});
     }
@@ -79,7 +79,7 @@ fn split(input: []const u8, pattern: []const u8) ![]const []const u8 {
 }
 
 fn splitSet(input: []const u8, pattern: []const u8) !pguana.SetOf([]const u8) {
-    return pguana.SetOf([]const u8).fromSlice(try split(input, pattern));
+    return .fromSlice(try split(input, pattern));
 }
 
 const Row = struct {

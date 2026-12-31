@@ -50,7 +50,7 @@ pub const extension = pguana.extension(.{
     },
 });
 
-fn sqEuclid(a: []const f32, b: []const f32) pguana.Error!f32 {
+fn sqEuclid(a: []const f32, b: []const f32) !f32 {
     if (a.len != b.len) {
         return pguana.err.raise(.invalid_parameter_value, "arrays must have equal length", .{});
     }
@@ -78,54 +78,39 @@ fn sumDefault(input: []const ?i32) i64 {
     return sumArray(input);
 }
 
-fn i32ArrayNoNulls() pguana.Error![]const i32 {
-    const out = pguana.allocator.alloc(i32, 5) catch |e| return pguana.err.record(e);
+fn i32ArrayNoNulls() ![]const i32 {
+    const out = try pguana.allocator.alloc(i32, 5);
     for (out, 0..) |*x, i| x.* = @intCast(i + 1);
     return out;
 }
 
-fn i32ArrayWithNulls() pguana.Error![]const ?i32 {
-    const out = pguana.allocator.alloc(?i32, 7) catch |e| return pguana.err.record(e);
+fn i32ArrayWithNulls() ![]const ?i32 {
+    const out = try pguana.allocator.alloc(?i32, 7);
     const values = [_]?i32{ 1, null, 2, 3, null, 4, 5 };
     @memcpy(out, &values);
     return out;
 }
 
-fn stripNulls(input: []const ?i32) pguana.Error![]const i32 {
-    const out = pguana.allocator.alloc(i32, input.len) catch |e| return pguana.err.record(e);
-    var n: usize = 0;
+fn stripNulls(input: []const ?i32) ![]const i32 {
+    var out: std.ArrayList(i32) = .empty;
     for (input) |item| {
-        if (item) |v| {
-            out[n] = v;
-            n += 1;
-        }
+        if (item) |v| try out.append(pguana.allocator, v);
     }
-    return out[0..n];
+    return out.toOwnedSlice(pguana.allocator);
 }
 
-fn staticNames() pguana.Error![]const ?[]const u8 {
-    const out = pguana.allocator.alloc(?[]const u8, 4) catch |e| return pguana.err.record(e);
-    out[0] = "Brandy";
-    out[1] = "Sally";
-    out[2] = null;
-    out[3] = "Anchovy";
-    return out;
+fn staticNames() ![]const ?[]const u8 {
+    const names = [_]?[]const u8{ "Brandy", "Sally", null, "Anchovy" };
+    return &names;
 }
 
-fn staticNamesSet() pguana.Error!pguana.SetOf([]const ?[]const u8) {
-    const rows = pguana.allocator.alloc([]const ?[]const u8, 3) catch |e|
-        return pguana.err.record(e);
-    rows[0] = try staticNames();
-    const second = pguana.allocator.alloc(?[]const u8, 2) catch |e| return pguana.err.record(e);
-    second[0] = "Eric";
-    second[1] = "David";
-    rows[1] = second;
-    const third = pguana.allocator.alloc(?[]const u8, 3) catch |e| return pguana.err.record(e);
-    third[0] = "ZomboDB";
-    third[1] = "PostgreSQL";
-    third[2] = "Elasticsearch";
-    rows[2] = third;
-    return pguana.SetOf([]const ?[]const u8).fromSlice(rows);
+fn staticNamesSet() !pguana.SetOf([]const ?[]const u8) {
+    const rows = [_][]const ?[]const u8{
+        try staticNames(),
+        &.{ "Eric", "David" },
+        &.{ "ZomboDB", "PostgreSQL", "Elasticsearch" },
+    };
+    return .fromSlice(&rows);
 }
 
 pub const tests = pguana.tests(.{

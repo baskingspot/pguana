@@ -421,7 +421,7 @@ cleanup.
 ### Raising from Zig
 
 ```zig
-pub fn parsePort(text: []const u8) pguana.Error!i32 {
+pub fn parsePort(text: []const u8) !i32 {
     const port = std.fmt.parseInt(i32, text, 10) catch {
         return pguana.err.raise(.invalid_text_representation, "port is not an integer", .{
             .detail = text,
@@ -438,6 +438,9 @@ pub fn parsePort(text: []const u8) pguana.Error!i32 {
 `pguana.err.raise` records a report (SQLSTATE, message, detail, hint) in the
 pending-error slot and returns `error.PgError`. It does not jump, so the
 function's own defers run. `pguana.err.raiseFmt` formats into the slot.
+Extension functions use ordinary Zig error unions (`!T`, inferred), so `try`
+works on `pguana.allocator.alloc`, `std.fmt.parseInt`, and everything else;
+the wrapper maps any error to a PostgreSQL error at the boundary.
 SQLSTATE codes are `pg.sqlstate.SqlState`: the baskingspot/pg table of every
 condition name, packed as five ASCII bytes. `.invalid_text_representation` is
 the enum value; `.code()` returns its five bytes.

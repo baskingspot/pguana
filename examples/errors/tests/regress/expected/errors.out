@@ -1,0 +1,8 @@
+SELECT check_range(42);
+ check_range 
+-------------
+          42
+(1 row)
+
+SELECT throw_error('something went wrong');
+psql:sql/errors.sql:2: ERROR:  something went wrong

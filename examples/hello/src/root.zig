@@ -38,7 +38,7 @@ fn hello(name: []const u8) ![]const u8 {
     return pguana.allocator.print("Hello, {s}!", .{name});
 }
 
-fn countChars(text: []const u8, target: []const u8) pguana.Error!i32 {
+fn countChars(text: []const u8, target: []const u8) !i32 {
     if (target.len != 1) {
         return pguana.err.raise(
             .invalid_parameter_value,
@@ -57,7 +57,7 @@ fn add(a: i32, b: i32) i32 {
     return a + b;
 }
 
-fn boom(x: i32) pguana.Error!i32 {
+fn boom(x: i32) !i32 {
     if (x < 0) {
         return pguana.err.raiseFmt(
             .numeric_value_out_of_range,
@@ -68,7 +68,7 @@ fn boom(x: i32) pguana.Error!i32 {
     return x;
 }
 
-fn spiCount(text: []const u8, target: []const u8) pguana.Error!i64 {
+fn spiCount(text: []const u8, target: []const u8) !i64 {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT count_chars($1, $2)", .{ text, target });
@@ -76,7 +76,7 @@ fn spiCount(text: []const u8, target: []const u8) pguana.Error!i64 {
     return rows.row().get(i64, 0);
 }
 
-fn spiPort() pguana.Error!i32 {
+fn spiPort() !i32 {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query(
