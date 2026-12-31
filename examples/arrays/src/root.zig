@@ -47,6 +47,11 @@ pub const extension = pguana.extension(.{
             .volatility = .immutable,
             .parallel = .safe,
         }),
+        .sum_variadic = pguana.function(sumVariadic, .{
+            .args = .{pguana.arg("input", .{ .variadic = true })},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
     },
 });
 
@@ -75,6 +80,10 @@ fn defaultArray() []const i32 {
 }
 
 fn sumDefault(input: []const ?i32) i64 {
+    return sumArray(input);
+}
+
+fn sumVariadic(input: []const ?i32) i64 {
     return sumArray(input);
 }
 
@@ -116,6 +125,7 @@ fn staticNamesSet() !pguana.SetOf([]const ?[]const u8) {
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("computes squared distance", testSqEuclid, .{}),
+        pguana.case("sums variadic arguments", testSumVariadic, .{}),
         pguana.case("sums an array with nulls", testSumArray, .{}),
         pguana.case("defaults to an empty array", testSumDefault, .{}),
         pguana.case("builds arrays with and without nulls", testBuildArrays, .{}),
@@ -130,6 +140,14 @@ pub const tests = pguana.tests(.{
         }),
     },
 });
+
+fn testSumVariadic() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query("SELECT sum_variadic(1, 2, 3)", .{});
+    try testing.expect(rows.next());
+    try testing.expectEqual(@as(i64, 6), try rows.row().get(i64, 0));
+}
 
 fn testSqEuclid() !void {
     const d = try sqEuclid(&.{ 0.0, 1.0 }, &.{ 3.0, 5.0 });

@@ -1,3 +1,4 @@
+SELECT sum_variadic(1, 2, 3);
 SELECT sq_euclid('{0,1}'::real[], '{3,5}'::real[]);
 SELECT sum_array('{1,NULL,2,3,NULL,4,5}'::int[]);
 SELECT sum_default();

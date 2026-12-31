@@ -17,6 +17,7 @@ const types = @import("types.zig");
 pub const Volatility = enum { @"volatile", stable, immutable };
 pub const Parallel = enum { unsafe, restricted, safe };
 pub const Strict = enum { infer, strict, not_strict };
+pub const Security = enum { invoker, definer };
 
 pub const Default = struct {
     text: []const u8,
@@ -144,6 +145,11 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
     );
     const parallel: Parallel = comptime optionOrDefault(Parallel, options, "parallel", .unsafe);
     const strict_opt: Strict = comptime optionOrDefault(Strict, options, "strict", .infer);
+    const schema: ?[]const u8 = comptime optionOrDefault(?[]const u8, options, "schema", null);
+    const cost: ?f64 = comptime optionOrDefault(?f64, options, "cost", null);
+    const rows: ?f64 = comptime optionOrDefault(?f64, options, "rows", null);
+    const leakproof: bool = comptime optionOrDefault(bool, options, "leakproof", false);
+    const security: Security = comptime optionOrDefault(Security, options, "security", .invoker);
 
     const param_count = comptime blk: {
         var n: usize = 0;
@@ -180,9 +186,14 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         pub const fn_type = Fn;
         pub const arg_list = args;
         pub const sql_name_override = sql_name;
+        pub const schema_opt = schema;
         pub const volatility_opt = volatility;
         pub const parallel_opt = parallel;
         pub const is_strict = strict;
+        pub const cost_opt = cost;
+        pub const rows_opt = rows;
+        pub const leakproof_opt = leakproof;
+        pub const security_opt = security;
 
         pub const ret_zig: type = blk: {
             const R = @typeInfo(fn_type).@"fn".return_type.?;
@@ -194,6 +205,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             @setEvalBranchQuota(100_000);
             const name = sql_name_override orelse key;
             var out: []const u8 = "CREATE FUNCTION ";
+            if (schema_opt) |sname| out = out ++ sqlgen.quoteIdent(sname) ++ ".";
             out = out ++ sqlgen.quoteIdent(name);
             out = out ++ "(";
             const info = @typeInfo(fn_type).@"fn";
@@ -226,6 +238,10 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
                 .safe => " PARALLEL SAFE",
             };
             out = out ++ if (is_strict) " STRICT" else " CALLED ON NULL INPUT";
+            if (leakproof_opt) out = out ++ " LEAKPROOF";
+            if (security_opt == .definer) out = out ++ " SECURITY DEFINER";
+            if (cost_opt) |c| out = out ++ std.fmt.comptimePrint(" COST {d}", .{c});
+            if (rows_opt) |r| out = out ++ std.fmt.comptimePrint(" ROWS {d}", .{r});
             out = out ++ "\nAS 'MODULE_PATHNAME', '" ++ key ++ "';\n\n";
             return out;
         }
@@ -430,6 +446,41 @@ test "sql blocks are emitted around generated functions" {
     const table_pos = std.mem.find(u8, out, "CREATE TABLE t ();").?;
     const trigger_pos = std.mem.find(u8, out, "CREATE TRIGGER").?;
     try testing.expect(table_pos < trigger_pos);
+}
+
+test "function options render into the signature" {
+    const manifest_type = extension(.{
+        .functions = .{
+            .fancy = function(fancyImpl, .{
+                .args = .{arg("values", .{ .variadic = true })},
+                .volatility = .immutable,
+                .parallel = .safe,
+                .strict = .strict,
+                .schema = "other",
+                .cost = 500,
+                .rows = 10,
+                .leakproof = true,
+                .security = .definer,
+            }),
+        },
+    });
+    var buf: [2048]u8 = undefined;
+    var writer: Io.Writer = .fixed(&buf);
+    try manifest_type.writeSchema(&writer);
+    const out = writer.buffered();
+    try testing.expect(std.mem.find(u8, out, "CREATE FUNCTION \"other\".\"fancy\"") != null);
+    try testing.expect(std.mem.find(u8, out, "\"values\" VARIADIC") != null);
+    try testing.expect(std.mem.find(u8, out, "IMMUTABLE PARALLEL SAFE STRICT") != null);
+    try testing.expect(std.mem.find(
+        u8,
+        out,
+        "LEAKPROOF SECURITY DEFINER COST 500 ROWS 10",
+    ) != null);
+}
+
+fn fancyImpl(values: []const ?i32) i32 {
+    _ = values;
+    return 1;
 }
 
 test "sqlType maps the scalar types" {

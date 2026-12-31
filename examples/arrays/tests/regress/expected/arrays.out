@@ -1,3 +1,9 @@
+SELECT sum_variadic(1, 2, 3);
+ sum_variadic 
+--------------
+            6
+(1 row)
+
 SELECT sq_euclid('{0,1}'::real[], '{3,5}'::real[]);
  sq_euclid 
 -----------
@@ -61,4 +67,4 @@ SELECT * FROM static_names_set();
 (3 rows)
 
 SELECT sq_euclid('{0,1}'::real[], '{3}'::real[]);
-psql:sql/arrays.sql:11: ERROR:  arrays must have equal length
+psql:sql/arrays.sql:12: ERROR:  arrays must have equal length
