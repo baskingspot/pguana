@@ -171,7 +171,7 @@ pub fn Conn(comptime Registry: type) type {
             self: *Self,
             sql: []const u8,
             params: anytype,
-        ) Error!Self {
+        ) Error!Rows(Registry) {
             const status = try execute(Registry, sql, params, false);
             return makeRows(Registry, "SPI execRows", status, self.caller_context);
         }
@@ -181,7 +181,7 @@ pub fn Conn(comptime Registry: type) type {
             self: *Self,
             sql: []const u8,
             params: anytype,
-        ) Error!Self {
+        ) Error!Rows(Registry) {
             const status = try execute(Registry, sql, params, true);
             return makeRows(Registry, "SPI query", status, self.caller_context);
         }
@@ -332,7 +332,7 @@ pub fn Cursor(comptime Registry: type) type {
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
         /// rows. The rows live until the next fetch or until the cursor closes.
-        pub fn fetch(self: *Cursor(Registry), count: usize) Error!Self {
+        pub fn fetch(self: *Cursor(Registry), count: usize) Error!Rows(Registry) {
             try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
             return .{
                 .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
@@ -376,7 +376,7 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-write and return a cursor over its result rows.
-        pub fn query(self: *Stmt(Registry), params: anytype) Error!Self {
+        pub fn query(self: *Stmt(Registry), params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, false);
             return makeRows(Registry, "SPI statement query", status, self.caller_context);
         }
@@ -491,6 +491,8 @@ pub fn Rows(comptime Registry: type) type {
 
 pub fn Row(comptime Registry: type) type {
     return struct {
+        const Self = @This();
+
         table: ?*c.SPITupleTable,
         index: usize,
         caller_context: c.MemoryContext,
@@ -499,7 +501,7 @@ pub fn Row(comptime Registry: type) type {
         /// bytea, arrays, and `Text`/`Bytea` values are copied into the memory
         /// context that was current before `connect`, so they outlive the
         /// connection. A NULL column raises unless `T` is optional.
-        pub fn get(self: Row(Registry), comptime T: type, col: usize) Error!T {
+        pub fn get(self: Self, comptime T: type, col: usize) Error!T {
             const borrowed = try self.borrow(T, col);
             const gpa = mem.contextAllocator(self.caller_context);
             return copyInto(T, borrowed, self.caller_context, gpa);
@@ -507,14 +509,14 @@ pub fn Row(comptime Registry: type) type {
 
         /// Copy a column by name into the memory context that was current before
         /// `connect`.
-        pub fn getByName(self: Row(Registry), comptime T: type, name: []const u8) Error!T {
+        pub fn getByName(self: Self, comptime T: type, name: []const u8) Error!T {
             return self.get(T, try self.findColumn(name));
         }
 
         /// Read a 0-based column without copying. A slice points into SPI memory
         /// and is valid only until the next SPI execution on the connection or
         /// `finish`; copy it with `get` to keep it longer.
-        pub fn borrow(self: Row(Registry), comptime T: type, col: usize) Error!T {
+        pub fn borrow(self: Self, comptime T: type, col: usize) Error!T {
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
@@ -533,11 +535,11 @@ pub fn Row(comptime Registry: type) type {
         }
 
         /// Borrow a column by name; same lifetime as `borrow`.
-        pub fn borrowByName(self: Row(Registry), comptime T: type, name: []const u8) Error!T {
+        pub fn borrowByName(self: Self, comptime T: type, name: []const u8) Error!T {
             return self.borrow(T, try self.findColumn(name));
         }
 
-        fn findColumn(self: Row(Registry), name: []const u8) Error!usize {
+        fn findColumn(self: Self, name: []const u8) Error!usize {
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
@@ -632,7 +634,7 @@ fn makeRows(
     comptime what: []const u8,
     status: c_int,
     caller_context: c.MemoryContext,
-) Error!Self {
+) Error!Rows(Registry) {
     try checkStatus(what, status);
     return .{
         .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
@@ -645,7 +647,7 @@ fn makeRows(
 fn collectRows(
     comptime Registry: type,
     comptime T: type,
-    rows: *Self,
+    rows: *Rows(Registry),
     gpa: Allocator,
 ) Error![]T {
     const info = @typeInfo(T);
