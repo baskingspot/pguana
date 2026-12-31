@@ -48,6 +48,7 @@ pub const FnCall = types.FnCall;
 pub const Interval = types.Interval;
 pub const Json = types.Json;
 pub const Jsonb = types.Jsonb;
+pub const Lsn = types.Lsn;
 pub const Name = types.Name;
 pub const Numeric = types.Numeric;
 pub const Oid = types.Oid;
@@ -59,6 +60,7 @@ pub const TimeTz = types.TimeTz;
 pub const Timestamp = types.Timestamp;
 pub const TimestampTz = types.TimestampTz;
 pub const Uuid = types.Uuid;
+pub const Xid = types.Xid;
 pub const sqlType = types.sqlType;
 
 // Runtime.
@@ -74,6 +76,9 @@ pub const currentContext = mem.currentContext;
 pub const MemoryContext = mem.MemoryContext;
 pub const panic = @import("panic.zig").panic;
 pub const txn = @import("txn.zig");
+
+pub const logical = @import("logical.zig");
+pub const wal = @import("wal.zig");
 
 // SPI.
 pub const spi = @import("spi.zig");
@@ -99,4 +104,6 @@ test {
     _ = err;
     _ = @import("cstr.zig");
     _ = @import("sqlgen.zig");
+    _ = @import("wal.zig");
+    _ = @import("logical.zig");
 }

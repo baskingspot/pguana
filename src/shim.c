@@ -20,6 +20,21 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
+#include "access/rmgr.h"
+#include "access/xlog.h"
+#include "access/xlog_internal.h"
+#include "access/xlogreader.h"
+#include "access/xlogrecord.h"
+#include "access/xlogrecovery.h"
+#include "access/xlogutils.h"
+#include "commands/defrem.h"
+#include "replication/logical.h"
+#include "replication/output_plugin.h"
+#include "replication/reorderbuffer.h"
+#include "replication/slot.h"
+#include "utils/pg_lsn.h"
+#include "utils/rel.h"
+#include "utils/typcache.h"
 #include "utils/typcache.h"
 #include "parser/parse_type.h"
 
@@ -573,4 +588,406 @@ bool pguana_array_get(Datum d, int index, Datum *value, bool *isnull) {
         *value = PointerGetDatum(p);
     }
     return true;
+}
+
+/* --- WAL reader ------------------------------------------------------- */
+
+XLogReaderState *pguana_wal_reader_alloc(int wal_segment_size, bool wait, void **private_data) {
+    XLogReaderRoutine routine;
+    routine.page_read = wait ? read_local_xlog_page : read_local_xlog_page_no_wait;
+    routine.segment_open = wal_segment_open;
+    routine.segment_close = wal_segment_close;
+    ReadLocalXLogPageNoWaitPrivate *priv = palloc0(sizeof(ReadLocalXLogPageNoWaitPrivate));
+    *private_data = priv;
+    return XLogReaderAllocate(wal_segment_size, NULL, &routine, priv);
+}
+
+void pguana_wal_reader_free(XLogReaderState *state) {
+    XLogReaderFree(state);
+}
+
+void pguana_wal_reader_begin(XLogReaderState *state, uint64 lsn) {
+    XLogBeginRead(state, (XLogRecPtr) lsn);
+}
+
+uint64 pguana_wal_find_next(XLogReaderState *state, uint64 lsn) {
+#if PG_VERSION_NUM >= 190000
+    char *errormsg = NULL;
+    XLogRecPtr found = XLogFindNextRecord(state, (XLogRecPtr) lsn, &errormsg);
+    return (uint64) found;
+#else
+    return (uint64) XLogFindNextRecord(state, (XLogRecPtr) lsn);
+#endif
+}
+
+bool pguana_wal_end_of_wal(XLogReaderState *state) {
+    ReadLocalXLogPageNoWaitPrivate *priv = (ReadLocalXLogPageNoWaitPrivate *) state->private_data;
+    return priv != NULL && priv->end_of_wal;
+}
+
+uint64 pguana_wal_flush_lsn(void) {
+    TimeLineID tli;
+    return (uint64) GetFlushRecPtr(&tli);
+}
+
+uint64 pguana_wal_replay_lsn(void) {
+    TimeLineID tli;
+    return (uint64) GetXLogReplayRecPtr(&tli);
+}
+
+bool pguana_wal_in_recovery(void) {
+    return RecoveryInProgress();
+}
+
+uint64 pguana_wal_current_lsn(void) {
+    TimeLineID tli;
+    if (RecoveryInProgress()) {
+        return (uint64) GetXLogReplayRecPtr(&tli);
+    }
+    return (uint64) GetFlushRecPtr(&tli);
+}
+
+uint64 pguana_wal_reader_current_lsn(XLogReaderState *state) {
+    return (uint64) state->EndRecPtr;
+}
+
+int pguana_wal_read_record(XLogReaderState *state, char **errormsg) {
+    XLogRecord *record = XLogReadRecord(state, errormsg);
+    return record != NULL ? 1 : 0;
+}
+
+uint64 pguana_wal_record_lsn(XLogReaderState *state) {
+    return (uint64) state->record->lsn;
+}
+
+uint64 pguana_wal_record_end_lsn(XLogReaderState *state) {
+    return (uint64) state->record->next_lsn;
+}
+
+uint64 pguana_wal_record_prev_lsn(XLogReaderState *state) {
+    return (uint64) XLogRecGetPrev(state);
+}
+
+uint32 pguana_wal_record_total_len(XLogReaderState *state) {
+    return XLogRecGetTotalLen(state);
+}
+
+uint32 pguana_wal_record_xid(XLogReaderState *state) {
+    return (uint32) XLogRecGetXid(state);
+}
+
+uint8 pguana_wal_record_rmid(XLogReaderState *state) {
+    return (uint8) XLogRecGetRmid(state);
+}
+
+uint8 pguana_wal_record_info(XLogReaderState *state) {
+    return (uint8) XLogRecGetInfo(state);
+}
+
+uint32 pguana_wal_record_origin(XLogReaderState *state) {
+    return (uint32) XLogRecGetOrigin(state);
+}
+
+uint32 pguana_wal_record_top_xid(XLogReaderState *state) {
+    return (uint32) XLogRecGetTopXid(state);
+}
+
+const char *pguana_wal_record_data(XLogReaderState *state, uint32 *len) {
+    *len = XLogRecGetDataLen(state);
+    return XLogRecGetData(state);
+}
+
+int pguana_wal_record_max_block_id(XLogReaderState *state) {
+    return XLogRecMaxBlockId(state);
+}
+
+bool pguana_wal_record_block_in_use(XLogReaderState *state, int block_id) {
+    if (block_id < 0 || block_id > RM_MAX_ID) {
+        return false;
+    }
+    return XLogRecHasBlockRef(state, (uint8) block_id);
+}
+
+uint8 pguana_wal_record_block_flags(XLogReaderState *state, int block_id) {
+    if (!pguana_wal_record_block_in_use(state, block_id)) {
+        return 0;
+    }
+    return XLogRecGetBlock(state, (uint8) block_id)->flags;
+}
+
+bool pguana_wal_record_block_has_data(XLogReaderState *state, int block_id) {
+    if (!pguana_wal_record_block_in_use(state, block_id)) {
+        return false;
+    }
+    return XLogRecHasBlockData(state, (uint8) block_id);
+}
+
+bool pguana_wal_record_block_has_image(XLogReaderState *state, int block_id) {
+    if (!pguana_wal_record_block_in_use(state, block_id)) {
+        return false;
+    }
+    return XLogRecHasBlockImage(state, (uint8) block_id);
+}
+
+bool pguana_wal_record_block_apply_image(XLogReaderState *state, int block_id) {
+    if (!pguana_wal_record_block_has_image(state, block_id)) {
+        return false;
+    }
+    return XLogRecBlockImageApply(state, (uint8) block_id);
+}
+
+const char *pguana_wal_record_block_data(XLogReaderState *state, int block_id, uint32 *len) {
+    Size size = 0;
+    char *data = XLogRecGetBlockData(state, (uint8) block_id, &size);
+    *len = (uint32) size;
+    return data;
+}
+
+void pguana_wal_record_block_tag(
+    XLogReaderState *state,
+    int block_id,
+    uint32 *spc_oid,
+    uint32 *db_oid,
+    uint32 *rel_number,
+    uint8 *forknum,
+    uint32 *blockno
+) {
+    RelFileLocator locator;
+    ForkNumber fork;
+    BlockNumber block;
+    XLogRecGetBlockTag(state, (uint8) block_id, &locator, &fork, &block);
+    *spc_oid = (uint32) locator.spcOid;
+    *db_oid = (uint32) locator.dbOid;
+    *rel_number = (uint32) locator.relNumber;
+    *forknum = (uint8) fork;
+    *blockno = (uint32) block;
+}
+
+bool pguana_wal_record_block_image(
+    XLogReaderState *state,
+    int block_id,
+    uint16 *hole_offset,
+    uint16 *hole_length,
+    uint16 *bimg_len,
+    uint8 *bimg_info
+) {
+    if (!pguana_wal_record_block_has_image(state, block_id)) {
+        return false;
+    }
+    DecodedBkpBlock *block = XLogRecGetBlock(state, (uint8) block_id);
+    *hole_offset = block->hole_offset;
+    *hole_length = block->hole_length;
+    *bimg_len = block->bimg_len;
+    *bimg_info = block->bimg_info;
+    return true;
+}
+
+bool pguana_wal_restore_block_image(XLogReaderState *state, int block_id, char *page) {
+    return RestoreBlockImage(state, (uint8) block_id, page);
+}
+
+const char *pguana_rmgr_name(int rmid) {
+    if (rmid < 0 || rmid > RM_MAX_ID) {
+        return NULL;
+    }
+    return RmgrTable[rmid].rm_name;
+}
+
+const char *pguana_rmgr_identify(int rmid, uint8 info) {
+    if (rmid < 0 || rmid > RM_MAX_ID) {
+        return NULL;
+    }
+    RmgrData *data = &RmgrTable[rmid];
+    if (data->rm_name == NULL || data->rm_identify == NULL) {
+        return NULL;
+    }
+    return data->rm_identify(info);
+}
+
+char *pguana_rmgr_desc(XLogReaderState *state, int rmid, int *len) {
+    *len = 0;
+    if (rmid < 0 || rmid > RM_MAX_ID) {
+        return NULL;
+    }
+    RmgrData *data = &RmgrTable[rmid];
+    if (data->rm_name == NULL || data->rm_desc == NULL) {
+        return NULL;
+    }
+    StringInfoData buf;
+    initStringInfo(&buf);
+    data->rm_desc(&buf, state);
+    *len = buf.len;
+    return buf.data;
+}
+
+/* --- logical decoding ------------------------------------------------- */
+
+int pguana_logical_option_count(List *options) {
+    return options == NULL ? 0 : list_length(options);
+}
+
+bool pguana_logical_option_at(
+    List *options,
+    int index,
+    const char **name,
+    const char **value
+) {
+    if (options == NULL || index < 0 || index >= list_length(options)) {
+        return false;
+    }
+    DefElem *def = (DefElem *) lfirst(list_nth_cell(options, index));
+    *name = def->defname;
+    if (def->arg == NULL) {
+        *value = NULL;
+        return false;
+    }
+    *value = defGetString(def);
+    return true;
+}
+
+bool pguana_logical_parse_bool(const char *value, size_t len, bool *out) {
+    return parse_bool_with_len(value, len, out);
+}
+
+const char *pguana_logical_slot_name(LogicalDecodingContext *ctx) {
+    if (ctx == NULL || ctx->slot == NULL) {
+        return NULL;
+    }
+    return NameStr(ctx->slot->data.name);
+}
+
+TimestampTz pguana_logical_txn_xact_time(ReorderBufferTXN *txn) {
+#if PG_VERSION_NUM >= 190000
+    return txn->commit_time;
+#else
+    return txn->xact_time.commit_time;
+#endif
+}
+
+Oid pguana_logical_relation_oid(Relation rel) {
+    return RelationGetRelid(rel);
+}
+
+const char *pguana_logical_relation_name(Relation rel) {
+    return NameStr(rel->rd_rel->relname);
+}
+
+Oid pguana_logical_relation_namespace(Relation rel) {
+    return rel->rd_rel->relnamespace;
+}
+
+uint32 pguana_logical_relation_relnumber(Relation rel) {
+    return (uint32) rel->rd_locator.relNumber;
+}
+
+bool pguana_logical_relation_is_rewrite(Relation rel) {
+    return OidIsValid(rel->rd_rel->relrewrite);
+}
+
+TupleDesc pguana_logical_relation_desc(Relation rel) {
+    return RelationGetDescr(rel);
+}
+
+Datum pguana_logical_tuple_get(
+    HeapTuple tup,
+    TupleDesc desc,
+    int col,
+    bool *isnull,
+    bool *unchanged_toast
+) {
+    Datum value = heap_getattr(tup, col + 1, desc, isnull);
+    *unchanged_toast = false;
+    if (!*isnull) {
+        Form_pg_attribute attr = TupleDescAttr(desc, col);
+        if (attr->attlen == -1 && VARATT_IS_EXTERNAL_ONDISK(DatumGetPointer(value))) {
+            *unchanged_toast = true;
+        }
+    }
+    return value;
+}
+
+char *pguana_logical_tuple_column_text(
+    HeapTuple tup,
+    TupleDesc desc,
+    int col,
+    bool *isnull,
+    bool *unchanged_toast
+) {
+    Datum value = pguana_logical_tuple_get(tup, desc, col, isnull, unchanged_toast);
+    if (*isnull || *unchanged_toast) {
+        return NULL;
+    }
+    Form_pg_attribute attr = TupleDescAttr(desc, col);
+    Oid typoutput;
+    bool typisvarlena;
+    getTypeOutputInfo(attr->atttypid, &typoutput, &typisvarlena);
+    return OidOutputFunctionCall(typoutput, value);
+}
+
+int pguana_logical_change_action(ReorderBufferChange *change) {
+    return (int) change->action;
+}
+
+uint64 pguana_logical_change_lsn(ReorderBufferChange *change) {
+    return (uint64) change->lsn;
+}
+
+uint32 pguana_logical_change_origin(ReorderBufferChange *change) {
+    return (uint32) change->origin_id;
+}
+
+HeapTuple pguana_logical_change_old_tuple(ReorderBufferChange *change) {
+    return change->data.tp.oldtuple;
+}
+
+HeapTuple pguana_logical_change_new_tuple(ReorderBufferChange *change) {
+    return change->data.tp.newtuple;
+}
+
+void pguana_logical_change_rlocator(
+    ReorderBufferChange *change,
+    uint32 *spc_oid,
+    uint32 *db_oid,
+    uint32 *rel_number
+) {
+    RelFileLocator locator = change->data.tp.rlocator;
+    *spc_oid = (uint32) locator.spcOid;
+    *db_oid = (uint32) locator.dbOid;
+    *rel_number = (uint32) locator.relNumber;
+}
+
+bool pguana_logical_change_truncate_cascade(ReorderBufferChange *change) {
+    return change->data.truncate.cascade;
+}
+
+bool pguana_logical_change_truncate_restart_sequences(ReorderBufferChange *change) {
+    return change->data.truncate.restart_seqs;
+}
+
+void pguana_logical_prepare_write(LogicalDecodingContext *ctx, bool last_write) {
+    OutputPluginPrepareWrite(ctx, last_write);
+}
+
+void pguana_logical_write(LogicalDecodingContext *ctx, bool last_write) {
+    OutputPluginWrite(ctx, last_write);
+}
+
+void pguana_logical_append(LogicalDecodingContext *ctx, const char *data, int len) {
+    appendBinaryStringInfo(ctx->out, data, len);
+}
+
+uint64 pguana_lsn_get(Datum d) {
+    return (uint64) DatumGetLSN(d);
+}
+
+Datum pguana_lsn_make(uint64 value) {
+    return LSNGetDatum((XLogRecPtr) value);
+}
+
+uint32 pguana_xid_get(Datum d) {
+    return (uint32) DatumGetTransactionId(d);
+}
+
+Datum pguana_xid_make(uint32 value) {
+    return TransactionIdGetDatum((TransactionId) value);
 }

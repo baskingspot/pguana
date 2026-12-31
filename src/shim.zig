@@ -162,3 +162,130 @@ pub extern fn pguana_srf_put(
 pub extern fn pguana_try(thunk: Thunk, ctx: *anyopaque) c_int;
 pub extern fn pguana_can_raise() bool;
 pub extern fn pguana_panic(message: [*:0]const u8) noreturn;
+
+pub extern fn pguana_wal_reader_alloc(
+    wal_segment_size: c_int,
+    wait: bool,
+    private_data: *?*anyopaque,
+) ?*c.XLogReaderState;
+pub extern fn pguana_wal_reader_free(state: *c.XLogReaderState) void;
+pub extern fn pguana_wal_reader_begin(state: *c.XLogReaderState, lsn: u64) void;
+pub extern fn pguana_wal_find_next(state: *c.XLogReaderState, lsn: u64) u64;
+pub extern fn pguana_wal_end_of_wal(state: *c.XLogReaderState) bool;
+pub extern fn pguana_wal_flush_lsn() u64;
+pub extern fn pguana_wal_replay_lsn() u64;
+pub extern fn pguana_wal_in_recovery() bool;
+pub extern fn pguana_wal_current_lsn() u64;
+pub extern fn pguana_wal_reader_current_lsn(state: *c.XLogReaderState) u64;
+pub extern fn pguana_wal_read_record(
+    state: *c.XLogReaderState,
+    errormsg: *?[*:0]const u8,
+) c_int;
+pub extern fn pguana_wal_record_lsn(state: *c.XLogReaderState) u64;
+pub extern fn pguana_wal_record_end_lsn(state: *c.XLogReaderState) u64;
+pub extern fn pguana_wal_record_prev_lsn(state: *c.XLogReaderState) u64;
+pub extern fn pguana_wal_record_total_len(state: *c.XLogReaderState) u32;
+pub extern fn pguana_wal_record_xid(state: *c.XLogReaderState) u32;
+pub extern fn pguana_wal_record_rmid(state: *c.XLogReaderState) u8;
+pub extern fn pguana_wal_record_info(state: *c.XLogReaderState) u8;
+pub extern fn pguana_wal_record_origin(state: *c.XLogReaderState) u32;
+pub extern fn pguana_wal_record_top_xid(state: *c.XLogReaderState) u32;
+pub extern fn pguana_wal_record_data(
+    state: *c.XLogReaderState,
+    len: *u32,
+) ?[*]const u8;
+pub extern fn pguana_wal_record_max_block_id(state: *c.XLogReaderState) c_int;
+pub extern fn pguana_wal_record_block_in_use(state: *c.XLogReaderState, block_id: c_int) bool;
+pub extern fn pguana_wal_record_block_flags(state: *c.XLogReaderState, block_id: c_int) u8;
+pub extern fn pguana_wal_record_block_has_data(state: *c.XLogReaderState, block_id: c_int) bool;
+pub extern fn pguana_wal_record_block_has_image(state: *c.XLogReaderState, block_id: c_int) bool;
+pub extern fn pguana_wal_record_block_apply_image(state: *c.XLogReaderState, block_id: c_int) bool;
+pub extern fn pguana_wal_record_block_data(
+    state: *c.XLogReaderState,
+    block_id: c_int,
+    len: *u32,
+) ?[*]const u8;
+pub extern fn pguana_wal_record_block_tag(
+    state: *c.XLogReaderState,
+    block_id: c_int,
+    spc_oid: *u32,
+    db_oid: *u32,
+    rel_number: *u32,
+    forknum: *u8,
+    blockno: *u32,
+) void;
+pub extern fn pguana_wal_record_block_image(
+    state: *c.XLogReaderState,
+    block_id: c_int,
+    hole_offset: *u16,
+    hole_length: *u16,
+    bimg_len: *u16,
+    bimg_info: *u8,
+) bool;
+pub extern fn pguana_wal_restore_block_image(
+    state: *c.XLogReaderState,
+    block_id: c_int,
+    page: [*]u8,
+) bool;
+pub extern fn pguana_rmgr_name(rmid: c_int) ?[*:0]const u8;
+pub extern fn pguana_rmgr_identify(rmid: c_int, info: u8) ?[*:0]const u8;
+pub extern fn pguana_rmgr_desc(state: *c.XLogReaderState, rmid: c_int, len: *c_int) ?[*]const u8;
+
+pub extern fn pguana_logical_option_count(options: ?*c.List) c_int;
+pub extern fn pguana_logical_option_at(
+    options: ?*c.List,
+    index: c_int,
+    name: *?[*:0]const u8,
+    value: *?[*:0]const u8,
+) bool;
+pub extern fn pguana_logical_parse_bool(value: [*]const u8, len: usize, out: *bool) bool;
+pub extern fn pguana_logical_slot_name(ctx: *c.LogicalDecodingContext) ?[*:0]const u8;
+pub extern fn pguana_logical_txn_xact_time(txn: *c.ReorderBufferTXN) i64;
+pub extern fn pguana_logical_relation_oid(rel: c.Relation) c.Oid;
+pub extern fn pguana_logical_relation_name(rel: c.Relation) ?[*:0]const u8;
+pub extern fn pguana_logical_relation_namespace(rel: c.Relation) c.Oid;
+pub extern fn pguana_logical_relation_relnumber(rel: c.Relation) u32;
+pub extern fn pguana_logical_relation_is_rewrite(rel: c.Relation) bool;
+pub extern fn pguana_logical_relation_desc(rel: c.Relation) c.TupleDesc;
+pub extern fn pguana_logical_tuple_get(
+    tup: c.HeapTuple,
+    desc: c.TupleDesc,
+    col: c_int,
+    isnull: *bool,
+    unchanged_toast: *bool,
+) c.Datum;
+pub extern fn pguana_logical_tuple_column_text(
+    tup: c.HeapTuple,
+    desc: c.TupleDesc,
+    col: c_int,
+    isnull: *bool,
+    unchanged_toast: *bool,
+) ?[*:0]const u8;
+pub extern fn pguana_logical_change_action(change: *c.ReorderBufferChange) c_int;
+pub extern fn pguana_logical_change_lsn(change: *c.ReorderBufferChange) u64;
+pub extern fn pguana_logical_change_origin(change: *c.ReorderBufferChange) u32;
+pub extern fn pguana_logical_change_old_tuple(change: *c.ReorderBufferChange) c.HeapTuple;
+pub extern fn pguana_logical_change_new_tuple(change: *c.ReorderBufferChange) c.HeapTuple;
+pub extern fn pguana_logical_change_rlocator(
+    change: *c.ReorderBufferChange,
+    spc_oid: *u32,
+    db_oid: *u32,
+    rel_number: *u32,
+) void;
+pub extern fn pguana_logical_change_truncate_cascade(
+    change: *c.ReorderBufferChange,
+) bool;
+pub extern fn pguana_logical_change_truncate_restart_sequences(
+    change: *c.ReorderBufferChange,
+) bool;
+pub extern fn pguana_logical_prepare_write(ctx: *c.LogicalDecodingContext, last_write: bool) void;
+pub extern fn pguana_logical_write(ctx: *c.LogicalDecodingContext, last_write: bool) void;
+pub extern fn pguana_logical_append(
+    ctx: *c.LogicalDecodingContext,
+    data: [*]const u8,
+    len: c_int,
+) void;
+pub extern fn pguana_lsn_get(d: c.Datum) u64;
+pub extern fn pguana_lsn_make(value: u64) c.Datum;
+pub extern fn pguana_xid_get(d: c.Datum) u32;
+pub extern fn pguana_xid_make(value: u32) c.Datum;

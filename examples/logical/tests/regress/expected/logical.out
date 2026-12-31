@@ -1,0 +1,45 @@
+SELECT pg_create_logical_replication_slot('logical_regress_slot', 'logical') IS NOT NULL AS created;
+ created 
+---------
+ t
+(1 row)
+
+INSERT INTO logical_items (note) VALUES ('one'), ('two');
+UPDATE logical_items SET note = 'uno' WHERE note = 'one';
+DELETE FROM logical_items WHERE note = 'two';
+SELECT pg_logical_emit_message(true, 'logical', 'hello') IS NOT NULL AS sent;
+ sent 
+------
+ t
+(1 row)
+
+TRUNCATE logical_items;
+SELECT data
+FROM pg_logical_slot_get_changes('logical_regress_slot', NULL, NULL, 'include-xids', '0')
+ORDER BY lsn;
+                              data                               
+-----------------------------------------------------------------
+ BEGIN
+ I public.logical_items: id=1, note=one
+ I public.logical_items: id=2, note=two
+ COMMIT
+ BEGIN
+ U public.logical_items: old(id=1, note=one) new(id=1, note=uno)
+ COMMIT
+ BEGIN
+ D public.logical_items: old(id=2, note=two)
+ COMMIT
+ BEGIN
+ MESSAGE transactional=true prefix=logical payload=hello
+ COMMIT
+ BEGIN
+ TRUNCATE public.logical_items
+ COMMIT
+(16 rows)
+
+SELECT pg_drop_replication_slot('logical_regress_slot') IS NOT NULL AS dropped;
+ dropped 
+---------
+ t
+(1 row)
+

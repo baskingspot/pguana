@@ -433,6 +433,9 @@ pub fn extension(comptime manifest: anytype) type {
                         @export(&Sym.call, .{ .name = sym });
                     }
                 }
+                if (@hasField(@TypeOf(manifest), "output_plugin")) {
+                    manifest.output_plugin.exportSymbols();
+                }
                 if (@hasField(@TypeOf(manifest), "init")) {
                     @export(&initWrapper, .{ .name = "_PG_init" });
                 }

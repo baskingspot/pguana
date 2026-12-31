@@ -1,3 +1,4 @@
+SELECT log_messages();
 SELECT check_range(42);
 SELECT throw_error('something went wrong');
 SELECT throw_detailed('detailed failure');

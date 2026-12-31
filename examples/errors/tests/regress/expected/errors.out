@@ -1,3 +1,11 @@
+SELECT log_messages();
+psql:sql/errors.sql:1: WARNING:  std.log warning from pguana
+psql:sql/errors.sql:1: WARNING:  demo: scoped warning 7
+ log_messages 
+--------------
+            0
+(1 row)
+
 SELECT check_range(42);
  check_range 
 -------------
@@ -5,4 +13,4 @@ SELECT check_range(42);
 (1 row)
 
 SELECT throw_error('something went wrong');
-psql:sql/errors.sql:2: ERROR:  something went wrong
+psql:sql/errors.sql:3: ERROR:  something went wrong

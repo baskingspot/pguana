@@ -1,0 +1,387 @@
+//! WAL reading: a live-cluster XLogReader primitive that yields borrowed
+//! record and block views, plus resource-manager descriptions.
+
+const std = @import("std");
+const mem = std.mem;
+const Allocator = mem.Allocator;
+
+const c = @import("pguana_c");
+
+const err = @import("err.zig");
+const guard = @import("guard.zig");
+const palloc = @import("mem.zig");
+const shim = @import("shim.zig");
+const types = @import("types.zig");
+
+pub const page_size: usize = @intCast(c.BLCKSZ);
+pub const Lsn = types.Lsn;
+pub const Xid = types.Xid;
+pub const Oid = types.Oid;
+
+pub const Fork = enum(u8) {
+    main = 0,
+    fsm = 1,
+    vm = 2,
+    init = 3,
+    _,
+};
+
+pub const RelFileLocator = struct {
+    spc_oid: Oid,
+    db_oid: Oid,
+    rel_number: u32,
+};
+
+pub const Image = struct {
+    len: u16,
+    hole_offset: u16,
+    hole_length: u16,
+    bimg_info: u8,
+
+    pub fn hasHole(self: Image) bool {
+        return (@as(c_int, self.bimg_info) & c.BKPIMAGE_HAS_HOLE) != 0;
+    }
+
+    pub const Compression = enum { none, pglz, lz4, zstd };
+
+    pub fn compression(self: Image) Compression {
+        const info: c_int = self.bimg_info;
+        if ((info & c.BKPIMAGE_COMPRESS_PGLZ) != 0) return .pglz;
+        if ((info & c.BKPIMAGE_COMPRESS_LZ4) != 0) return .lz4;
+        if ((info & c.BKPIMAGE_COMPRESS_ZSTD) != 0) return .zstd;
+        return .none;
+    }
+};
+
+pub const BlockRef = struct {
+    id: u8,
+    locator: RelFileLocator,
+    fork: Fork,
+    blockno: u32,
+    flags: u8,
+    has_image: bool,
+    apply_image: bool,
+    has_data: bool,
+    image: ?Image,
+    data: ?[]const u8,
+};
+
+/// The LSN of the last flushed WAL record, or the replay LSN on a standby.
+pub fn currentLsn() Lsn {
+    return .{ .value = shim.pguana_wal_current_lsn() };
+}
+
+/// The flushed WAL position (primary).
+pub fn flushLsn() Lsn {
+    return .{ .value = shim.pguana_wal_flush_lsn() };
+}
+
+/// The replayed WAL position (standby), or 0 on a primary.
+pub fn replayLsn() Lsn {
+    return .{ .value = shim.pguana_wal_replay_lsn() };
+}
+
+pub const Reader = struct {
+    state: *c.XLogReaderState,
+    context: palloc.MemoryContext,
+    mode: Mode,
+    at_end: bool,
+
+    pub const Mode = enum {
+        /// Return null at the end of WAL that is available now.
+        available,
+        /// Wait for future WAL (background workers and walsender paths).
+        wait,
+    };
+
+    // ast-grep-ignore: public-struct-field-default -- options bag for pguana.wal.Reader.init
+    pub const Options = struct {
+        start_lsn: Lsn,
+        mode: Mode = .available,
+    };
+
+    /// Create a reader starting at the first valid record at or after
+    /// `options.start_lsn`. The reader owns a child memory context; call
+    /// `deinit` before that context resets.
+    pub fn init(options: Options) err.Error!Reader {
+        if (options.start_lsn.value < @as(u64, @intCast(c.XLOG_BLCKSZ))) {
+            return err.raise(
+                .invalid_parameter_value,
+                "start LSN must be at least the first WAL page",
+                .{},
+            );
+        }
+        const context = palloc.createContext("pguana wal reader");
+        const previous = palloc.switchTo(context);
+        var private: ?*anyopaque = null;
+        const allocated = guard.call(shim.pguana_wal_reader_alloc, .{
+            c.wal_segment_size,
+            options.mode == .wait,
+            &private,
+        }) catch |e| {
+            _ = palloc.switchTo(previous);
+            palloc.deleteContext(context);
+            return e;
+        };
+        _ = palloc.switchTo(previous);
+        const state = allocated orelse {
+            palloc.deleteContext(context);
+            return err.raise(.out_of_memory, "cannot allocate a WAL reader", .{});
+        };
+        var reader: Reader = .{
+            .state = state,
+            .context = context,
+            .mode = options.mode,
+            .at_end = false,
+        };
+        errdefer reader.deinit();
+        const found = try guard.call(shim.pguana_wal_find_next, .{
+            reader.state,
+            options.start_lsn.value,
+        });
+        if (found == 0) {
+            reader.at_end = true;
+        }
+        return reader;
+    }
+
+    pub fn deinit(self: *Reader) void {
+        // ziglint-ignore: Z026 -- cleanup drops XLogReaderFree status; it returns void
+        _ = guard.call(shim.pguana_wal_reader_free, .{self.state}) catch {};
+        palloc.deleteContext(self.context);
+        self.* = undefined;
+    }
+
+    /// Position the reader at the first valid record at or after `lsn`.
+    pub fn seek(self: *Reader, lsn: Lsn) err.Error!Lsn {
+        const found = try guard.call(shim.pguana_wal_find_next, .{ self.state, lsn.value });
+        if (found == 0) {
+            self.at_end = true;
+            return err.raise(
+                .invalid_parameter_value,
+                "no WAL record found at or after the LSN",
+                .{},
+            );
+        }
+        self.at_end = false;
+        return .{ .value = found };
+    }
+
+    /// Read the next record, or null at the end of available WAL. A record
+    /// view borrows the reader and is valid until the next `next`, `seek`, or
+    /// `deinit`.
+    pub fn next(self: *Reader) err.Error!?Record {
+        if (self.at_end) return null;
+        var errormsg: ?[*:0]const u8 = null;
+        const got = try guard.call(shim.pguana_wal_read_record, .{ self.state, &errormsg });
+        if (got == 0) {
+            if (errormsg) |message| {
+                return err.raise(.data_corrupted, mem.span(message), .{});
+            }
+            self.at_end = true;
+            return null;
+        }
+        const record = try self.makeRecord();
+        return record;
+    }
+
+    pub fn currentLsn(self: *const Reader) Lsn {
+        return .{ .value = shim.pguana_wal_reader_current_lsn(self.state) };
+    }
+
+    pub fn raw(self: *Reader) *c.XLogReaderState {
+        return self.state;
+    }
+
+    fn makeRecord(self: *const Reader) err.Error!Record {
+        const state = self.state;
+        var data_len: u32 = 0;
+        const data_ptr = shim.pguana_wal_record_data(state, &data_len);
+        const main_data: []const u8 = if (data_len == 0)
+            &.{}
+        else if (data_ptr) |p|
+            p[0..data_len]
+        else
+            &.{};
+        return .{
+            .state = state,
+            .lsn = .{ .value = shim.pguana_wal_record_lsn(state) },
+            .end_lsn = .{ .value = shim.pguana_wal_record_end_lsn(state) },
+            .prev_lsn = .{ .value = shim.pguana_wal_record_prev_lsn(state) },
+            .total_len = shim.pguana_wal_record_total_len(state),
+            .xid = .{ .value = shim.pguana_wal_record_xid(state) },
+            .rmid = shim.pguana_wal_record_rmid(state),
+            .info = shim.pguana_wal_record_info(state),
+            .origin_id = shim.pguana_wal_record_origin(state),
+            .top_level_xid = .{ .value = shim.pguana_wal_record_top_xid(state) },
+            .main_data = main_data,
+        };
+    }
+};
+
+pub const Record = struct {
+    state: *c.XLogReaderState,
+    lsn: Lsn,
+    end_lsn: Lsn,
+    prev_lsn: Lsn,
+    total_len: u32,
+    xid: Xid,
+    rmid: u8,
+    info: u8,
+    origin_id: u32,
+    top_level_xid: Xid,
+    main_data: []const u8,
+
+    pub fn maxBlockId(self: Record) ?u8 {
+        const max = shim.pguana_wal_record_max_block_id(self.state);
+        if (max < 0) return null;
+        return @intCast(max);
+    }
+
+    pub fn block(self: Record, id: u8) ?BlockRef {
+        if (!shim.pguana_wal_record_block_in_use(self.state, @intCast(id))) return null;
+        return buildBlock(self.state, id);
+    }
+
+    pub fn blocks(self: Record) BlockIter {
+        return .{ .state = self.state, .max_id = self.maxBlockId(), .next_id = 0 };
+    }
+
+    /// Restore the full-page image of block `block_id` into `out`.
+    pub fn restoreImage(
+        self: Record,
+        block_id: u8,
+        out: *[page_size]u8,
+    ) err.Error!void {
+        const ok = try guard.call(shim.pguana_wal_restore_block_image, .{
+            self.state,
+            @intCast(block_id),
+            out,
+        });
+        if (!ok) {
+            return err.raise(.data_corrupted, "cannot restore the block image", .{});
+        }
+    }
+
+    /// The resource manager name, or null for an unknown or custom id.
+    pub fn rmgrName(self: Record) ?[]const u8 {
+        const name = shim.pguana_rmgr_name(@intCast(self.rmid)) orelse return null;
+        return mem.span(name);
+    }
+
+    /// The resource manager's record type name from `rm_identify`, or null
+    /// when the resource manager has none.
+    pub fn recordType(self: Record) ?[]const u8 {
+        const name = shim.pguana_rmgr_identify(@intCast(self.rmid), self.info) orelse return null;
+        return mem.span(name);
+    }
+
+    /// A human-readable description from `rm_desc`, copied into `allocator`.
+    /// Returns an empty slice when the resource manager has no describer.
+    pub fn description(self: Record, allocator: Allocator) err.Error![]const u8 {
+        const previous_context = palloc.currentContext();
+        const scratch = palloc.createContext("pguana wal description");
+        defer {
+            _ = palloc.switchTo(previous_context);
+            palloc.deleteContext(scratch);
+        }
+        _ = palloc.switchTo(scratch);
+        var len: c_int = 0;
+        const desc = try guard.call(shim.pguana_rmgr_desc, .{
+            self.state,
+            @intCast(self.rmid),
+            &len,
+        });
+        const bytes: []const u8 = if (desc) |p|
+            if (len > 0) p[0..@intCast(len)] else &.{}
+        else
+            &.{};
+        _ = palloc.switchTo(previous_context);
+        return allocator.dupe(u8, bytes);
+    }
+};
+
+pub const BlockIter = struct {
+    state: *c.XLogReaderState,
+    max_id: ?u8,
+    next_id: usize,
+
+    pub fn next(self: *BlockIter) ?BlockRef {
+        const max = self.max_id orelse return null;
+        while (self.next_id <= max) {
+            const id: u8 = @intCast(self.next_id);
+            self.next_id += 1;
+            if (buildBlock(self.state, id)) |block| return block;
+        }
+        return null;
+    }
+};
+
+fn buildBlock(state: *c.XLogReaderState, id: u8) ?BlockRef {
+    if (!shim.pguana_wal_record_block_in_use(state, @intCast(id))) return null;
+    var spc_oid: u32 = 0;
+    var db_oid: u32 = 0;
+    var rel_number: u32 = 0;
+    var forknum: u8 = 0;
+    var blockno: u32 = 0;
+    shim.pguana_wal_record_block_tag(
+        state,
+        @intCast(id),
+        &spc_oid,
+        &db_oid,
+        &rel_number,
+        &forknum,
+        &blockno,
+    );
+    const has_image = shim.pguana_wal_record_block_has_image(state, @intCast(id));
+    var image: ?Image = null;
+    if (has_image) {
+        var hole_offset: u16 = 0;
+        var hole_length: u16 = 0;
+        var bimg_len: u16 = 0;
+        var bimg_info: u8 = 0;
+        if (shim.pguana_wal_record_block_image(
+            state,
+            @intCast(id),
+            &hole_offset,
+            &hole_length,
+            &bimg_len,
+            &bimg_info,
+        )) {
+            image = .{
+                .len = bimg_len,
+                .hole_offset = hole_offset,
+                .hole_length = hole_length,
+                .bimg_info = bimg_info,
+            };
+        }
+    }
+    const has_data = shim.pguana_wal_record_block_has_data(state, @intCast(id));
+    var data: ?[]const u8 = null;
+    if (has_data) {
+        var len: u32 = 0;
+        const ptr = shim.pguana_wal_record_block_data(state, @intCast(id), &len);
+        data = if (len == 0)
+            &.{}
+        else if (ptr) |p|
+            p[0..len]
+        else
+            null;
+    }
+    return .{
+        .id = id,
+        .locator = .{
+            .spc_oid = .{ .value = spc_oid },
+            .db_oid = .{ .value = db_oid },
+            .rel_number = rel_number,
+        },
+        .fork = @fromBackingInt(@intCast(forknum)),
+        .blockno = blockno,
+        .flags = shim.pguana_wal_record_block_flags(state, @intCast(id)),
+        .has_image = has_image,
+        .apply_image = shim.pguana_wal_record_block_apply_image(state, @intCast(id)),
+        .has_data = has_data,
+        .image = image,
+        .data = data,
+    };
+}

@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const testing = std.testing;
 
 const c = @import("pguana_c");
 
@@ -310,6 +311,42 @@ pub const Jsonb = DatumView(c.JSONBOID, "jsonb");
 /// PostgreSQL `numeric` as a borrowed datum view; `.bytes()` returns decimal text.
 pub const Numeric = DatumView(c.NUMERICOID, "numeric");
 
+/// PostgreSQL `pg_lsn`, a 64-bit WAL position.
+pub const Lsn = struct {
+    value: u64,
+
+    pub const pguana_sql_name = "pg_lsn";
+
+    pub fn from(value: u64) Lsn {
+        return .{ .value = value };
+    }
+
+    /// Format as PostgreSQL prints an LSN: `X/Y` in uppercase hex.
+    pub fn format(self: Lsn, buf: []u8) []const u8 {
+        return mem.print(buf, "{X}/{X}", .{
+            @as(u32, @truncate(self.value >> 32)),
+            @as(u32, @truncate(self.value)),
+        }) catch "";
+    }
+
+    pub fn parse(text: []const u8) err.Error!Lsn {
+        const slash = mem.findScalar(u8, text, '/') orelse
+            return err.raise(.invalid_text_representation, "invalid pg_lsn value", .{});
+        const hi = std.fmt.parseInt(u32, text[0..slash], 16) catch
+            return err.raise(.invalid_text_representation, "invalid pg_lsn value", .{});
+        const lo = std.fmt.parseInt(u32, text[slash + 1 ..], 16) catch
+            return err.raise(.invalid_text_representation, "invalid pg_lsn value", .{});
+        return .{ .value = (@as(u64, hi) << 32) | lo };
+    }
+};
+
+/// PostgreSQL `xid`, a 32-bit transaction id.
+pub const Xid = struct {
+    value: u32,
+
+    pub const pguana_sql_name = "xid";
+};
+
 /// An injected parameter holding the raw function-call info.
 pub const FnCall = struct {
     raw: c.FunctionCallInfo,
@@ -359,6 +396,8 @@ fn sqlTypeComptimeWith(comptime T: type, comptime Registry: type) []const u8 {
     if (T == f32) return "real";
     if (T == f64) return "double precision";
     if (T == []const u8 or T == []u8) return "text";
+    if (T == Lsn) return "pg_lsn";
+    if (T == Xid) return "xid";
     if (T == Text) return "text";
     if (T == Bytea) return "bytea";
     if (T == FnCall) @compileError("pguana: FnCall has no SQL type");
@@ -499,6 +538,8 @@ pub fn oidFor(comptime T: type) c.Oid {
     if (T == Json) return @intCast(c.JSONOID);
     if (T == Jsonb) return @intCast(c.JSONBOID);
     if (T == Numeric) return @intCast(c.NUMERICOID);
+    if (T == Lsn) return @intCast(c.PG_LSNOID);
+    if (T == Xid) return @intCast(c.XIDOID);
     if (T == AnyElement or T == AnyArray) return 0;
     if (comptime isArrayView(T)) return shim.pguana_array_oid(oidFor(T.pguana_array_elem));
     const info = @typeInfo(T);
@@ -634,6 +675,8 @@ pub fn decodeDatumWith(
     }
     if (T == Char) return .{ .value = @bitCast(c.DatumGetChar(d)) };
     if (T == Json or T == Jsonb or T == Numeric) return .{ .datum = d };
+    if (T == Lsn) return .{ .value = shim.pguana_lsn_get(d) };
+    if (T == Xid) return .{ .value = shim.pguana_xid_get(d) };
     if (T == []const u8 or T == []u8) {
         var ptr: [*]const u8 = undefined;
         const len = shim.pguana_text_bytes(d, &ptr);
@@ -682,6 +725,8 @@ pub fn encodeDatumWith(
     if (T == Name) return shim.pguana_name_make(&value.data);
     if (T == Char) return c.CharGetDatum(@bitCast(value.value));
     if (T == Json or T == Jsonb or T == Numeric) return value.datum;
+    if (T == Lsn) return shim.pguana_lsn_make(value.value);
+    if (T == Xid) return shim.pguana_xid_make(value.value);
     if (T == []const u8 or T == []u8) {
         const ptr: [*]const u8 = if (value.len == 0) "" else value.ptr;
         return shim.pguana_make_text(ptr, @intCast(value.len));
@@ -912,4 +957,10 @@ pub fn encodeParamWith(
     }
     const oid = try oidForWith(T, Registry);
     return .{ try encodeDatumWith(T, value, oid, Registry), 0 };
+}
+
+test "Lsn formats" {
+    const lsn: Lsn = .{ .value = 0x16b3748 };
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("0/16B3748", lsn.format(&buf));
 }

@@ -23,6 +23,9 @@ pub const extension = pguana.extension(.{
             .args = .{},
             .volatility = .immutable,
         }),
+        .log_messages = pguana.function(logMessages, .{
+            .args = .{},
+        }),
     },
 });
 
@@ -50,6 +53,13 @@ fn checkRange(value: i32) !i32 {
 
 fn causePanic() i32 {
     @panic("boom from Zig");
+}
+
+fn logMessages() i32 {
+    const log = std.log.scoped(.demo);
+    std.log.warn("std.log warning from pguana", .{});
+    log.warn("scoped warning {d}", .{7});
+    return 0;
 }
 
 pub const tests = pguana.tests(.{

@@ -1,6 +1,6 @@
 /* The PostgreSQL headers pguana translates into Zig declarations.
  *
- * translate-c turns this file into the `pguana_raw` module. Add a header here
+ * translate-c turns this file into the `pguana_c` module. Add a header here
  * when an extension needs it, or pass `.extra_headers` to the build helper in
  * the extension's build.zig.
  */
@@ -16,6 +16,13 @@
 #define args pguana_fcinfo_args
 #include "fmgr.h"
 #undef args
+#include "access/rmgr.h"
+#include "access/xlog.h"
+#include "access/xlog_internal.h"
+#include "access/xlogreader.h"
+#include "access/xlogrecord.h"
+#include "access/xlogrecovery.h"
+#include "access/xlogutils.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "varatt.h"
@@ -43,5 +50,14 @@
 #include "utils/syscache.h"
 #include "utils/resowner.h"
 #include "utils/tuplestore.h"
+#include "commands/defrem.h"
+#include "catalog/pg_class.h"
+#include "replication/logical.h"
+#include "replication/output_plugin.h"
+#include "replication/reorderbuffer.h"
+#include "replication/slot.h"
+#include "utils/pg_lsn.h"
+#include "utils/rel.h"
+#include "utils/relcache.h"
 
 #endif
