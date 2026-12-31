@@ -198,7 +198,7 @@ const Point = struct { x: f64, y: f64 };
 },
 ```
 
-Enums and composites get generated DDL. A base type provides `encode(value, allocator) ![]u8` and `decode(bytes) !T`. An alias maps a Zig type to an existing SQL type with parse/format functions. Custom types work as function parameters, results, and array elements; the wrapper resolves their runtime type OIDs from the catalog.
+Enums and composites get generated DDL, and generated type DDL runs before `.bootstrap` SQL blocks so bootstrap tables can use custom types. Enum values use the Zig enum tag names. A base type provides `encode(value, allocator) ![]u8` and `decode(bytes) !T`. An alias maps a Zig type to an existing SQL type with parse/format functions. Custom types work as function parameters, results, and array elements; the wrapper resolves their runtime type OIDs from the catalog.
 
 The extension type exposes its manifest type registry as `extension.Registry`. `pguana.spi.connect()` handles built-in types; use `pguana.spi.connectWith(extension.Registry)` when SPI parameters or rows use custom types:
 
@@ -222,7 +222,7 @@ if (value < 0) {
 }
 ```
 
-`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
 
 For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 
@@ -242,7 +242,15 @@ defer conn.finish();
 const count = (try conn.queryOne(i64, "SELECT count(*) FROM notes WHERE body = $1", .{body})) orelse 0;
 ```
 
-Parameters are a tuple of typed Zig values or `pguana.param(.int8, value)` when the SQL type must be explicit or the value is `null`. The common query methods are:
+Parameters are a tuple of typed Zig values; an optional Zig value holding `null` binds SQL NULL directly. Use `pguana.param(.int8, value)` when the SQL type must be explicit, or for a bare `null` whose Zig type cannot be inferred:
+
+```zig
+const title: ?[]const u8 = null;
+_ = try conn.exec("INSERT INTO notes (body) VALUES ($1)", .{title});
+_ = try conn.queryOne(bool, "SELECT ($1::bigint IS NULL)::boolean", .{pguana.param(.int8, null)});
+```
+
+The common query methods are:
 
 - `query` returns `Rows` for a read-only query; `execRows` returns `Rows` for a read-write statement, needed to see rows written earlier in the same backend call.
 - `queryOne(T, sql, params)` and `execRowsOne(T, sql, params)` return the first column of the first row. The return type is `!?T`, or `!?U` when `T` is `?U`; a missing row is `null`, and when `T` is optional a SQL NULL column is also `null`. When `T` is not optional, a NULL column raises `null_value_not_allowed`. `Stmt.queryOne` follows the same rule.
@@ -284,7 +292,7 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 }
 ```
 
-`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
+`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
 
 # C API and hooks
 

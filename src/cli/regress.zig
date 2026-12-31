@@ -179,6 +179,13 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         try helpers.writeFileAbsolute(ctx.io, actual_path, actual);
         const expected_label = if (expected_opt != null) expected_path else "/dev/null";
         const expected_bytes = expected_opt orelse "";
+        if (expected_opt == null) {
+            try ctx.stdout.print(
+                "  expected file not found: {s}\n" ++
+                    "  run `zig build regress -- --add {s}` to create it\n",
+                .{ expected_path, name },
+            );
+        }
         try printDiff(ctx, expected_label, actual_path, expected_bytes, actual);
 
         if (opts.auto) {

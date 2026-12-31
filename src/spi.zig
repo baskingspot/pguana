@@ -326,13 +326,15 @@ pub fn Conn(comptime Registry: type) type {
 /// A cursor over a query result opened with `Conn.openCursor`.
 pub fn Cursor(comptime Registry: type) type {
     return struct {
+        const Self = @This();
+
         portal: c.Portal,
         closed: bool,
         caller_context: c.MemoryContext,
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
         /// rows. The rows live until the next fetch or until the cursor closes.
-        pub fn fetch(self: *Cursor(Registry), count: usize) Error!Rows(Registry) {
+        pub fn fetch(self: *Self, count: usize) Error!Rows(Registry) {
             try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
             return .{
                 .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
@@ -342,7 +344,7 @@ pub fn Cursor(comptime Registry: type) type {
             };
         }
 
-        pub fn close(self: *Cursor(Registry)) void {
+        pub fn close(self: *Self) void {
             if (self.closed) return;
             self.closed = true;
             // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
@@ -355,12 +357,14 @@ pub fn Cursor(comptime Registry: type) type {
 /// it with `free`, or let the owning connection's `finish` drop it.
 pub fn Stmt(comptime Registry: type) type {
     return struct {
+        const Self = @This();
+
         plan: c.SPIPlanPtr,
         freed: bool,
         nargs: usize,
         caller_context: c.MemoryContext,
 
-        pub fn free(self: *Stmt(Registry)) void {
+        pub fn free(self: *Self) void {
             if (self.freed) return;
             self.freed = true;
             if (self.plan == null) return;
@@ -369,14 +373,14 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-write and return the number of rows affected.
-        pub fn exec(self: *Stmt(Registry), params: anytype) Error!u64 {
+        pub fn exec(self: *Self, params: anytype) Error!u64 {
             const status = try self.run(params, false);
             try checkStatus("SPI statement exec", status);
             return c.SPI_processed;
         }
 
         /// Execute the plan read-write and return a cursor over its result rows.
-        pub fn query(self: *Stmt(Registry), params: anytype) Error!Rows(Registry) {
+        pub fn query(self: *Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, false);
             return makeRows(Registry, "SPI statement query", status, self.caller_context);
         }
@@ -385,19 +389,19 @@ pub fn Stmt(comptime Registry: type) type {
         /// row, copied into the memory context that was current before `connect`.
         /// Returns null when the plan returns no rows; a NULL column raises unless
         /// `T` is optional.
-        pub fn queryOne(self: *Stmt(Registry), comptime T: type, params: anytype) Error!One(T) {
+        pub fn queryOne(self: *Self, comptime T: type, params: anytype) Error!One(T) {
             var rows = try self.query(params);
             return firstValue(Registry, T, &rows);
         }
 
         /// Execute the plan read-write and collect the rows into a slice of `T`,
         /// matching struct fields to columns by name.
-        pub fn queryAs(self: *Stmt(Registry), comptime T: type, params: anytype) Error![]T {
+        pub fn queryAs(self: *Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.query(params);
             return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
         }
 
-        fn run(self: *Stmt(Registry), params: anytype, read_only: bool) Error!c_int {
+        fn run(self: *Self, params: anytype, read_only: bool) Error!c_int {
             const info = @typeInfo(@TypeOf(params));
             if (info != .@"struct" or !info.@"struct".is_tuple) {
                 @compileError("pguana: SPI parameters must be a tuple");
