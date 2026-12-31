@@ -1,19 +1,16 @@
 //! PostgreSQL discovery through pg_config: the install paths and the version
-//! check. pguana targets PostgreSQL 18 and newer.
+//! check. pguana targets PostgreSQL 18 and 19.
 
 const std = @import("std");
-const ascii = std.ascii;
-const Io = std.Io;
 const mem = std.mem;
-const Allocator = mem.Allocator;
 const testing = std.testing;
-
-const stdx = @import("stdx");
 
 const helpers = @import("helpers.zig");
 const Context = helpers.Context;
+const pgversion = @import("pgversion.zig");
+const parseMajor = pgversion.parseMajor;
 
-pub const min_major = 18;
+pub const min_major = pgversion.min_major;
 
 pub const Pg = struct {
     config: []const u8,
@@ -35,13 +32,8 @@ pub fn resolve(ctx: *Context, config_arg: []const u8) !Pg {
         });
         return error.Reported;
     };
-    if (major < min_major) {
-        try helpers.report(
-            ctx,
-            "PostgreSQL {d} or newer is required (found {s}); " ++
-                "use the dev shell or pass --pg-config",
-            .{ min_major, version },
-        );
+    if (major < min_major or major > pgversion.max_major) {
+        try helpers.report(ctx, pgversion.unsupported_format, .{ config_arg, version });
         return error.Reported;
     }
     return .{
@@ -66,23 +58,6 @@ fn query(ctx: *Context, config_arg: []const u8, flag: []const u8) ![]const u8 {
         return error.Reported;
     }
     return ctx.arena.dupe(u8, mem.trim(u8, capture.stdout, " \t\r\n"));
-}
-
-/// The first run of digits in the version text, such as the 18 in
-/// "PostgreSQL 18.7".
-fn parseMajor(version: []const u8) ?u32 {
-    var start: ?usize = null;
-    for (version, 0..) |byte, index| {
-        if (ascii.isDigit(byte)) {
-            if (start == null) start = index;
-        } else if (start) |first| {
-            return stdx.fmt.atoi(u32, version[first..index]) catch null;
-        }
-    }
-    if (start) |first| {
-        return stdx.fmt.atoi(u32, version[first..]) catch null;
-    }
-    return null;
 }
 
 test "parseMajor reads the PostgreSQL version line" {

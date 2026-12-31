@@ -88,14 +88,14 @@ const ChangeRow = struct {
 };
 
 /// The audit.log rows for one table, oldest first.
-fn auditChangesFor(tableName: []const u8) !pguana.Table(ChangeRow) {
+fn auditChangesFor(table_name: []const u8) !pguana.Table(ChangeRow) {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     const rows = try conn.queryAs(
         ChangeRow,
         "SELECT op, old_row, new_row FROM audit.log " ++
             "WHERE table_name = $1 ORDER BY id",
-        .{tableName},
+        .{table_name},
     );
     return .fromSlice(rows);
 }
@@ -117,14 +117,14 @@ pub const tests = pguana.tests(.{
     },
 });
 
-fn collectChanges(tableName: []const u8) ![]ChangeRow {
+fn collectChanges(table_name: []const u8) ![]ChangeRow {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     // Read-write so the query sees rows written earlier in the same statement.
     return conn.execRowsAs(
         ChangeRow,
         "SELECT op, old_row, new_row FROM audit_changes_for($1)",
-        .{tableName},
+        .{table_name},
     );
 }
 

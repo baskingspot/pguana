@@ -113,11 +113,9 @@ pub const Reader = struct {
         }
         const context = palloc.createContext("pguana wal reader");
         const previous = palloc.switchTo(context);
-        var private: ?*anyopaque = null;
         const allocated = guard.call(shim.pguana_wal_reader_alloc, .{
             c.wal_segment_size,
             options.mode == .wait,
-            &private,
         }) catch |e| {
             _ = palloc.switchTo(previous);
             palloc.deleteContext(context);
@@ -181,7 +179,7 @@ pub const Reader = struct {
             self.at_end = true;
             return null;
         }
-        const record = try self.makeRecord();
+        const record = self.makeRecord();
         return record;
     }
 
@@ -193,7 +191,7 @@ pub const Reader = struct {
         return self.state;
     }
 
-    fn makeRecord(self: *const Reader) err.Error!Record {
+    fn makeRecord(self: *const Reader) Record {
         const state = self.state;
         var data_len: u32 = 0;
         const data_ptr = shim.pguana_wal_record_data(state, &data_len);
@@ -239,7 +237,6 @@ pub const Record = struct {
     }
 
     pub fn block(self: Record, id: u8) ?BlockRef {
-        if (!shim.pguana_wal_record_block_in_use(self.state, @intCast(id))) return null;
         return buildBlock(self.state, id);
     }
 

@@ -12,7 +12,7 @@ pub const Error = error{ PgError, OutOfMemory };
 
 /// SQLSTATE codes. Same enum as pg's wire codec, so a code raised here is the
 /// code a client sees, with no second table.
-const SqlState = pg.sqlstate.SqlState;
+pub const SqlState = pg.sqlstate.SqlState;
 
 pub const RaiseOptions = struct {
     detail: ?[]const u8 = null,
@@ -36,7 +36,7 @@ pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
     return error.PgError;
 }
 
-pub fn raiseFmt(comptime code: SqlState, comptime fmt: []const u8, args: anytype) Error {
+pub fn raiseFmt(code: SqlState, comptime fmt: []const u8, args: anytype) Error {
     var buf: [shim.slot_len]u8 = undefined;
     const message = mem.print(&buf, fmt, args) catch "error message too long";
     return raise(code, message, .{});
@@ -79,8 +79,8 @@ pub fn fail(code: SqlState, message: []const u8, options: RaiseOptions) noreturn
     rethrow(raise(code, message, options));
 }
 
-/// Format and raise a PostgreSQL error immediately; `code` is comptime.
-pub fn failFmt(comptime code: SqlState, comptime fmt: []const u8, args: anytype) noreturn {
+/// Format and raise a PostgreSQL error immediately.
+pub fn failFmt(code: SqlState, comptime fmt: []const u8, args: anytype) noreturn {
     rethrow(raiseFmt(code, fmt, args));
 }
 

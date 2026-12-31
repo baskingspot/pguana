@@ -148,7 +148,6 @@ fn hasInlineLayout(comptime T: type) bool {
 /// stores inline (bool, i16, i32, i64, f32, f64, Uuid, Date, Time, Timestamp,
 /// TimestampTz, Oid, Char); it returns null for nulls, more than one
 /// dimension, or an alignment it cannot honor.
-// ziglint-ignore: Z005 -- the public API name is pguana.Array, see docs/slop/api.md
 pub fn Array(comptime T: type) type {
     if (comptime @typeInfo(T) == .optional) {
         @compileError("pguana: Array(T) element type must not be optional; use []const ?T");
@@ -360,7 +359,7 @@ pub const FnCall = struct {
 };
 
 /// True when `T` is supplied by the wrapper rather than decoded from a SQL
-/// argument. A type opts in with `pub fn pguana_injected(fcinfo) T`.
+/// argument. A type opts in with `pub fn pguanaInject(fcinfo) T`.
 pub fn isInjected(comptime T: type) bool {
     if (T == FnCall) return true;
     return switch (@typeInfo(T)) {
@@ -399,8 +398,6 @@ fn sqlTypeComptimeWith(comptime T: type, comptime Registry: type) []const u8 {
     if (T == f32) return "real";
     if (T == f64) return "double precision";
     if (T == []const u8 or T == []u8) return "text";
-    if (T == Lsn) return "pg_lsn";
-    if (T == Xid) return "xid";
     if (T == Text) return "text";
     if (T == Bytea) return "bytea";
     if (T == FnCall) @compileError("pguana: FnCall has no SQL type");
@@ -537,10 +534,6 @@ pub fn returnClauseWith(comptime T: type, comptime Registry: type) []const u8 {
     };
 }
 
-pub fn returnClause(comptime T: type) []const u8 {
-    return returnClauseWith(T, custom.Empty);
-}
-
 pub fn oidFor(comptime T: type) c.Oid {
     if (T == bool) return @intCast(c.BOOLOID);
     if (T == i16) return @intCast(c.INT2OID);
@@ -643,13 +636,7 @@ pub fn decodeArgWith(
         return value;
     }
     if (shim.pguana_arg_isnull(fcinfo, idx)) {
-        var buf: [64]u8 = undefined;
-        const message = mem.print(
-            &buf,
-            "argument {d} is NULL",
-            .{idx + 1},
-        ) catch "argument is NULL";
-        return err.raise(.invalid_parameter_value, message, .{});
+        return err.raiseFmt(.null_value_not_allowed, "argument {d} is NULL", .{idx + 1});
     }
     const oid: c.Oid = if (comptime needsOid(T, Registry))
         shim.pguana_fn_arg_type(fcinfo, idx)
@@ -773,7 +760,7 @@ fn typeMismatch(comptime T: type, actual: c.Oid) err.Error {
 fn needsGuardDecode(comptime T: type, comptime Registry: type) bool {
     if (comptime Registry.has(T)) return true;
     if (comptime isArrayType(T) or isArrayView(T)) return true;
-    return false;
+    return T == AnyArray;
 }
 
 fn needsGuardEncode(comptime T: type, comptime Registry: type) bool {
@@ -794,6 +781,30 @@ fn textBytes(d: c.Datum) err.Error![]const u8 {
         }
     };
     return guard.callCatch(Thunk.run, .{d});
+}
+
+/// Decode a column value with NULL and SQL type checks. `?T` returns null for
+/// a NULL column; a bare `T` raises `null_value_not_allowed`.
+pub fn decodeChecked(
+    comptime T: type,
+    datum: c.Datum,
+    isnull: bool,
+    oid: c.Oid,
+    comptime Registry: type,
+) err.Error!T {
+    const info = @typeInfo(T);
+    if (info == .optional) {
+        if (isnull) return null;
+        const Child = info.optional.child;
+        try checkOidWith(Child, oid, Registry);
+        const value = try decodeDatumWith(Child, datum, oid, Registry);
+        return value;
+    }
+    if (isnull) {
+        return err.raise(.null_value_not_allowed, "column is NULL", .{});
+    }
+    try checkOidWith(T, oid, Registry);
+    return decodeDatumWith(T, datum, oid, Registry);
 }
 
 pub fn decodeDatumWith(
@@ -881,10 +892,6 @@ fn decodeDatumInner(
         else => {},
     }
     @compileError("pguana: cannot decode " ++ @typeName(T) ++ " from a datum");
-}
-
-pub fn decodeDatum(comptime T: type, d: c.Datum) err.Error!T {
-    return decodeDatumWith(T, d, 0, custom.Empty);
 }
 
 pub fn encodeDatumWith(
@@ -989,7 +996,7 @@ fn decodeArrayWith(
     const elm_oid = if (actual_elm_oid != 0)
         actual_elm_oid
     else if (comptime Registry.has(Elem))
-        shim.pguana_array_element_type(array_oid)
+        try oidForWith(Elem, Registry)
     else
         oidFor(Elem);
     var elems: [*]const c.Datum = undefined;
@@ -1008,7 +1015,7 @@ fn decodeArrayWith(
             }
         } else {
             if (nulls[i]) {
-                return err.raise(.invalid_parameter_value, "array element is NULL", .{});
+                return err.raise(.null_value_not_allowed, "array element is NULL", .{});
             }
             out[i] = try decodeDatumInner(E, elems[i], elm_oid, Registry);
         }
@@ -1026,13 +1033,18 @@ fn encodeArrayWith(
     const optional_elem = comptime @typeInfo(E) == .optional;
     const Elem = if (optional_elem) @typeInfo(E).optional.child else E;
     const elm_oid = if (comptime Registry.has(Elem))
-        shim.pguana_array_element_type(array_oid)
+        if (array_oid != 0)
+            shim.pguana_array_element_type(array_oid)
+        else
+            try oidForWith(Elem, Registry)
     else
         oidFor(Elem);
     const n = items.len;
     const gpa = palloc.allocator;
     const datums = try gpa.alloc(c.Datum, n);
+    defer gpa.free(datums);
     const nulls = try gpa.alloc(bool, n);
+    defer gpa.free(nulls);
     for (items, 0..) |item, i| {
         if (comptime optional_elem) {
             if (item) |v| {
@@ -1064,16 +1076,12 @@ pub fn encodeMaybeWith(
     const info = @typeInfo(T);
     if (info == .optional) {
         if (value) |v| {
-            const d = try encodeDatumInner(info.optional.child, v, oid, Registry);
+            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
             return .{ .d = d, .isnull = false };
         }
         return .{ .d = 0, .isnull = true };
     }
-    return .{ .d = try encodeDatumInner(T, value, oid, Registry), .isnull = false };
-}
-
-pub fn encodeMaybe(comptime T: type, value: T) err.Error!MaybeDatum {
-    return encodeMaybeWith(T, value, 0, custom.Empty);
+    return .{ .d = try encodeDatumWith(T, value, oid, Registry), .isnull = false };
 }
 
 fn encodeSrfWith(
@@ -1086,7 +1094,7 @@ fn encodeSrfWith(
     const row_type = T.pguana_row;
     var store: ?*anyopaque = null;
     var desc: ?*anyopaque = null;
-    shim.pguana_srf_begin(fcinfo, &store, &desc);
+    try guard.call(shim.pguana_srf_begin, .{ fcinfo, &store, &desc });
     const store_p = store orelse
         return err.raise(.internal_error, "materialize mode is not available here", .{});
     const desc_p = desc orelse return err.raise(
@@ -1131,7 +1139,12 @@ fn encodeSrfWith(
             datums[0] = encoded.d;
             nulls[0] = encoded.isnull;
         }
-        shim.pguana_srf_put(store_p, desc_p, &datums, &nulls);
+        try guard.call(shim.pguana_srf_put, .{
+            store_p,
+            desc_p,
+            datums[0..],
+            nulls[0..],
+        });
         _ = palloc.switchTo(previous);
         palloc.resetContext(scratch);
     }
@@ -1162,10 +1175,6 @@ pub fn encodeReturnWith(
     return encodeDatumWith(T, value, 0, Registry);
 }
 
-pub fn encodeReturn(comptime T: type, fcinfo: c.FunctionCallInfo, value: T) err.Error!c.Datum {
-    return encodeReturnWith(T, fcinfo, value, custom.Empty);
-}
-
 /// Encode a bind parameter. The second value is the SPI null marker: 1 for
 /// NULL, 0 otherwise.
 pub fn encodeParam(comptime T: type, value: T) err.Error!struct { c.Datum, u8 } {
@@ -1191,7 +1200,7 @@ pub fn encodeParamWith(
     if (info == .optional) {
         if (value) |v| {
             const oid = try oidForWith(info.optional.child, Registry);
-            const d = try encodeDatumInner(info.optional.child, v, oid, Registry);
+            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
             return .{ d, 0 };
         }
         return .{ 0, 1 };

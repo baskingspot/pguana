@@ -21,7 +21,7 @@ pub fn requirePreload(extension_name: []const u8) void {
         "{s} must be loaded via shared_preload_libraries",
         .{extension_name},
     ) catch "extension must be loaded via shared_preload_libraries";
-    err.rethrow(err.raise(.raise_exception, message, .{}));
+    err.fail(.raise_exception, message, .{});
 }
 
 /// When a worker may start after a server restart.
@@ -58,7 +58,8 @@ fn writeField(buf: []u8, text: []const u8) err.Error!void {
             .{ text.len, buf.len },
         );
     }
-    _ = mem.printSentinel(buf, "{s}", .{text}, 0) catch unreachable;
+    @memcpy(buf[0..text.len], text);
+    buf[text.len] = 0;
 }
 
 /// Register a background worker from `_PG_init`. The worker entry point is
@@ -127,8 +128,8 @@ pub fn main(comptime impl: anytype) type {
     };
 }
 
-/// The integer passed as `options.main_arg` when the worker was registered.
-/// Read this from `pguana.c` (`Int32GetDatum`) only if a worker needs it.
+/// Connect the worker to `database` as `user` (defaulting to the worker's
+/// configured database) and install the configuration reload handler.
 pub fn connect(database: ?[]const u8, user: ?[]const u8) err.Error!void {
     c.pqsignal(c.SIGHUP, c.SignalHandlerForConfigReload);
     c.BackgroundWorkerUnblockSignals();

@@ -31,8 +31,8 @@ pub const Context = enum {
 };
 
 fn cstr(comptime s: []const u8) [*:0]const u8 {
-    const z: [:0]const u8 = std.fmt.comptimePrint("{s}\x00", .{s});
-    return z.ptr;
+    const buf = comptime s ++ "\x00";
+    return buf[0..s.len :0].ptr;
 }
 
 // ast-grep-ignore: public-struct-field-default -- options bag for pguana.guc.boolean
@@ -237,7 +237,7 @@ pub fn string(comptime options: StringOptions) type {
         }
 
         pub fn get() []const u8 {
-            if (storage == null) return "";
+            if (!defined or storage == null) return options.default;
             return std.mem.span(@as([*:0]const u8, @ptrCast(storage)));
         }
     };

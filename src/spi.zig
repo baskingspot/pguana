@@ -8,6 +8,7 @@ const Allocator = mem.Allocator;
 
 const c = @import("pguana_c");
 
+const cstr = @import("cstr.zig");
 const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
@@ -432,13 +433,19 @@ pub fn Stmt(comptime Registry: type) type {
             return c.SPI_processed;
         }
 
-        /// Execute the plan read-write and return a cursor over its result rows.
+        /// Execute the plan read-only and return a cursor over its result rows.
         pub fn query(self: *Self, params: anytype) Error!Rows(Registry) {
-            const status = try self.run(params, false);
+            const status = try self.run(params, true);
             return makeRows(Registry, "SPI statement query", status, self.caller_context);
         }
 
-        /// Execute the plan read-write and return the first column of its first
+        /// Execute the plan read-write and return a cursor over its result rows.
+        pub fn execRows(self: *Self, params: anytype) Error!Rows(Registry) {
+            const status = try self.run(params, false);
+            return makeRows(Registry, "SPI statement execRows", status, self.caller_context);
+        }
+
+        /// Execute the plan read-only and return the first column of its first
         /// row, copied into the memory context that was current before `connect`.
         /// Returns null when the plan returns no rows; a NULL column raises unless
         /// `T` is optional.
@@ -447,10 +454,24 @@ pub fn Stmt(comptime Registry: type) type {
             return firstValue(Registry, T, &rows);
         }
 
-        /// Execute the plan read-write and collect the rows into a slice of `T`,
+        /// Execute the plan read-write and return the first column of its first
+        /// row, copied into the memory context that was current before `connect`.
+        pub fn execRowsOne(self: *Self, comptime T: type, params: anytype) Error!One(T) {
+            var rows = try self.execRows(params);
+            return firstValue(Registry, T, &rows);
+        }
+
+        /// Execute the plan read-only and collect the rows into a slice of `T`,
         /// matching struct fields to columns by name.
         pub fn queryAs(self: *Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.query(params);
+            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
+        }
+
+        /// Execute the plan read-write and collect the rows into a slice of `T`,
+        /// matching struct fields to columns by name.
+        pub fn execRowsAs(self: *Self, comptime T: type, params: anytype) Error![]T {
+            var rows = try self.execRows(params);
             return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
         }
 
@@ -507,7 +528,9 @@ fn firstValue(comptime Registry: type, comptime T: type, rows: *Rows(Registry)) 
     return value;
 }
 
-pub fn connect() Error!Conn(custom.Empty) {
+pub const DefaultConn = Conn(custom.Empty);
+
+pub fn connect() Error!DefaultConn {
     return connectWith(custom.Empty);
 }
 
@@ -630,19 +653,19 @@ pub fn Row(comptime Registry: type) type {
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
-            const desc = table.tupdesc;
-            const natts: usize = @intCast(shim.pguana_tupdesc_natts(desc));
-            var i: usize = 0;
-            while (i < natts) : (i += 1) {
-                const fname = shim.pguana_tupdesc_attr_name(desc, @intCast(i)) orelse continue;
-                if (mem.eql(u8, mem.span(fname), name)) return i;
-            }
-            var buf: [128]u8 = undefined;
-            const message = mem.print(&buf, "no column named {s}", .{name}) catch
-                "no such column";
-            return err.raise(.undefined_column, message, .{});
+            return findColumnInDesc(table.tupdesc, name);
         }
     };
+}
+
+fn findColumnInDesc(desc: c.TupleDesc, name: []const u8) Error!usize {
+    const natts: usize = @intCast(shim.pguana_tupdesc_natts(desc));
+    var i: usize = 0;
+    while (i < natts) : (i += 1) {
+        const fname = shim.pguana_tupdesc_attr_name(desc, @intCast(i)) orelse continue;
+        if (cstr.eql(fname, name)) return i;
+    }
+    return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
 }
 
 fn isByValueType(comptime T: type) bool {
@@ -701,17 +724,7 @@ fn decodeColumn(
     isnull: bool,
     oid: c.Oid,
 ) Error!T {
-    const info = @typeInfo(T);
-    if (info == .optional) {
-        if (isnull) return null;
-        const value = try decodeColumn(Registry, info.optional.child, datum, false, oid);
-        return value;
-    }
-    if (isnull) {
-        return err.raise(.null_value_not_allowed, "column is NULL", .{});
-    }
-    try types.checkOidWith(T, oid, Registry);
-    return types.decodeDatumWith(T, datum, oid, Registry);
+    return types.decodeChecked(T, datum, isnull, oid, Registry);
 }
 
 fn makeRows(
@@ -737,17 +750,28 @@ fn collectRows(
 ) Error![]T {
     const info = @typeInfo(T);
     if (info != .@"struct") @compileError("pguana: queryAs expects a struct row type");
-    var list: std.ArrayList(T) = .empty;
-    while (rows.next()) {
+    const fields = info.@"struct";
+    const remaining = rows.count - rows.index;
+    if (remaining == 0) return &.{};
+    const table = rows.table orelse {
+        return err.raise(.internal_error, "row has no SPI result table", .{});
+    };
+    var cols: [fields.field_names.len]usize = undefined;
+    inline for (fields.field_names, 0..) |fname, i| {
+        cols[i] = try findColumnInDesc(table.tupdesc, fname);
+    }
+    const out = try gpa.alloc(T, remaining);
+    errdefer gpa.free(out);
+    var out_index: usize = 0;
+    while (rows.next()) : (out_index += 1) {
         const row = rows.row();
         var item: T = undefined;
-        inline for (info.@"struct".field_names, info.@"struct".field_types) |fname, ftype| {
-            @field(item, fname) = try row.getByName(ftype, fname);
+        inline for (fields.field_names, fields.field_types, 0..) |fname, ftype, i| {
+            @field(item, fname) = try row.get(ftype, cols[i]);
         }
-        try list.append(gpa, item);
+        out[out_index] = item;
     }
-    const owned = try list.toOwnedSlice(gpa);
-    return owned;
+    return out;
 }
 
 fn encodeArgs(

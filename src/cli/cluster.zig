@@ -104,7 +104,7 @@ pub fn devStart(ctx: *Context, dev: *const Dev) !void {
 
 pub fn devStop(ctx: *Context, dev: *const Dev) !u8 {
     if (!devIsRunning(ctx, dev)) {
-        try ctx.stdout.writeAll("dev cluster is not running\n");
+        try ctx.stdout.writeAll("pguana: dev cluster is not running\n");
         return 0;
     }
     const argv = [_][]const u8{ dev.pg_ctl, "-D", dev.data_dir, "-m", "fast", "stop" };
@@ -173,6 +173,17 @@ pub const Ephemeral = struct {
         const pg_ctl = try path.join(arena, &.{ pg.bindir, "pg_ctl" });
         const psql = try path.join(arena, &.{ pg.bindir, "psql" });
 
+        // The directories belong to this attempt from here on. If anything
+        // fails before the child exists, remove both; once the child exists,
+        // `ephemeral.deinit` owns cleanup.
+        var dirs_owned = true;
+        errdefer {
+            if (dirs_owned) {
+                removeTreeQuietly(io, root_dir);
+                removeTreeQuietly(io, socket_dir);
+            }
+        }
+
         try helpers.makeDirPath(ctx, socket_dir);
         try runInitdb(ctx, pg.bindir, data_dir);
 
@@ -186,7 +197,6 @@ pub const Ephemeral = struct {
         const argv = [_][]const u8{ postgres, "-D", data_dir };
         const child = helpers.spawnWithFile(io, &argv, null, .inherit, log_file) catch |err| {
             log_file.close(io);
-            removeTreeQuietly(io, root_dir);
             try helpers.report(ctx, "cannot start postgres: {s}", .{@errorName(err)});
             return error.Reported;
         };
@@ -202,6 +212,7 @@ pub const Ephemeral = struct {
             .psql = psql,
             .child = child,
         };
+        dirs_owned = false;
         errdefer ephemeral.deinit(ctx);
 
         try ephemeral.waitReady(ctx);
@@ -252,6 +263,77 @@ pub const Ephemeral = struct {
         return true;
     }
 };
+
+/// Start an ephemeral cluster for the test or bench runner, install `name`
+/// from the test extension directories, and run `pguana_test.setup()` when
+/// the extension provides it.
+pub fn startTestCluster(
+    ctx: *Context,
+    root: []const u8,
+    pg: Pg,
+    test_share: []const u8,
+    test_lib: []const u8,
+    name: []const u8,
+) !Ephemeral {
+    const conf_path = try path.join(ctx.arena, &.{ test_share, "pguana_test.conf" });
+    const extra_conf = (try helpers.readFileIfExists(
+        ctx.arena,
+        ctx.io,
+        conf_path,
+        1 << 20,
+    )) orelse "";
+
+    var ephemeral: Ephemeral = try .start(
+        ctx,
+        root,
+        pg,
+        test_share,
+        test_lib,
+        extra_conf,
+    );
+    errdefer ephemeral.deinit(ctx);
+
+    var client = try helpers.connectClient(
+        ctx,
+        ephemeral.socket_dir,
+        ephemeral.port,
+        "postgres",
+        "cluster",
+    );
+    defer client.deinit();
+
+    const ext_ident = try helpers.quoteIdent(ctx.arena, name);
+    const create_sql = try ctx.arena.print("CREATE EXTENSION {s}", .{ext_ident});
+    var create_outcome = try client.query(ctx.gpa, create_sql);
+    defer create_outcome.deinit();
+    if (create_outcome.error_info) |*err| {
+        try wire.printError(ctx.stderr, "CREATE EXTENSION failed", err);
+        return error.Reported;
+    }
+
+    var probe = try client.query(
+        ctx.gpa,
+        "SELECT to_regprocedure('pguana_test.setup()') IS NOT NULL",
+    );
+    defer probe.deinit();
+    if (probe.error_info) |*err| {
+        try wire.printError(ctx.stderr, "cannot probe pguana_test.setup", err);
+        return error.Reported;
+    }
+    const value: []const u8 = if (probe.rows.len > 0 and probe.rows[0].len > 0)
+        (probe.rows[0][0] orelse "f")
+    else
+        "f";
+    if (value.len > 0 and value[0] == 't') {
+        var setup = try client.query(ctx.gpa, "SELECT pguana_test.setup()");
+        defer setup.deinit();
+        if (setup.error_info) |*err| {
+            try wire.printError(ctx.stderr, "pguana_test.setup failed", err);
+            return error.Reported;
+        }
+    }
+    return ephemeral;
+}
 
 fn stopChild(ctx: *Context, self: *Ephemeral, child: *std.process.Child) void {
     if (child.id == null) return;
@@ -346,8 +428,9 @@ pub fn configBlock(
     );
 }
 
-/// Replace the marked block in postgresql.conf, append the non-empty lines of
-/// `extra`, and write the file back.
+/// Replace the marked block in postgresql.conf, putting the non-empty lines
+/// of `extra` inside that block so a refresh replaces them, and write the
+/// file back.
 pub fn refreshConfig(
     ctx: *Context,
     conf_file: []const u8,
@@ -356,6 +439,16 @@ pub fn refreshConfig(
 ) !void {
     const arena = ctx.arena;
     const existing = (try helpers.readFileIfExists(arena, ctx.io, conf_file, 1 << 20)) orelse "";
+    const rendered = try renderConfig(arena, existing, block, extra);
+    try helpers.writeFileAbsolute(ctx.io, conf_file, rendered);
+}
+
+fn renderConfig(
+    arena: Allocator,
+    existing: []const u8,
+    block: []const u8,
+    extra: []const u8,
+) ![]const u8 {
     const kept = try removeBlock(arena, existing);
 
     var out: std.ArrayList(u8) = .empty;
@@ -363,10 +456,19 @@ pub fn refreshConfig(
         try out.appendSlice(arena, kept);
         if (kept[kept.len - 1] != '\n') try out.append(arena, '\n');
     }
-    try out.appendSlice(arena, block);
-    if (block.len > 0 and block[block.len - 1] != '\n') try out.append(arena, '\n');
-    try appendConfLines(arena, &out, extra);
-    try helpers.writeFileAbsolute(ctx.io, conf_file, out.items);
+    if (mem.find(u8, block, conf_end)) |end_index| {
+        try out.appendSlice(arena, block[0..end_index]);
+        if (end_index > 0 and block[end_index - 1] != '\n') try out.append(arena, '\n');
+        try appendConfLines(arena, &out, extra);
+        try out.appendSlice(arena, block[end_index..]);
+    } else {
+        try out.appendSlice(arena, block);
+        try appendConfLines(arena, &out, extra);
+    }
+    if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') {
+        try out.append(arena, '\n');
+    }
+    return out.toOwnedSlice(arena);
 }
 
 fn removeBlock(gpa: Allocator, content: []const u8) ![]const u8 {
@@ -451,6 +553,27 @@ test "appendConfLines skips blank lines" {
     try appendConfLines(testing.allocator, &out, "shared_preload_libraries = 'hello'\n\n  \n");
     defer out.deinit(testing.allocator);
     try testing.expectEqualStrings("shared_preload_libraries = 'hello'\n", out.items);
+}
+
+test "a second refresh replaces extra lines instead of duplicating them" {
+    var arena_alloc: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_alloc.deinit();
+    const arena = arena_alloc.allocator();
+
+    const block = try configBlock(arena, "/tmp/sock", 55432, "/proj/share", "/proj/lib");
+    const extra = "shared_preload_libraries = 'hello'\n";
+
+    const first = try renderConfig(arena, "", block, extra);
+    const second = try renderConfig(arena, first, block, extra);
+
+    try testing.expectEqualStrings(first, second);
+    try testing.expectEqual(
+        @as(usize, 1),
+        mem.count(u8, second, "shared_preload_libraries = 'hello'"),
+    );
+    const extra_at = mem.find(u8, second, "shared_preload_libraries = 'hello'").?;
+    const end_at = mem.find(u8, second, conf_end).?;
+    try testing.expect(extra_at < end_at);
 }
 
 test "parsePostmasterPort reads the fourth line" {

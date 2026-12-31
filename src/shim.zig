@@ -120,7 +120,6 @@ pub extern fn pguana_slot_detail() [*:0]const u8;
 pub extern fn pguana_slot_hint() [*:0]const u8;
 pub extern fn pguana_is_poisoned() bool;
 pub extern fn pguana_is_cancel_pending() bool;
-pub extern fn pguana_clear_poison() void;
 pub extern fn pguana_set_poisoned(value: bool) void;
 pub extern fn pguana_clear_all_flags() void;
 pub extern fn pguana_mark_handled() void;
@@ -194,21 +193,16 @@ pub extern fn pguana_srf_put(
 ) void;
 
 pub extern fn pguana_try(thunk: Thunk, ctx: *anyopaque) c_int;
-pub extern fn pguana_can_raise() bool;
 pub extern fn pguana_panic(message: [*:0]const u8) noreturn;
 
 pub extern fn pguana_wal_reader_alloc(
     wal_segment_size: c_int,
     wait: bool,
-    private_data: *?*anyopaque,
 ) ?*c.XLogReaderState;
 pub extern fn pguana_wal_reader_free(state: *c.XLogReaderState) void;
-pub extern fn pguana_wal_reader_begin(state: *c.XLogReaderState, lsn: u64) void;
 pub extern fn pguana_wal_find_next(state: *c.XLogReaderState, lsn: u64) u64;
-pub extern fn pguana_wal_end_of_wal(state: *c.XLogReaderState) bool;
 pub extern fn pguana_wal_flush_lsn() u64;
 pub extern fn pguana_wal_replay_lsn() u64;
-pub extern fn pguana_wal_in_recovery() bool;
 pub extern fn pguana_wal_current_lsn() u64;
 pub extern fn pguana_wal_reader_current_lsn(state: *c.XLogReaderState) u64;
 pub extern fn pguana_wal_read_record(

@@ -25,10 +25,7 @@ pub const extension = pguana.extension(.{
     },
     .functions = .{
         .spi_return_query = pguana.function(spiReturnQuery, .{}),
-        .spi_query_random_id = pguana.function(spiQueryRandomId, .{
-            .volatility = .immutable,
-            .parallel = .safe,
-        }),
+        .spi_query_random_id = pguana.function(spiQueryRandomId, .{}),
         .spi_query_title = pguana.function(spiQueryTitle, .{
             .args = .{"title"},
         }),
@@ -115,7 +112,7 @@ fn spiInsertTitle2(title: []const u8) !pguana.Table(TitleRow) {
         .{[]const u8},
     );
     defer stmt.free();
-    const rows = try stmt.queryAs(TitleRow, .{title});
+    const rows = try stmt.execRowsAs(TitleRow, .{title});
     return .fromSlice(rows);
 }
 
@@ -359,12 +356,8 @@ fn testStaleError() !void {
     return pguana.err.raise(.raise_exception, "later error", .{});
 }
 
-const SpiConn = @typeInfo(
-    @typeInfo(@TypeOf(pguana.spi.connect)).@"fn".return_type.?,
-).error_union.payload;
-
 const CursorOpener = struct {
-    conn: *SpiConn,
+    conn: *pguana.spi.DefaultConn,
     pub fn call(self: CursorOpener) !void {
         _ = try self.conn.openCursor("SELECT 1", .{});
         return pguana.err.raise(.raise_exception, "rollback cursor", .{});

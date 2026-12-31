@@ -5,7 +5,6 @@ const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
 const path = Io.Dir.path;
-const mem = std.mem;
 const testing = std.testing;
 
 const cli = @import("cli");
@@ -36,9 +35,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage);
@@ -53,7 +50,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
             } else if (opt.is("destdir", null)) {
                 opts.destdir = try helpers.takeValue(ctx, &args, opt, usage);
             } else {
-                return helpers.usage(ctx, usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage, tok);
             }
         },
     };
@@ -71,17 +68,16 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const io = ctx.io;
     const arena = ctx.arena;
 
-    const lib_src = try path.join(arena, &.{
-        paths.root,
-        "zig-out",
-        "lib",
-        try arena.print("{s}.so", .{paths.name}),
-    });
-    const ext_src_dir = try path.join(arena, &.{ paths.root, "zig-out", "share", "extension" });
-    if (!helpers.fileExists(io, lib_src)) {
-        try helpers.report(ctx, "built library not found at {s}", .{lib_src});
+    const lib_file = try helpers.findLibrary(arena, io, paths.lib, paths.name);
+    if (lib_file == null) {
+        try helpers.report(ctx, "built library for {s} not found in {s}", .{
+            paths.name,
+            paths.lib,
+        });
         return error.Reported;
     }
+    const lib_src = try path.join(arena, &.{ paths.lib, lib_file.? });
+    const ext_src_dir = try path.join(arena, &.{ paths.share, "extension" });
 
     const destdir = if (opts.destdir) |value|
         try helpers.resolveAbsolute(arena, io, value)
@@ -93,36 +89,15 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     try ensureDir(ctx, pkglibdir);
     try ensureDir(ctx, ext_dest_dir);
 
-    const lib_dest = try path.join(arena, &.{
-        pkglibdir,
-        try arena.print("{s}.so", .{paths.name}),
-    });
+    const lib_dest = try path.join(arena, &.{ pkglibdir, lib_file.? });
     try copyInto(ctx, lib_src, lib_dest);
-
-    var src_dir = Dir.openDirAbsolute(io, ext_src_dir, .{ .iterate = true }) catch |err| {
-        try helpers.report(ctx, "cannot open {s}: {s}", .{ ext_src_dir, @errorName(err) });
-        return error.Reported;
-    };
-    defer src_dir.close(io);
-
-    const control_name = try arena.print("{s}.control", .{paths.name});
-    var iterator = src_dir.iterate();
-    while (try iterator.next(io)) |entry| {
-        if (entry.kind == .directory) continue;
-        const file_name = try arena.dupe(u8, entry.name);
-        const src = try path.join(arena, &.{ ext_src_dir, file_name });
-        const dest = try path.join(arena, &.{ ext_dest_dir, file_name });
-        if (mem.eql(u8, file_name, control_name)) {
-            const content = (try helpers.readFileIfExists(arena, io, src, 1 << 20)) orelse {
-                try helpers.report(ctx, "cannot read '{s}'", .{src});
-                return error.Reported;
-            };
-            const installed = try helpers.controlForInstall(arena, content, paths.name);
-            try helpers.writeFileAbsolute(io, dest, installed);
-        } else {
-            try copyInto(ctx, src, dest);
-        }
-    }
+    try helpers.copyExtensionFiles(
+        ctx,
+        ext_src_dir,
+        ext_dest_dir,
+        paths.name,
+        helpers.destdir_hint,
+    );
     return 0;
 }
 
@@ -132,9 +107,7 @@ fn ensureDir(ctx: *Context, dir: []const u8) !void {
             dir,
             @errorName(err),
         });
-        try helpers.report(ctx, "the destination is not writable; " ++
-            "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
-            "or point PG_CONFIG at a writable PostgreSQL install", .{});
+        try helpers.report(ctx, "{s}", .{helpers.destdir_hint});
         return error.Reported;
     };
 }
@@ -146,9 +119,7 @@ fn copyInto(ctx: *Context, src: []const u8, dest: []const u8) !void {
             dest,
             @errorName(err),
         });
-        try helpers.report(ctx, "the destination is not writable; " ++
-            "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
-            "or point PG_CONFIG at a writable PostgreSQL install", .{});
+        try helpers.report(ctx, "{s}", .{helpers.destdir_hint});
         return error.Reported;
     };
 }

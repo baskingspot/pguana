@@ -58,7 +58,7 @@ fn walRecords(start_lsn: pguana.Lsn, end_lsn: pguana.Lsn) !pguana.Table(WalRow) 
             });
         }
     }
-    return pguana.Table(WalRow).fromSlice(try rows.toOwnedSlice(gpa));
+    return .fromSlice(try rows.toOwnedSlice(gpa));
 }
 
 pub const tests = pguana.tests(.{

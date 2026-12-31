@@ -309,7 +309,7 @@ fn numericText(value: pguana.Numeric) ![]const u8 {
 }
 
 fn pointsSet() !pguana.SetOf(Point) {
-    return pguana.SetOf(Point).fromSlice(&.{
+    return .fromSlice(&.{
         .{ .x = 1, .y = 2 },
         .{ .x = 3, .y = 4 },
     });

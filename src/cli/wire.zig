@@ -11,7 +11,6 @@ const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const pg = @import("pg");
-const stdx = @import("stdx");
 
 // ast-grep-ignore: public-struct-field-default -- message schema: ErrorResponse fields
 pub const ServerError = struct {
@@ -36,19 +35,17 @@ pub const Failure = struct {
     }
 };
 
-/// The result of one simple query. Rows, the command tag, and error fields
-/// point into the outcome's arena.
+/// The result of one simple query. Rows and error fields point into the
+/// outcome's arena.
 pub const QueryOutcome = struct {
     arena: ArenaAllocator,
     rows: []const Row,
-    tag: []const u8,
     error_info: ?ServerError,
 
     pub fn init(gpa: Allocator) QueryOutcome {
         return .{
             .arena = .init(gpa),
             .rows = &.{},
-            .tag = "",
             .error_info = null,
         };
     }
@@ -56,10 +53,6 @@ pub const QueryOutcome = struct {
     pub fn deinit(self: *QueryOutcome) void {
         self.arena.deinit();
         self.* = undefined;
-    }
-
-    pub fn ok(self: *const QueryOutcome) bool {
-        return self.error_info == null;
     }
 };
 
@@ -80,9 +73,6 @@ pub const Client = struct {
     header: ?pg.frame.Header,
     body: std.ArrayList(u8),
     pending: []const u8,
-    backend_pid: ?u32,
-    parameters: stdx.swiss.String([]const u8),
-    param_arena: ArenaAllocator,
     ready: bool,
 
     /// Open a connection on `<socket_dir>/.s.PGSQL.<port>` and complete the
@@ -119,9 +109,6 @@ pub const Client = struct {
             .header = null,
             .body = .empty,
             .pending = &.{},
-            .backend_pid = null,
-            .parameters = .init,
-            .param_arena = .init(gpa),
             .ready = false,
         };
         errdefer client.deinit();
@@ -135,12 +122,8 @@ pub const Client = struct {
                     .ok => {},
                     else => return error.AuthenticationUnsupported,
                 },
-                .parameter_status => |status| {
-                    try client.recordParameter(status.name, status.value);
-                },
-                .backend_key_data => |key| {
-                    client.backend_pid = key.process;
-                },
+                .parameter_status => {},
+                .backend_key_data => {},
                 .notice_response => {},
                 .error_response => |response| {
                     try captureFailure(gpa, response, failure);
@@ -159,17 +142,11 @@ pub const Client = struct {
         if (self.ready) self.sendTerminate();
         self.stream.close(self.io);
         self.body.deinit(self.gpa);
-        self.parameters.deinit(self.gpa);
-        self.param_arena.deinit();
         self.gpa.free(self.read_buffer);
         self.* = undefined;
     }
 
-    pub fn parameter(self: *const Client, name: []const u8) ?[]const u8 {
-        return self.parameters.get(name);
-    }
-
-    /// Run one simple query cycle and collect its rows, tag, and error.
+    /// Run one simple query cycle and collect its rows and error.
     pub fn query(self: *Client, gpa: Allocator, sql: []const u8) !QueryOutcome {
         var outcome: QueryOutcome = .init(gpa);
         errdefer outcome.deinit();
@@ -184,7 +161,6 @@ pub const Client = struct {
         try self.writeAll(bytes);
 
         var rows: std.ArrayList(Row) = .empty;
-        var tag: []const u8 = "";
         var server_error: ?ServerError = null;
 
         while (true) {
@@ -202,32 +178,15 @@ pub const Client = struct {
                     }
                     try rows.append(arena, try values.toOwnedSlice(arena));
                 },
-                .command_complete => |complete| {
-                    tag = try arena.dupe(u8, complete.tag);
-                },
                 .error_response => |response| {
                     server_error = try decodeError(response, arena);
                 },
-                .parameter_status => |status| {
-                    try self.recordParameter(status.name, status.value);
-                },
                 .ready_for_query => break,
-                .notice_response,
-                .notification_response,
-                .row_description,
-                .empty_query_response,
-                .parse_complete,
-                .bind_complete,
-                .close_complete,
-                .no_data,
-                .portal_suspended,
-                => {},
                 else => {},
             }
         }
 
         outcome.rows = try rows.toOwnedSlice(arena);
-        outcome.tag = tag;
         outcome.error_info = server_error;
         return outcome;
     }
@@ -259,13 +218,6 @@ pub const Client = struct {
         var writer = self.stream.writer(self.io, &buffer);
         writer.interface.writeAll(&pg.frontend.fixed.terminate) catch return;
         writer.interface.flush() catch return;
-    }
-
-    fn recordParameter(self: *Client, name: []const u8, value: []const u8) !void {
-        const arena = self.param_arena.allocator();
-        const name_copy = try arena.dupe(u8, name);
-        const value_copy = try arena.dupe(u8, value);
-        try self.parameters.put(self.gpa, name_copy, value_copy);
     }
 
     /// Read one backend message. Slices in the returned message point into

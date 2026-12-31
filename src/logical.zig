@@ -9,9 +9,11 @@ const Allocator = mem.Allocator;
 const c = @import("pguana_c");
 const stdx = @import("stdx");
 
+const cstr = @import("cstr.zig");
 const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
+const hook = @import("hook.zig");
 const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
@@ -23,27 +25,13 @@ pub const Xid = types.Xid;
 
 // The callback typedefs from the translated headers use C pointers; derive
 // the parameter types from them so the rest of the file does not spell them.
-const startup_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalDecodeStartupCB).optional.child,
-).pointer.child).@"fn".param_types;
-const begin_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalDecodeBeginCB).optional.child,
-).pointer.child).@"fn".param_types;
-const change_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalDecodeChangeCB).optional.child,
-).pointer.child).@"fn".param_types;
-const truncate_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalDecodeTruncateCB).optional.child,
-).pointer.child).@"fn".param_types;
-const message_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalDecodeMessageCB).optional.child,
-).pointer.child).@"fn".param_types;
-const filter_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalDecodeFilterByOriginCB).optional.child,
-).pointer.child).@"fn".param_types;
-const init_params = @typeInfo(@typeInfo(
-    @typeInfo(c.LogicalOutputPluginInit).optional.child,
-).pointer.child).@"fn".param_types;
+const startup_params = @typeInfo(hook.hookFn(c.LogicalDecodeStartupCB)).@"fn".param_types;
+const begin_params = @typeInfo(hook.hookFn(c.LogicalDecodeBeginCB)).@"fn".param_types;
+const change_params = @typeInfo(hook.hookFn(c.LogicalDecodeChangeCB)).@"fn".param_types;
+const truncate_params = @typeInfo(hook.hookFn(c.LogicalDecodeTruncateCB)).@"fn".param_types;
+const message_params = @typeInfo(hook.hookFn(c.LogicalDecodeMessageCB)).@"fn".param_types;
+const filter_params = @typeInfo(hook.hookFn(c.LogicalDecodeFilterByOriginCB)).@"fn".param_types;
+const init_params = @typeInfo(hook.hookFn(c.LogicalOutputPluginInit)).@"fn".param_types;
 
 const c_context_t = startup_params[0].?;
 const c_options_t = startup_params[1].?;
@@ -67,7 +55,6 @@ pub const Option = struct {
     value: ?[]const u8,
 };
 
-// ast-grep-ignore: public-struct-field-default -- handle over the decoding context, built by pguana
 pub const Context = struct {
     raw: *c.LogicalDecodingContext,
     prepared: bool,
@@ -436,37 +423,20 @@ pub const Tuple = struct {
                 .{},
             );
         }
-        if (col >= self.columnCount()) {
-            return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
-        }
         const oid = shim.pguana_tupdesc_attr_typid(self.desc, @intCast(col));
         if (oid == 0) {
             return err.raise(.internal_error, "column has no type OID", .{});
         }
-        const info = @typeInfo(T);
-        if (info == .optional) {
-            if (value.is_null) return null;
-            try types.checkOidWith(info.optional.child, oid, custom.Empty);
-            const decoded = try types.decodeDatumWith(
-                info.optional.child,
-                value.datum,
-                oid,
-                custom.Empty,
-            );
-            return decoded;
-        }
-        if (value.is_null) {
-            return err.raise(.null_value_not_allowed, "column is NULL", .{});
-        }
-        try types.checkOidWith(T, oid, custom.Empty);
-        return types.decodeDatumWith(T, value.datum, oid, custom.Empty);
+        return types.decodeChecked(T, value.datum, value.is_null, oid, custom.Empty);
     }
 
     pub fn getByName(self: Tuple, comptime T: type, name: []const u8) err.Error!T {
+        const natts = self.columnCount();
         var index: usize = 0;
-        while (index < self.columnCount()) : (index += 1) {
-            const column = self.columnName(index) orelse continue;
-            if (mem.eql(u8, column, name)) return self.get(T, index);
+        while (index < natts) : (index += 1) {
+            const column = shim.pguana_tupdesc_attr_name(self.desc, @intCast(index)) orelse
+                continue;
+            if (cstr.eql(column, name)) return self.get(T, index);
         }
         return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
     }
@@ -633,7 +603,7 @@ fn expectVoidReturn(comptime f: anytype, comptime label: []const u8) void {
 
 fn requireContext(raw: c_context_t) *c.LogicalDecodingContext {
     if (raw == null) {
-        err.rethrow(err.raise(.internal_error, "logical decoding context is null", .{}));
+        err.fail(.internal_error, "logical decoding context is null", .{});
     }
     return @ptrCast(raw);
 }
@@ -641,14 +611,14 @@ fn requireContext(raw: c_context_t) *c.LogicalDecodingContext {
 fn requireState(comptime State: type, raw: c_context_t) *State {
     const raw_ctx = requireContext(raw);
     const pointer = raw_ctx.output_plugin_private orelse {
-        err.rethrow(err.raise(.internal_error, "output plugin state is missing", .{}));
+        err.fail(.internal_error, "output plugin state is missing", .{});
     };
     return @ptrCast(@alignCast(pointer));
 }
 
 fn requireTxn(raw: c_txn_t) Transaction {
     if (raw == null) {
-        err.rethrow(err.raise(.internal_error, "reorder buffer transaction is null", .{}));
+        err.fail(.internal_error, "reorder buffer transaction is null", .{});
     }
     return .{ .raw = @ptrCast(raw) };
 }
@@ -660,14 +630,14 @@ fn optionalTxn(raw: c_txn_t) ?Transaction {
 
 fn requireRelation(raw: c.Relation) Relation {
     if (raw == null) {
-        err.rethrow(err.raise(.internal_error, "logical decoding relation is null", .{}));
+        err.fail(.internal_error, "logical decoding relation is null", .{});
     }
     return .{ .raw = raw };
 }
 
 fn requireChange(raw: c_change_t) *c.ReorderBufferChange {
     if (raw == null) {
-        err.rethrow(err.raise(.internal_error, "reorder buffer change is null", .{}));
+        err.fail(.internal_error, "reorder buffer change is null", .{});
     }
     return @ptrCast(raw);
 }
@@ -676,20 +646,7 @@ fn beginCallbackContext() palloc.MemoryContext {
     return palloc.createContext("pguana logical callback");
 }
 
-fn callVoid(comptime f: anytype, args: anytype) void {
-    var boundary = err.beginBoundary();
-    const scratch = beginCallbackContext();
-    const previous = palloc.switchTo(scratch);
-    const result = @call(.auto, f, args);
-    _ = palloc.switchTo(previous);
-    palloc.deleteContext(scratch);
-    if (@typeInfo(@TypeOf(result)) == .error_union) {
-        result catch |e| boundary.fail(e);
-    }
-    boundary.check();
-}
-
-fn callBool(comptime f: anytype, args: anytype) bool {
+fn callCallback(comptime R: type, comptime f: anytype, args: anytype) R {
     var boundary = err.beginBoundary();
     const scratch = beginCallbackContext();
     const previous = palloc.switchTo(scratch);
@@ -703,6 +660,14 @@ fn callBool(comptime f: anytype, args: anytype) bool {
     }
     boundary.check();
     return result;
+}
+
+fn callVoid(comptime f: anytype, args: anytype) void {
+    return callCallback(void, f, args);
+}
+
+fn callBool(comptime f: anytype, args: anytype) bool {
+    return callCallback(bool, f, args);
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.logical.outputPlugin, see docs/slop/api.md

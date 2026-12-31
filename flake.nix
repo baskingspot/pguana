@@ -43,6 +43,7 @@
             # server and headers; pg_config is the separate nixpkgs wrapper
             # that points at the store paths.
             packages = with pkgs; [
+              clang-tools
               postgresql_18
               postgresql_18.pg_config
             ];
@@ -53,6 +54,7 @@
           devShells.pg19 = pkgs.mkShell {
             inputsFrom = shellInputs;
             packages = with pkgs; [
+              clang-tools
               postgresql_19
               postgresql_19.pg_config
             ];

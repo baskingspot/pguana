@@ -12,6 +12,8 @@ const testing = std.testing;
 
 const cli = @import("cli");
 
+const wire = @import("wire.zig");
+
 pub const Context = struct {
     io: Io,
     gpa: Allocator,
@@ -105,6 +107,34 @@ pub fn report(ctx: *Context, comptime fmt: []const u8, args: anytype) !void {
     try ctx.stderr.print("{s}: " ++ fmt ++ "\n", .{ctx.prog} ++ args);
 }
 
+/// Connect to a cluster, reporting a rejected startup or a raw connect error
+/// with the same wording as the CLI subcommands. `cluster_label` names the
+/// endpoint, such as "dev cluster" or "cluster".
+pub fn connectClient(
+    ctx: *Context,
+    socket_dir: []const u8,
+    port: u16,
+    database: []const u8,
+    cluster_label: []const u8,
+) !wire.Client {
+    var failure: ?wire.Failure = null;
+    defer {
+        if (failure) |*info| info.deinit();
+    }
+    return wire.connect(ctx.io, ctx.gpa, .{
+        .socket_dir = socket_dir,
+        .port = port,
+        .database = database,
+    }, &failure) catch |err| {
+        if (failure) |*info| {
+            try wire.printError(ctx.stderr, "connection rejected", &info.error_info);
+        } else {
+            try report(ctx, "cannot connect to {s}: {s}", .{ cluster_label, @errorName(err) });
+        }
+        return error.Reported;
+    };
+}
+
 /// The value of an option, or a usage error naming the option.
 pub fn takeValue(
     ctx: *Context,
@@ -119,6 +149,25 @@ pub fn takeValue(
 pub fn fileExists(io: Io, file_path: []const u8) bool {
     Dir.cwd().access(io, file_path, .{}) catch return false;
     return true;
+}
+
+/// Find `<name>.so` or `<name>.dylib` in `lib_dir`, returning the file name.
+pub fn findLibrary(
+    arena: Allocator,
+    io: Io,
+    lib_dir: []const u8,
+    name: []const u8,
+) !?[]const u8 {
+    for ([_][]const u8{ "so", "dylib" }) |suffix| {
+        const candidate = try arena.print("{s}.{s}", .{ name, suffix });
+        if (fileExists(io, try path.join(arena, &.{ lib_dir, candidate }))) return candidate;
+    }
+    return null;
+}
+
+pub fn libSuffix(file: []const u8) []const u8 {
+    if (mem.endsWith(u8, file, ".dylib")) return "dylib";
+    return "so";
 }
 
 /// Read a file, or null when it does not exist.
@@ -167,6 +216,57 @@ pub fn controlForInstall(arena: Allocator, content: []const u8, name: []const u8
     try out.appendSlice(arena, replacement);
     try out.appendSlice(arena, content[idx + needle.len ..]);
     return out.toOwnedSlice(arena);
+}
+
+pub const destdir_hint =
+    "the destination is not writable; " ++
+    "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
+    "or point PG_CONFIG at a writable PostgreSQL install";
+
+/// Copy every file in `src_dir_path` into `dest_dir_path`, rewriting the
+/// `<name>.control` file for an installed extension. On copy failure, report
+/// the error and `copy_failure_hint` when given.
+pub fn copyExtensionFiles(
+    ctx: *Context,
+    src_dir_path: []const u8,
+    dest_dir_path: []const u8,
+    name: []const u8,
+    copy_failure_hint: ?[]const u8,
+) !void {
+    const io = ctx.io;
+    const arena = ctx.arena;
+    var src_dir = Dir.openDirAbsolute(io, src_dir_path, .{ .iterate = true }) catch |err| {
+        try report(ctx, "cannot open {s}: {s}", .{ src_dir_path, @errorName(err) });
+        return error.Reported;
+    };
+    defer src_dir.close(io);
+
+    const control_name = try arena.print("{s}.control", .{name});
+    var iterator = src_dir.iterate();
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind == .directory) continue;
+        const file_name = try arena.dupe(u8, entry.name);
+        const src = try path.join(arena, &.{ src_dir_path, file_name });
+        const dest = try path.join(arena, &.{ dest_dir_path, file_name });
+        if (mem.eql(u8, file_name, control_name)) {
+            const content = (try readFileIfExists(arena, io, src, 1 << 20)) orelse {
+                try report(ctx, "cannot read '{s}'", .{src});
+                return error.Reported;
+            };
+            const installed = try controlForInstall(arena, content, name);
+            try writeFileAbsolute(io, dest, installed);
+        } else {
+            Dir.copyFileAbsolute(src, dest, io, .{ .make_path = true }) catch |err| {
+                try report(ctx, "cannot copy '{s}' to '{s}': {s}", .{
+                    src,
+                    dest,
+                    @errorName(err),
+                });
+                if (copy_failure_hint) |hint| try report(ctx, "{s}", .{hint});
+                return error.Reported;
+            };
+        }
+    }
 }
 
 /// A SQL identifier, always double-quoted with embedded quotes doubled.

@@ -115,29 +115,15 @@ fn hexDecode(text: []const u8, allocator: Allocator) err.Error![]u8 {
         return err.raise(.invalid_text_representation, "invalid hex input for base type", .{});
     }
     const out = try allocator.alloc(u8, text.len / 2);
-    for (out, 0..) |*b, i| {
-        const hi = hexVal(text[i * 2]) orelse
-            return err.raise(.invalid_text_representation, "invalid hex input for base type", .{});
-        const lo = hexVal(text[i * 2 + 1]) orelse
-            return err.raise(.invalid_text_representation, "invalid hex input for base type", .{});
-        b.* = (hi << 4) | lo;
-    }
+    _ = std.fmt.hexToBytes(out, text) catch
+        return err.raise(.invalid_text_representation, "invalid hex input for base type", .{});
     return out;
 }
 
-fn hexVal(ch: u8) ?u8 {
-    return switch (ch) {
-        '0'...'9' => ch - '0',
-        'a'...'f' => ch - 'a' + 10,
-        'A'...'F' => ch - 'A' + 10,
-        else => null,
-    };
-}
-
-// ziglint-ignore: Z005 -- the public API name is pguana.enum, see docs/slop/api.md
+// ziglint-ignore: Z005 -- the public API name is pguana.enumType, see docs/slop/api.md
 pub fn enumType(comptime T: type, comptime options: anytype) type {
     if (@typeInfo(T) != .@"enum") {
-        @compileError("pguana: pguana.enum requires an enum type, got " ++ @typeName(T));
+        @compileError("pguana: pguana.enumType requires an enum type, got " ++ @typeName(T));
     }
     const name_override = comptime stringOption(options, "name");
     return struct {
@@ -268,7 +254,7 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
                 } else {
                     if (nulls[i]) {
                         return err.raise(
-                            .invalid_parameter_value,
+                            .null_value_not_allowed,
                             "composite field is NULL",
                             .{},
                         );
@@ -456,11 +442,9 @@ pub fn base(comptime T: type, comptime options: anytype) type {
         }
 
         pub fn exportSymbols(comptime key: []const u8) void {
+            const Which = enum { in, out, recv, send };
             const W = struct {
-                fn run(
-                    comptime which: enum { in, out, recv, send },
-                    fcinfo: c.FunctionCallInfo,
-                ) err.Error!c.Datum {
+                fn run(comptime which: Which, fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
                     const Thunk = struct {
                         fn call(fc: c.FunctionCallInfo) err.Error!c.Datum {
                             return switch (which) {
@@ -473,44 +457,29 @@ pub fn base(comptime T: type, comptime options: anytype) type {
                     };
                     return guard.callCatch(Thunk.call, .{fcinfo});
                 }
-                fn inW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    var boundary = err.beginBoundary();
-                    return boundary.finish(c.Datum, run(.in, fcinfo));
-                }
-                fn inF() callconv(.c) *const c.Pg_finfo_record {
-                    return shim.pguana_finfo();
-                }
-                fn outW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    var boundary = err.beginBoundary();
-                    return boundary.finish(c.Datum, run(.out, fcinfo));
-                }
-                fn outF() callconv(.c) *const c.Pg_finfo_record {
-                    return shim.pguana_finfo();
-                }
-                fn recvW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    var boundary = err.beginBoundary();
-                    return boundary.finish(c.Datum, run(.recv, fcinfo));
-                }
-                fn recvF() callconv(.c) *const c.Pg_finfo_record {
-                    return shim.pguana_finfo();
-                }
-                fn sendW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    var boundary = err.beginBoundary();
-                    return boundary.finish(c.Datum, run(.send, fcinfo));
-                }
-                fn sendF() callconv(.c) *const c.Pg_finfo_record {
-                    return shim.pguana_finfo();
+                fn Wrap(comptime which: Which) type {
+                    return struct {
+                        fn call(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
+                            var boundary = err.beginBoundary();
+                            return boundary.finish(c.Datum, run(which, fcinfo));
+                        }
+                        fn finfo() callconv(.c) *const c.Pg_finfo_record {
+                            return shim.pguana_finfo();
+                        }
+                    };
                 }
             };
             comptime {
-                @export(&W.inW, .{ .name = key ++ "_in" });
-                @export(&W.inF, .{ .name = "pg_finfo_" ++ key ++ "_in" });
-                @export(&W.outW, .{ .name = key ++ "_out" });
-                @export(&W.outF, .{ .name = "pg_finfo_" ++ key ++ "_out" });
-                @export(&W.recvW, .{ .name = key ++ "_recv" });
-                @export(&W.recvF, .{ .name = "pg_finfo_" ++ key ++ "_recv" });
-                @export(&W.sendW, .{ .name = key ++ "_send" });
-                @export(&W.sendF, .{ .name = "pg_finfo_" ++ key ++ "_send" });
+                for ([_]struct { Which, []const u8 }{
+                    .{ .in, "in" },
+                    .{ .out, "out" },
+                    .{ .recv, "recv" },
+                    .{ .send, "send" },
+                }) |entry| {
+                    const Sym = W.Wrap(entry[0]);
+                    @export(&Sym.call, .{ .name = key ++ "_" ++ entry[1] });
+                    @export(&Sym.finfo, .{ .name = "pg_finfo_" ++ key ++ "_" ++ entry[1] });
+                }
             }
         }
     };

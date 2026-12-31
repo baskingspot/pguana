@@ -43,9 +43,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage);
@@ -68,7 +66,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
             } else if (opt.is("filter", null)) {
                 opts.filter = try helpers.takeValue(ctx, &args, opt, usage);
             } else {
-                return helpers.usage(ctx, usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage, tok);
             }
         },
     };
@@ -216,7 +214,13 @@ fn createDatabaseAndExtension(
     const ext_ident = try helpers.quoteIdent(ctx.arena, paths.name);
 
     {
-        var client = try connectTo(ctx, ephemeral, "postgres");
+        var client = try helpers.connectClient(
+            ctx,
+            ephemeral.socket_dir,
+            ephemeral.port,
+            "postgres",
+            "cluster",
+        );
         defer client.deinit();
         const sql = try ctx.arena.print("CREATE DATABASE {s}", .{db_ident});
         var outcome = try client.query(ctx.gpa, sql);
@@ -227,7 +231,13 @@ fn createDatabaseAndExtension(
         }
     }
     {
-        var client = try connectTo(ctx, ephemeral, db_name);
+        var client = try helpers.connectClient(
+            ctx,
+            ephemeral.socket_dir,
+            ephemeral.port,
+            db_name,
+            "cluster",
+        );
         defer client.deinit();
         const sql = try ctx.arena.print("CREATE EXTENSION {s}", .{ext_ident});
         var outcome = try client.query(ctx.gpa, sql);
@@ -343,29 +353,6 @@ fn printBoth(ctx: *Context, expected: []const u8, actual: []const u8) !void {
     try ctx.stdout.writeAll("--- actual\n");
     try ctx.stdout.writeAll(actual);
     if (actual.len > 0 and actual[actual.len - 1] != '\n') try ctx.stdout.writeAll("\n");
-}
-
-fn connectTo(
-    ctx: *Context,
-    ephemeral: *const cluster.Ephemeral,
-    database: []const u8,
-) !wire.Client {
-    var failure: ?wire.Failure = null;
-    defer {
-        if (failure) |*info| info.deinit();
-    }
-    return wire.connect(ctx.io, ctx.gpa, .{
-        .socket_dir = ephemeral.socket_dir,
-        .port = ephemeral.port,
-        .database = database,
-    }, &failure) catch |err| {
-        if (failure) |*info| {
-            try wire.printError(ctx.stderr, "connection rejected", &info.error_info);
-        } else {
-            try helpers.report(ctx, "cannot connect to cluster: {s}", .{@errorName(err)});
-        }
-        return error.Reported;
-    };
 }
 
 test "regress flag parsing takes every documented flag" {

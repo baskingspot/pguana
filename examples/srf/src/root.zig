@@ -62,7 +62,7 @@ fn generateSeries(start: i64, finish: i64, step: i64) !pguana.SetOf(i64) {
     if (step == 0) {
         return pguana.err.raise(.invalid_parameter_value, "step must not be zero", .{});
     }
-    return pguana.SetOf(i64).iterate(Series{ .current = start, .finish = finish, .step = step });
+    return .iterate(Series{ .current = start, .finish = finish, .step = step });
 }
 
 pub const SeriesRow = struct {
@@ -86,7 +86,7 @@ fn generateSeriesTable(start: i64, finish: i64, step: i64) !pguana.Table(SeriesR
     if (step == 0) {
         return pguana.err.raise(.invalid_parameter_value, "step must not be zero", .{});
     }
-    return pguana.Table(SeriesRow).iterate(SeriesTable{
+    return .iterate(SeriesTable{
         .index = 0,
         .inner = .{ .current = start, .finish = finish, .step = step },
     });
@@ -114,7 +114,7 @@ fn squares(count: i32, start: i32) !pguana.Table(SquareRow) {
     if (count < 0) {
         return pguana.err.raise(.invalid_parameter_value, "count must not be negative", .{});
     }
-    return pguana.Table(SquareRow).iterate(Squares{ .current = start, .remaining = count });
+    return .iterate(Squares{ .current = start, .remaining = count });
 }
 
 pub const ResultRow = struct {

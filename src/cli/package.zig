@@ -6,7 +6,6 @@ const Io = std.Io;
 const Dir = Io.Dir;
 const path = Io.Dir.path;
 const mem = std.mem;
-const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const cli = @import("cli");
@@ -39,9 +38,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
     var opts: options.Options = .{};
     var version: ?[]const u8 = null;
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage);
@@ -54,7 +51,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
             } else if (opt.is("version", null)) {
                 version = try helpers.takeValue(ctx, &args, opt, usage);
             } else {
-                return helpers.usage(ctx, usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage, tok);
             }
         },
     };
@@ -89,7 +86,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         };
     };
 
-    const lib_file = try findLibrary(arena, io, paths.lib, paths.name);
+    const lib_file = try helpers.findLibrary(arena, io, paths.lib, paths.name);
     if (lib_file == null) {
         try helpers.report(ctx, "built library for {s} not found in {s}", .{
             paths.name,
@@ -112,34 +109,12 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const stage_ext = try path.join(arena, &.{ paths.root, dist_rel, "share", "extension" });
     try helpers.makeDirPath(ctx, stage_ext);
 
-    const lib_name = try arena.print("{s}.{s}", .{ paths.name, libSuffix(lib_file.?) });
+    const lib_name = try arena.print("{s}.{s}", .{ paths.name, helpers.libSuffix(lib_file.?) });
     const lib_src = try path.join(arena, &.{ paths.lib, lib_file.? });
     const lib_dest = try path.join(arena, &.{ paths.root, dist_rel, "lib", lib_name });
     try Dir.copyFileAbsolute(lib_src, lib_dest, io, .{ .make_path = true });
 
-    var src_dir = Dir.openDirAbsolute(io, ext_dir, .{ .iterate = true }) catch |err| {
-        try helpers.report(ctx, "cannot open {s}: {s}", .{ ext_dir, @errorName(err) });
-        return error.Reported;
-    };
-    defer src_dir.close(io);
-    const control_name = try arena.print("{s}.control", .{paths.name});
-    var iterator = src_dir.iterate();
-    while (try iterator.next(io)) |entry| {
-        if (entry.kind == .directory) continue;
-        const name = try arena.dupe(u8, entry.name);
-        const src = try path.join(arena, &.{ ext_dir, name });
-        const dest = try path.join(arena, &.{ stage_ext, name });
-        if (mem.eql(u8, name, control_name)) {
-            const content = (try helpers.readFileIfExists(arena, io, src, 1 << 20)) orelse {
-                try helpers.report(ctx, "cannot read '{s}'", .{src});
-                return error.Reported;
-            };
-            const packaged = try helpers.controlForInstall(arena, content, paths.name);
-            try helpers.writeFileAbsolute(io, dest, packaged);
-        } else {
-            try Dir.copyFileAbsolute(src, dest, io, .{ .make_path = true });
-        }
-    }
+    try helpers.copyExtensionFiles(ctx, ext_dir, stage_ext, paths.name, null);
 
     const tarball_rel = try arena.print("dist/{s}-{s}.tar.gz", .{ paths.name, version });
     const tarball = try path.join(arena, &.{ paths.root, tarball_rel });
@@ -159,24 +134,6 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
 
     try ctx.stdout.print("{s}\n{s}\n", .{ dist_rel, tarball_rel });
     return 0;
-}
-
-fn libSuffix(file: []const u8) []const u8 {
-    if (mem.endsWith(u8, file, ".dylib")) return "dylib";
-    return "so";
-}
-
-fn findLibrary(
-    arena: Allocator,
-    io: Io,
-    lib_dir: []const u8,
-    name: []const u8,
-) !?[]const u8 {
-    const so = try arena.print("{s}.so", .{name});
-    if (helpers.fileExists(io, try path.join(arena, &.{ lib_dir, so }))) return so;
-    const dylib = try arena.print("{s}.dylib", .{name});
-    if (helpers.fileExists(io, try path.join(arena, &.{ lib_dir, dylib }))) return dylib;
-    return null;
 }
 
 fn parseDefaultVersion(content: []const u8) ?[]const u8 {

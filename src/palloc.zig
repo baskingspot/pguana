@@ -30,15 +30,15 @@ pub fn contextAllocator(ctx: MemoryContext) Allocator {
 
 const current_vtable: Allocator.VTable = .{
     .alloc = currentAlloc,
-    .resize = vtableResize,
-    .remap = vtableRemap,
+    .resize = Allocator.noResize,
+    .remap = Allocator.noRemap,
     .free = vtableFree,
 };
 
 const pinned_vtable: Allocator.VTable = .{
     .alloc = pinnedAlloc,
-    .resize = vtableResize,
-    .remap = vtableRemap,
+    .resize = Allocator.noResize,
+    .remap = Allocator.noRemap,
     .free = vtableFree,
 };
 
@@ -74,36 +74,6 @@ fn pallocAlloc(mc: MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
         c.MemoryContextAllocExtended(mc, size, c.MCXT_ALLOC_NO_OOM);
     const ptr = p orelse return null;
     return @as([*]u8, @ptrCast(ptr));
-}
-
-fn vtableResize(
-    ctx: *anyopaque,
-    memory: []u8,
-    alignment: Alignment,
-    new_len: usize,
-    ret_addr: usize,
-) bool {
-    _ = ctx;
-    _ = memory;
-    _ = alignment;
-    _ = new_len;
-    _ = ret_addr;
-    return false;
-}
-
-fn vtableRemap(
-    ctx: *anyopaque,
-    memory: []u8,
-    alignment: Alignment,
-    new_len: usize,
-    ret_addr: usize,
-) ?[*]u8 {
-    _ = ctx;
-    _ = memory;
-    _ = alignment;
-    _ = new_len;
-    _ = ret_addr;
-    return null;
 }
 
 fn vtableFree(

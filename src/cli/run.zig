@@ -59,9 +59,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage);
@@ -80,7 +78,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
             } else if (opt.isSwitch("keep", null)) {
                 opts.keep = true;
             } else {
-                return helpers.usage(ctx, usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage, tok);
             }
         },
     };
@@ -114,7 +112,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
 
     const exists = try extensionExists(ctx, &dev, port, db_name, paths.name);
     if (!opts.keep or !exists) {
-        var client = try connectTo(ctx, &dev, port, db_name);
+        var client = try helpers.connectClient(ctx, dev.socket_dir, port, db_name, "dev cluster");
         defer client.deinit();
         if (!opts.keep) {
             const sql = try ctx.arena.print("DROP EXTENSION IF EXISTS {s} CASCADE", .{ext_ident});
@@ -163,7 +161,7 @@ fn extensionExists(
     db_name: []const u8,
     ext_name: []const u8,
 ) !bool {
-    var client = try connectTo(ctx, dev, port, db_name);
+    var client = try helpers.connectClient(ctx, dev.socket_dir, port, db_name, "dev cluster");
     defer client.deinit();
     var outcome = try client.query(ctx.gpa, "SELECT extname FROM pg_extension");
     defer outcome.deinit();
@@ -189,7 +187,7 @@ pub fn ensureDevDatabase(
     db_name: []const u8,
 ) !void {
     const db_ident = try helpers.quoteIdent(ctx.arena, db_name);
-    var client = try connectTo(ctx, dev, port, "postgres");
+    var client = try helpers.connectClient(ctx, dev.socket_dir, port, "postgres", "dev cluster");
     defer client.deinit();
     {
         var existing = try client.query(ctx.gpa, "SELECT datname FROM pg_database");
@@ -213,30 +211,6 @@ pub fn ensureDevDatabase(
         try wire.printError(ctx.stderr, "CREATE DATABASE failed", err);
         return error.Reported;
     }
-}
-
-fn connectTo(
-    ctx: *Context,
-    dev: *const cluster.Dev,
-    port: u16,
-    database: []const u8,
-) !wire.Client {
-    var failure: ?wire.Failure = null;
-    defer {
-        if (failure) |*info| info.deinit();
-    }
-    return wire.connect(ctx.io, ctx.gpa, .{
-        .socket_dir = dev.socket_dir,
-        .port = port,
-        .database = database,
-    }, &failure) catch |err| {
-        if (failure) |*info| {
-            try wire.printError(ctx.stderr, "connection rejected", &info.error_info);
-        } else {
-            try helpers.report(ctx, "cannot connect to dev cluster: {s}", .{@errorName(err)});
-        }
-        return error.Reported;
-    };
 }
 
 test "run parses flags and keeps everything after -- for psql" {

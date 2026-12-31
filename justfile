@@ -69,6 +69,10 @@ lint:
     ziglint
     baskingspot-lint src examples
     ziglint fmt --check src build.zig examples
+    clang-format --dry-run --Werror src/shim.c src/shim.h include/pguana.h
+    clang-tidy --verify-config
+    clang-tidy src/shim.c -- -D_GNU_SOURCE=1 -I include -isystem $(pg_config --includedir-server) -isystem $(pg_config --includedir)
+    clang-tidy include/pguana.h -- -x c-header -D_GNU_SOURCE=1 -I include -isystem $(pg_config --includedir-server) -isystem $(pg_config --includedir)
     nix fmt -- --ci
     oxfmt --check README.md AGENTS.md docs/content docs/config.toml wrangler.jsonc .github
     actionlint
@@ -79,6 +83,7 @@ lint:
 [group("lint")]
 fmt:
     ziglint fmt src build.zig examples
+    clang-format -i src/shim.c src/shim.h include/pguana.h
     nix fmt
     oxfmt README.md AGENTS.md docs/content docs/config.toml wrangler.jsonc .github
     just --fmt

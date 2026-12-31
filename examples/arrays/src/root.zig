@@ -202,12 +202,12 @@ fn anyDoubled(input: pguana.AnyArray) !pguana.AnyArray {
     };
     const out = try pguana.allocator.alloc(i32, slice.len);
     for (slice, 0..) |value, i| out[i] = value * 2;
-    return pguana.AnyArray.fromSlice(i32, out);
+    return .fromSlice(i32, out);
 }
 
 fn anyTwice(value: pguana.AnyElement) !pguana.AnyElement {
     const n = try value.get(i32);
-    return pguana.AnyElement.from(i32, n * 2);
+    return .from(i32, n * 2);
 }
 
 const static_names = [_]?[]const u8{ "Brandy", "Sally", null, "Anchovy" };

@@ -1,6 +1,9 @@
 const std = @import("std");
 
+const zon = @import("build.zig.zon");
 const Translator = @import("translate_c").Translator;
+
+const pgversion = @import("src/cli/pgversion.zig");
 
 const extension_entry_source = @embedFile("src/build/entry.zig");
 const test_entry_source = @embedFile("src/build/test_entry.zig");
@@ -9,6 +12,46 @@ const schema_entry_source = @embedFile("src/build/schema_entry.zig");
 fn fail(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.print("pguana: " ++ fmt ++ "\n", args);
     std.process.exit(1);
+}
+
+const ControlWriter = struct {
+    allocator: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+
+    fn append(self: *ControlWriter, text: []const u8) void {
+        self.buf.appendSlice(self.allocator, text) catch @panic("OOM");
+    }
+
+    fn appendValue(self: *ControlWriter, value: []const u8) void {
+        for (value) |c| {
+            if (c == '\'') {
+                self.append("''");
+            } else {
+                self.buf.append(self.allocator, c) catch @panic("OOM");
+            }
+        }
+    }
+
+    fn field(self: *ControlWriter, key: []const u8, value: []const u8) void {
+        self.append(key);
+        self.append(" = '");
+        self.appendValue(value);
+        self.append("'\n");
+    }
+
+    fn flag(self: *ControlWriter, key: []const u8, value: bool) void {
+        self.append(key);
+        self.append(if (value) " = true\n" else " = false\n");
+    }
+};
+
+fn dependOnAll(
+    step: *std.Build.Step,
+    deps: []const *std.Build.Step,
+    extra: ?*std.Build.Step,
+) void {
+    for (deps) |dep| step.dependOn(dep);
+    if (extra) |dep| step.dependOn(dep);
 }
 
 pub const PgConfig = struct {
@@ -25,16 +68,13 @@ pub const PgConfig = struct {
         const program = explicit orelse
             b.graph.environ_map.get("PG_CONFIG") orelse "pg_config";
         const version = runProgram(b, &.{ program, "--version" }, program);
-        const major = parseMajor(version) orelse
+        const major = pgversion.parseMajor(version) orelse
             fail(
                 "cannot read a PostgreSQL version from `{s} --version`: {s}",
                 .{ program, version },
             );
-        if (major < 18 or major > 19) {
-            fail("pguana supports PostgreSQL 18 and 19; `{s}` reports {s}", .{
-                program,
-                version,
-            });
+        if (major < pgversion.min_major or major > pgversion.max_major) {
+            fail(pgversion.unsupported_format, .{ program, version });
         }
         return .{
             .program = program,
@@ -48,22 +88,6 @@ pub const PgConfig = struct {
         };
     }
 };
-
-fn parseMajor(version: []const u8) ?u32 {
-    // "PostgreSQL 18.7" or "PostgreSQL 18devel"
-    const space = std.mem.findScalar(u8, version, ' ') orelse return null;
-    const rest = version[space + 1 ..];
-    var n: u32 = 0;
-    var seen = false;
-    for (rest) |c| {
-        if (c >= '0' and c <= '9') {
-            n = n * 10 + (c - '0');
-            seen = true;
-        } else break;
-    }
-    if (!seen) return null;
-    return n;
-}
 
 fn query(b: *std.Build, program: []const u8, flag: []const u8) []const u8 {
     return runProgram(b, &.{ program, flag }, program);
@@ -131,6 +155,9 @@ fn createCModule(
         .strict_flex_arrays = .@"3",
     });
     translator.defineCMacro("_GNU_SOURCE", "1");
+    if (options.extra_headers.len > 0) {
+        translator.addIncludePath(pguana_b.path("include"));
+    }
     translator.addSystemIncludePath(b.graph.cwdRelativePath(pg.includedir_server));
     translator.addSystemIncludePath(b.graph.cwdRelativePath(pg.includedir));
     return translator.mod;
@@ -183,6 +210,7 @@ fn createLibraryModule(
     mod.addCMacro("_GNU_SOURCE", "1");
     mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir_server));
     mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir));
+    mod.addIncludePath(pguana_b.path("include"));
     mod.addCSourceFile(.{
         .file = pguana_b.path("src/shim.c"),
         .flags = &.{"-fvisibility=hidden"},
@@ -208,7 +236,7 @@ fn createCliModule(
     mod.addImport("pg", pg_dep.module("pg"));
     mod.addImport("stdx", stdx_dep.module("stdx"));
     const opts = b.addOptions();
-    opts.addOption([]const u8, "version", "0.0.0");
+    opts.addOption([]const u8, "version", zon.version);
     mod.addOptions("build_options", opts);
     return mod;
 }
@@ -291,6 +319,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         "keep the dev extension instead of dropping and recreating it on zig build run",
     ) orelse false;
     const pg: PgConfig = .discover(b, pg_config_option);
+    const project_root = b.root.root_dir.path orelse ".";
 
     const dep = b.dependency("pguana", .{
         .target = options.target,
@@ -338,45 +367,16 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const test_conf_path = test_schema_run.addOutputFileArg2("pguana_test.conf", .{});
 
     const control_text = blk: {
-        var buf: std.ArrayList(u8) = .empty;
-        const appendValue = struct {
-            fn f(allocator: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) void {
-                for (value) |c| {
-                    if (c == '\'') out.appendSlice(allocator, "''") catch @panic("OOM");
-                    if (c != '\'') out.append(allocator, c) catch @panic("OOM");
-                }
-            }
-        }.f;
-        buf.appendSlice(b.allocator, "comment = '") catch @panic("OOM");
-        appendValue(b.allocator, &buf, options.comment);
-        buf.appendSlice(b.allocator, "'\ndefault_version = '") catch @panic("OOM");
-        appendValue(b.allocator, &buf, options.version);
-        buf.appendSlice(b.allocator, "'\nmodule_pathname = '") catch @panic("OOM");
-        appendValue(b.allocator, &buf, options.name);
-        buf.appendSlice(b.allocator, "'\n") catch @panic("OOM");
-        buf.appendSlice(b.allocator, if (options.relocatable)
-            "relocatable = true\n"
-        else
-            "relocatable = false\n") catch @panic("OOM");
-        buf.appendSlice(b.allocator, if (options.superuser)
-            "superuser = true\n"
-        else
-            "superuser = false\n") catch @panic("OOM");
-        buf.appendSlice(b.allocator, if (options.trusted)
-            "trusted = true\n"
-        else
-            "trusted = false\n") catch @panic("OOM");
-        if (options.schema) |schema| {
-            buf.appendSlice(b.allocator, "schema = '") catch @panic("OOM");
-            appendValue(b.allocator, &buf, schema);
-            buf.appendSlice(b.allocator, "'\n") catch @panic("OOM");
-        }
-        if (options.requires) |requires| {
-            buf.appendSlice(b.allocator, "requires = '") catch @panic("OOM");
-            appendValue(b.allocator, &buf, requires);
-            buf.appendSlice(b.allocator, "'\n") catch @panic("OOM");
-        }
-        break :blk buf.items;
+        var writer: ControlWriter = .{ .allocator = b.allocator };
+        writer.field("comment", options.comment);
+        writer.field("default_version", options.version);
+        writer.field("module_pathname", options.name);
+        writer.flag("relocatable", options.relocatable);
+        writer.flag("superuser", options.superuser);
+        writer.flag("trusted", options.trusted);
+        if (options.schema) |schema| writer.field("schema", schema);
+        if (options.requires) |requires| writer.field("requires", requires);
+        break :blk writer.buf.items;
     };
     const control_file = b.addWriteFiles().add(control_file_name, control_text);
 
@@ -391,14 +391,16 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const lib_install = b.addInstallFileWithDir(lib.getEmittedBin(), .lib, lib_file);
     const control_install = b.addInstallFileWithDir(control_file, extension_dir, control_file_name);
     const sql_install = b.addInstallFileWithDir(sql_path, extension_dir, sql_file);
-    b.getInstallStep().dependOn(&lib_install.step);
-    b.getInstallStep().dependOn(&control_install.step);
-    b.getInstallStep().dependOn(&sql_install.step);
+    const install_steps = [_]*std.Build.Step{
+        &lib_install.step,
+        &control_install.step,
+        &sql_install.step,
+    };
+    dependOnAll(b.getInstallStep(), &install_steps, null);
 
     // Upgrade scripts: every file in sql/ is installed beside the control
     // file, where PostgreSQL looks for <name>--<old>--<new>.sql. The access
     // check resolves against the project root, not the caller's cwd.
-    const project_root = b.root.root_dir.path orelse ".";
     const sql_dir = std.Io.Dir.cwd().access(
         b.graph.io,
         b.fmt("{s}/sql", .{project_root}),
@@ -443,17 +445,22 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         .{ .custom = "test/share" },
         "pguana_test.conf",
     );
+    const test_install_steps = [_]*std.Build.Step{
+        &test_lib_install.step,
+        &test_sql_install.step,
+        &test_control_install.step,
+        &test_conf_install.step,
+    };
 
     // The runner is the pguana command built from the pinned dependency.
     const runner = b.addExecutable(.{
         .name = b.fmt("{s}-pguana", .{options.name}),
         .root_module = createCliModule(b, pguana_b, options.target, options.optimize),
     });
-    const root_path = b.root.root_dir.path orelse ".";
-    const share_path = b.fmt("{s}/zig-out/share", .{root_path});
-    const lib_path = b.fmt("{s}/zig-out/lib", .{root_path});
-    const test_share_path = b.fmt("{s}/zig-out/test/share", .{root_path});
-    const test_lib_path = b.fmt("{s}/zig-out/test/lib", .{root_path});
+    const share_path = b.fmt("{s}/zig-out/share", .{project_root});
+    const lib_path = b.fmt("{s}/zig-out/lib", .{project_root});
+    const test_share_path = b.fmt("{s}/zig-out/test/share", .{project_root});
+    const test_lib_path = b.fmt("{s}/zig-out/test/lib", .{project_root});
 
     const schema_step = b.step("schema", "Print the generated extension SQL");
     const print_schema = b.addRunArtifact(schema_exe);
@@ -469,7 +476,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     backend_tests.addArgs(&.{
         "test",
         "--root",
-        root_path,
+        project_root,
         "--name",
         options.name,
         "--pg-config",
@@ -480,10 +487,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         test_lib_path,
     });
     backend_tests.addPassthruArgs();
-    backend_tests.step.dependOn(&test_lib_install.step);
-    backend_tests.step.dependOn(&test_sql_install.step);
-    backend_tests.step.dependOn(&test_control_install.step);
-    backend_tests.step.dependOn(&test_conf_install.step);
+    dependOnAll(&backend_tests.step, &test_install_steps, null);
     test_step.dependOn(&backend_tests.step);
 
     const bench_step = b.step("bench", "Run in-backend benchmarks on an ephemeral cluster");
@@ -491,7 +495,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     bench_cmd.addArgs(&.{
         "bench",
         "--root",
-        root_path,
+        project_root,
         "--name",
         options.name,
         "--pg-config",
@@ -502,10 +506,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         test_lib_path,
     });
     bench_cmd.addPassthruArgs();
-    bench_cmd.step.dependOn(&test_lib_install.step);
-    bench_cmd.step.dependOn(&test_sql_install.step);
-    bench_cmd.step.dependOn(&test_control_install.step);
-    bench_cmd.step.dependOn(&test_conf_install.step);
+    dependOnAll(&bench_cmd.step, &test_install_steps, null);
     bench_step.dependOn(&bench_cmd.step);
 
     const run_step = b.step("run", "Start the dev cluster, refresh the extension, open psql");
@@ -513,7 +514,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     run_cmd.addArgs(&.{
         "run",
         "--root",
-        root_path,
+        project_root,
         "--name",
         options.name,
         "--pg-config",
@@ -526,10 +527,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     if (keep_extension) run_cmd.addArg("--keep");
     run_cmd.addArg("--");
     run_cmd.addPassthruArgs();
-    run_cmd.step.dependOn(&lib_install.step);
-    run_cmd.step.dependOn(&control_install.step);
-    run_cmd.step.dependOn(&sql_install.step);
-    if (upgrade_step) |step| run_cmd.step.dependOn(step);
+    dependOnAll(&run_cmd.step, &install_steps, upgrade_step);
     run_step.dependOn(&run_cmd.step);
 
     {
@@ -538,7 +536,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         cmd.addArgs(&.{
             "start",
             "--root",
-            root_path,
+            project_root,
             "--name",
             options.name,
             "--pg-config",
@@ -556,7 +554,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
             c.addArgs(&.{
                 verb,
                 "--root",
-                root_path,
+                project_root,
                 "--pg-config",
                 pg.program,
             });
@@ -569,7 +567,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     regress_cmd.addArgs(&.{
         "regress",
         "--root",
-        root_path,
+        project_root,
         "--name",
         options.name,
         "--pg-config",
@@ -580,10 +578,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         lib_path,
     });
     regress_cmd.addPassthruArgs();
-    regress_cmd.step.dependOn(&lib_install.step);
-    regress_cmd.step.dependOn(&control_install.step);
-    regress_cmd.step.dependOn(&sql_install.step);
-    if (upgrade_step) |step| regress_cmd.step.dependOn(step);
+    dependOnAll(&regress_cmd.step, &install_steps, upgrade_step);
     regress_step.dependOn(&regress_cmd.step);
 
     const package_step = b.step("package", "Stage dist/<name>-<version> and a tarball of it");
@@ -591,16 +586,13 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     package_cmd.addArgs(&.{
         "package",
         "--root",
-        root_path,
+        project_root,
         "--name",
         options.name,
         "--version",
         options.version,
     });
-    package_cmd.step.dependOn(&lib_install.step);
-    package_cmd.step.dependOn(&control_install.step);
-    package_cmd.step.dependOn(&sql_install.step);
-    if (upgrade_step) |step| package_cmd.step.dependOn(step);
+    dependOnAll(&package_cmd.step, &install_steps, upgrade_step);
     package_step.dependOn(&package_cmd.step);
 
     const install_pg_step = b.step("install-pg", "Copy the extension into the pg_config install");
@@ -608,16 +600,13 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     install_cmd.addArgs(&.{
         "install",
         "--root",
-        root_path,
+        project_root,
         "--name",
         options.name,
         "--pg-config",
         pg.program,
     });
     install_cmd.addPassthruArgs();
-    install_cmd.step.dependOn(&lib_install.step);
-    install_cmd.step.dependOn(&control_install.step);
-    install_cmd.step.dependOn(&sql_install.step);
-    if (upgrade_step) |step| install_cmd.step.dependOn(step);
+    dependOnAll(&install_cmd.step, &install_steps, upgrade_step);
     install_pg_step.dependOn(&install_cmd.step);
 }

@@ -165,9 +165,7 @@ fn parseStart(ctx: *helpers.Context, tokens: []const []const u8) !ParsedOptions 
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, start_usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, start_usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, start_usage);
@@ -189,7 +187,7 @@ fn parseStart(ctx: *helpers.Context, tokens: []const []const u8) !ParsedOptions 
                     return helpers.usage(ctx, start_usage, "invalid port '{s}'", .{raw});
                 };
             } else {
-                return helpers.usage(ctx, start_usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, start_usage, tok);
             }
         },
     };
@@ -205,9 +203,7 @@ fn parseClusterQuery(
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage_text, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage_text, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage_text);
@@ -218,7 +214,7 @@ fn parseClusterQuery(
             } else if (opt.is("pg-config", null)) {
                 opts.pg_config = try helpers.takeValue(ctx, &args, opt, usage_text);
             } else {
-                return helpers.usage(ctx, usage_text, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage_text, tok);
             }
         },
     };
@@ -234,8 +230,8 @@ fn startCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     const pg = try pgconfig.resolve(ctx, paths.pg_config);
     var dev = try cluster.initDev(ctx, paths.root, pg, paths.share, paths.lib, opts.port);
     try cluster.devStart(ctx, &dev);
+    const port = try cluster.devPort(ctx, &dev);
     if (paths.name.len > 0) {
-        const port = try cluster.devPort(ctx, &dev);
         const db_name = try ctx.arena.print("{s}_dev", .{paths.name});
         try run_cmd.ensureDevDatabase(ctx, &dev, port, db_name);
         try ctx.stdout.print(
@@ -245,7 +241,7 @@ fn startCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     } else {
         try ctx.stdout.print(
             "pguana: psql -h {s} -p {d} -U postgres -d postgres\n",
-            .{ dev.socket_dir, dev.port },
+            .{ dev.socket_dir, port },
         );
     }
     return 0;
@@ -291,12 +287,10 @@ fn versionCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     var args: cli.Args = .fromSlice(tokens);
     args.program_name = ctx.prog;
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, version_usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, version_usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) return helpers.showHelp(ctx, version_usage);
-            return helpers.usage(ctx, version_usage, "unknown option '{f}'", .{opt});
+            return helpers.usageUnexpected(ctx, version_usage, tok);
         },
     };
     try ctx.stdout.print("pguana {s}\n", .{build_options.version});
@@ -368,4 +362,5 @@ test {
     _ = @import("bench_runner.zig");
     _ = @import("regress.zig");
     _ = @import("install.zig");
+    _ = @import("package.zig");
 }

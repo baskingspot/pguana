@@ -52,14 +52,14 @@ fn triggerExample(trigger: pguana.Trigger) !pguana.TriggerResult {
     {
         return .returnNull();
     }
-    var tuple = trigger.new() orelse return .skip();
+    var tuple = trigger.new() orelse return .returnNull();
     const title = try tuple.getByName(?[]const u8, "title");
     if (title) |value| {
         if (mem.eql(u8, value, "Fox")) {
             tuple = try tuple.setByName([]const u8, "title", "Bear");
         }
     }
-    return .returnNew(tuple);
+    return .returnTuple(tuple);
 }
 
 /// BEFORE UPDATE row trigger: append the first trigger argument to the title
@@ -83,7 +83,7 @@ fn triggerUpdate(trigger: pguana.Trigger) !pguana.TriggerResult {
             }
         }
     }
-    return .returnNew(new_tuple);
+    return .returnTuple(new_tuple);
 }
 
 /// BEFORE DELETE row trigger: skip rows whose title matches the first
@@ -94,14 +94,14 @@ fn triggerGuard(trigger: pguana.Trigger) !pguana.TriggerResult {
     {
         return .returnNull();
     }
-    const old_tuple = trigger.old() orelse return .skip();
+    const old_tuple = trigger.old() orelse return .returnNull();
     const title = try old_tuple.getByName(?[]const u8, "title");
     if (trigger.args().get(0)) |locked| {
         if (title) |value| {
-            if (mem.eql(u8, value, locked)) return .skip();
+            if (mem.eql(u8, value, locked)) return .returnNull();
         }
     }
-    return .returnOld(old_tuple);
+    return .returnTuple(old_tuple);
 }
 
 fn optionalEql(a: ?[]const u8, b: ?[]const u8) bool {

@@ -3,7 +3,6 @@
 
 const std = @import("std");
 const Io = std.Io;
-const path = Io.Dir.path;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
@@ -48,9 +47,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage);
@@ -69,7 +66,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
             } else if (opt.is("filter", null)) {
                 opts.filter = try helpers.takeValue(ctx, &args, opt, usage);
             } else {
-                return helpers.usage(ctx, usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage, tok);
             }
         },
     };
@@ -85,63 +82,15 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const paths = try options.resolvePaths(ctx, opts, true);
     const pg = try pgconfig.resolve(ctx, paths.pg_config);
 
-    const conf_path = try path.join(ctx.arena, &.{ paths.test_share, "pguana_test.conf" });
-    const extra_conf = (try helpers.readFileIfExists(
-        ctx.arena,
-        ctx.io,
-        conf_path,
-        1 << 20,
-    )) orelse "";
-
-    var ephemeral: cluster.Ephemeral = try .start(
+    var ephemeral: cluster.Ephemeral = try cluster.startTestCluster(
         ctx,
         paths.root,
         pg,
         paths.test_share,
         paths.test_lib,
-        extra_conf,
+        paths.name,
     );
     defer ephemeral.deinit(ctx);
-
-    const ext_ident = try helpers.quoteIdent(ctx.arena, paths.name);
-    {
-        var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
-        defer client.deinit();
-        const sql = try ctx.arena.print("CREATE EXTENSION {s}", .{ext_ident});
-        var outcome = try client.query(ctx.gpa, sql);
-        defer outcome.deinit();
-        if (outcome.error_info) |*err| {
-            try wire.printError(ctx.stderr, "CREATE EXTENSION failed", err);
-            return error.Reported;
-        }
-    }
-
-    {
-        var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
-        defer client.deinit();
-        var probe = try client.query(
-            ctx.gpa,
-            "SELECT to_regprocedure('pguana_test.setup()') IS NOT NULL",
-        );
-        defer probe.deinit();
-        if (probe.error_info) |*err| {
-            try wire.printError(ctx.stderr, "cannot probe pguana_test.setup", err);
-            return error.Reported;
-        }
-        const value: []const u8 = if (probe.rows.len > 0 and probe.rows[0].len > 0)
-            (probe.rows[0][0] orelse "f")
-        else
-            "f";
-        const has_setup = value.len > 0 and value[0] == 't';
-        if (has_setup) {
-            var setup = try client.query(ctx.gpa, "SELECT pguana_test.setup()");
-            defer setup.deinit();
-            if (setup.error_info) |*err| {
-                try wire.printError(ctx.stderr, "pguana_test.setup failed", err);
-                return error.Reported;
-            }
-        }
-    }
 
     const cases = try loadCases(ctx, &ephemeral);
     var passed: u32 = 0;
@@ -166,7 +115,13 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
 }
 
 fn loadCases(ctx: *Context, ephemeral: *const cluster.Ephemeral) ![]const Case {
-    var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
+    var client = try helpers.connectClient(
+        ctx,
+        ephemeral.socket_dir,
+        ephemeral.port,
+        "postgres",
+        "cluster",
+    );
     defer client.deinit();
     var outcome = try client.query(
         ctx.gpa,
@@ -226,7 +181,13 @@ fn runCaseInner(
         ephemeral.log_path,
         1 << 20,
     )) orelse "";
-    var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
+    var client = try helpers.connectClient(
+        ctx,
+        ephemeral.socket_dir,
+        ephemeral.port,
+        "postgres",
+        "cluster",
+    );
     defer client.deinit();
 
     var begin = try client.query(ctx.gpa, "BEGIN");
@@ -355,30 +316,6 @@ fn printActualError(writer: *Io.Writer, label: []const u8, err: *const wire.Serv
     if (err.message) |message| try writer.print("  message: {s}\n", .{message});
     if (err.detail) |detail| try writer.print("  detail: {s}\n", .{detail});
     if (err.hint) |hint| try writer.print("  hint: {s}\n", .{hint});
-}
-
-fn connectTo(
-    ctx: *Context,
-    socket_dir: []const u8,
-    port: u16,
-    database: []const u8,
-) !wire.Client {
-    var failure: ?wire.Failure = null;
-    defer {
-        if (failure) |*info| info.deinit();
-    }
-    return wire.connect(ctx.io, ctx.gpa, .{
-        .socket_dir = socket_dir,
-        .port = port,
-        .database = database,
-    }, &failure) catch |err| {
-        if (failure) |*info| {
-            try wire.printError(ctx.stderr, "connection rejected", &info.error_info);
-        } else {
-            try helpers.report(ctx, "cannot connect to cluster: {s}", .{@errorName(err)});
-        }
-        return error.Reported;
-    };
 }
 
 test "test flag parsing takes every documented flag" {

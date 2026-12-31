@@ -34,17 +34,18 @@ fn fail(message: []const u8) noreturn {
 }
 
 fn processUtilityHook(args: pguana.hooks.process_utility.Args) void {
-    if (args.isTruncate() and !args.isSuperuser()) {
+    if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         fail("only superusers can truncate");
     }
     args.next();
 }
 
 fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
-    if (args.isDelete() and !args.hasWhereClause()) {
+    const command = args.commandType() orelse return args.next();
+    if (command == .delete and !args.hasWhereClause()) {
         fail("DELETE queries must have a WHERE clause");
     }
-    if (args.isUpdate() and !args.hasWhereClause()) {
+    if (command == .update and !args.hasWhereClause()) {
         fail("UPDATE queries must have a WHERE clause");
     }
     args.next();

@@ -3,6 +3,7 @@
 //! `error.PgError` and the caller's Zig frames unwind normally.
 
 const std = @import("std");
+const meta = std.meta;
 
 const err = @import("err.zig");
 const shim = @import("shim.zig");
@@ -19,28 +20,13 @@ pub fn cancelPending() bool {
     return shim.pguana_is_cancel_pending();
 }
 
-/// Clear the poisoned mark after a subtransaction rollback.
-pub fn clearPoison() void {
-    shim.pguana_clear_poison();
-}
-
-/// Restore the poisoned mark saved before a nested operation.
-pub fn setPoisoned(value: bool) void {
-    shim.pguana_set_poisoned(value);
-}
-
-/// Clear both error flags after a top-level transaction abort.
-pub fn clearAllFlags() void {
-    shim.pguana_clear_all_flags();
-}
-
 pub fn call(
     comptime f: anytype,
-    args: std.meta.ArgsTuple(@TypeOf(f)),
+    args: meta.ArgsTuple(@TypeOf(f)),
 ) err.Error!@typeInfo(@TypeOf(f)).@"fn".return_type.? {
     const Fn = @TypeOf(f);
     const ret = @typeInfo(Fn).@"fn".return_type.?;
-    const Args = std.meta.ArgsTuple(Fn);
+    const Args = meta.ArgsTuple(Fn);
     const Ctx = struct {
         args: Args,
         result: ret,
@@ -68,7 +54,7 @@ pub fn call(
 /// longjmp becomes `error.PgError`, and a normal Zig error passes through.
 pub fn callCatch(
     comptime f: anytype,
-    args: std.meta.ArgsTuple(@TypeOf(f)),
+    args: meta.ArgsTuple(@TypeOf(f)),
 ) err.Error!@typeInfo(@typeInfo(@TypeOf(f)).@"fn".return_type.?).error_union.payload {
     const Fn = @TypeOf(f);
     const ret = @typeInfo(Fn).@"fn".return_type.?;
@@ -76,7 +62,7 @@ pub fn callCatch(
         @compileError("pguana: guard.callCatch expects a function returning an error union");
     }
     const Payload = @typeInfo(ret).error_union.payload;
-    const Args = std.meta.ArgsTuple(Fn);
+    const Args = meta.ArgsTuple(Fn);
     const Ctx = struct {
         args: Args,
         result: err.Error!Payload = undefined,
@@ -99,36 +85,13 @@ pub fn callCatch(
 /// is not poisoned. Query cancels are never treated as recoverable.
 pub fn callRecoverable(
     comptime f: anytype,
-    args: std.meta.ArgsTuple(@TypeOf(f)),
+    args: meta.ArgsTuple(@TypeOf(f)),
 ) err.Error!@typeInfo(@TypeOf(f)).@"fn".return_type.? {
-    const Fn = @TypeOf(f);
-    const ret = @typeInfo(Fn).@"fn".return_type.?;
-    const Args = std.meta.ArgsTuple(Fn);
-    const Ctx = struct {
-        args: Args,
-        result: ret,
-    };
-    var ctx: Ctx = .{
-        .args = args,
-        .result = if (ret == void) {} else undefined,
-    };
-    const Thunk = struct {
-        fn run(p: *anyopaque) callconv(.c) c_int {
-            const ctx_ptr: *Ctx = @ptrCast(@alignCast(p));
-            if (ret == void) {
-                @call(.auto, f, ctx_ptr.args);
-            } else {
-                ctx_ptr.result = @call(.auto, f, ctx_ptr.args);
-            }
-            return 0;
-        }
-    };
     const was_poisoned = shim.pguana_is_poisoned();
-    if (shim.pguana_try(Thunk.run, &ctx) != 0) {
-        if (shim.pguana_is_cancel_pending()) return error.PgError;
+    return call(f, args) catch |e| {
+        if (shim.pguana_is_cancel_pending()) return e;
         shim.pguana_set_poisoned(was_poisoned);
         shim.pguana_mark_handled();
-        return error.PgError;
-    }
-    return ctx.result;
+        return e;
+    };
 }

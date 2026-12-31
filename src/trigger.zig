@@ -7,6 +7,7 @@ const mem = std.mem;
 
 const c = @import("pguana_c");
 
+const cstr = @import("cstr.zig");
 const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
@@ -183,23 +184,7 @@ pub const TriggerTuple = struct {
         const field = try self.datum(col);
         const oid = self.columnOid(col) orelse
             return err.raise(.internal_error, "column has no type OID", .{});
-        const info = @typeInfo(T);
-        if (info == .optional) {
-            if (field.isnull) return null;
-            try types.checkOidWith(info.optional.child, oid, custom.Empty);
-            const value = try types.decodeDatumWith(
-                info.optional.child,
-                field.datum,
-                oid,
-                custom.Empty,
-            );
-            return value;
-        }
-        if (field.isnull) {
-            return err.raise(.null_value_not_allowed, "column is NULL", .{});
-        }
-        try types.checkOidWith(T, oid, custom.Empty);
-        return types.decodeDatumWith(T, field.datum, oid, custom.Empty);
+        return types.decodeChecked(T, field.datum, field.isnull, oid, custom.Empty);
     }
 
     fn columnOid(self: TriggerTuple, col: usize) ?c.Oid {
@@ -284,10 +269,11 @@ pub const TriggerTuple = struct {
 
     /// Find the 0-based column index for a name.
     pub fn findColumn(self: TriggerTuple, name: []const u8) ?usize {
+        const natts = self.columnCount();
         var i: usize = 0;
-        while (i < self.columnCount()) : (i += 1) {
-            const col_name = self.columnName(i) orelse continue;
-            if (mem.eql(u8, col_name, name)) return i;
+        while (i < natts) : (i += 1) {
+            const col_name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(i)) orelse continue;
+            if (cstr.eql(col_name, name)) return i;
         }
         return null;
     }
@@ -299,8 +285,11 @@ pub const TriggerTuple = struct {
         }
         const gpa = palloc.allocator;
         const values = try gpa.alloc(c.Datum, natts);
+        defer gpa.free(values);
         const nulls = try gpa.alloc(bool, natts);
+        defer gpa.free(nulls);
         const replaces = try gpa.alloc(bool, natts);
+        defer gpa.free(replaces);
         @memset(values, 0);
         @memset(nulls, false);
         @memset(replaces, false);
@@ -335,17 +324,8 @@ pub const TriggerResult = struct {
         return self.datum;
     }
 
-    /// Return a tuple (typically the modified NEW row from a BEFORE trigger).
-    pub fn returnNew(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = shim.pguana_pointer_datum(@ptrCast(tuple.tuple)) };
-    }
-
-    /// Return the OLD row unchanged.
-    pub fn returnOld(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = shim.pguana_pointer_datum(@ptrCast(tuple.tuple)) };
-    }
-
-    /// Return an explicit tuple.
+    /// Return a tuple (the modified NEW row from a BEFORE trigger, or OLD
+    /// when keeping the original).
     pub fn returnTuple(tuple: TriggerTuple) TriggerResult {
         return .{ .datum = shim.pguana_pointer_datum(@ptrCast(tuple.tuple)) };
     }
@@ -353,11 +333,6 @@ pub const TriggerResult = struct {
     /// Return NULL: skip the operation for a BEFORE row trigger, or the
     /// normal result for AFTER and statement-level triggers.
     pub fn returnNull() TriggerResult {
-        return .{ .datum = 0 };
-    }
-
-    /// An alias for `returnNull`: skip the row in a BEFORE row trigger.
-    pub fn skip() TriggerResult {
         return .{ .datum = 0 };
     }
 };

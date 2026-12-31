@@ -1,17 +1,15 @@
 //! Command options and the default paths under a project root.
 
 const std = @import("std");
-const ArenaAllocator = std.heap.ArenaAllocator;
 const Io = std.Io;
 const Dir = Io.Dir;
 const path = Io.Dir.path;
 const mem = std.mem;
-const Allocator = mem.Allocator;
-const process = std.process;
 const testing = std.testing;
 
 const helpers = @import("helpers.zig");
 const Context = helpers.Context;
+const testutil = @import("testutil.zig");
 
 pub const default_port: u16 = 55432;
 
@@ -31,7 +29,6 @@ pub const Options = struct {
     filter: ?[]const u8 = null,
     count: u32 = 1,
     benchtime: ?[]const u8 = null,
-    no_env: bool = false,
     destdir: ?[]const u8 = null,
 };
 
@@ -122,26 +119,11 @@ fn resolveName(ctx: *Context, root: []const u8, given: ?[]const u8) ![]const u8 
 }
 
 test "defaults resolve under an absolute root" {
-    var out_buffer: [256]u8 = undefined;
-    var err_buffer: [256]u8 = undefined;
-    var out_writer: Io.Writer = .fixed(&out_buffer);
-    var err_writer: Io.Writer = .fixed(&err_buffer);
-    var env_map: process.Environ.Map = .init(testing.allocator);
-    defer env_map.deinit();
-    var arena: ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    var ctx: Context = .{
-        .io = testing.io,
-        .gpa = testing.allocator,
-        .arena = arena.allocator(),
-        .stdout = &out_writer,
-        .stderr = &err_writer,
-        .environ = process.Environ.empty,
-        .environ_map = &env_map,
-        .prog = "pguana",
-    };
+    var fixture: testutil.Fixture = undefined;
+    fixture.init();
+    defer fixture.deinit();
 
-    const paths = try resolvePaths(&ctx, .{ .name = "hello" }, true);
+    const paths = try resolvePaths(&fixture.ctx, .{ .name = "hello" }, true);
     try testing.expect(path.isAbsolute(paths.root));
     try testing.expectEqualStrings("pg_config", paths.pg_config);
     try testing.expectEqualStrings("hello", paths.name);
@@ -152,26 +134,11 @@ test "defaults resolve under an absolute root" {
 }
 
 test "explicit paths are kept or made absolute" {
-    var out_buffer: [256]u8 = undefined;
-    var err_buffer: [256]u8 = undefined;
-    var out_writer: Io.Writer = .fixed(&out_buffer);
-    var err_writer: Io.Writer = .fixed(&err_buffer);
-    var env_map: process.Environ.Map = .init(testing.allocator);
-    defer env_map.deinit();
-    var arena: ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    var ctx: Context = .{
-        .io = testing.io,
-        .gpa = testing.allocator,
-        .arena = arena.allocator(),
-        .stdout = &out_writer,
-        .stderr = &err_writer,
-        .environ = process.Environ.empty,
-        .environ_map = &env_map,
-        .prog = "pguana",
-    };
+    var fixture: testutil.Fixture = undefined;
+    fixture.init();
+    defer fixture.deinit();
 
-    const paths = try resolvePaths(&ctx, .{
+    const paths = try resolvePaths(&fixture.ctx, .{
         .pg_config = "/opt/pg/bin/pg_config",
         .name = "hello",
         .share = "/abs/share",

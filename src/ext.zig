@@ -251,10 +251,6 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             return out;
         }
 
-        pub fn sqlSignature(comptime key: []const u8) []const u8 {
-            return sqlSignatureWith(key, custom.Empty);
-        }
-
         fn invokeWith(
             fcinfo: c.FunctionCallInfo,
             comptime Registry: type,
@@ -288,10 +284,6 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             }
         }
 
-        fn invoke(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
-            return invokeWith(fcinfo, custom.Empty);
-        }
-
         pub fn exportSymbolsWith(comptime key: []const u8, comptime Registry: type) void {
             const W = struct {
                 fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
@@ -307,10 +299,6 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
                 @export(&W.callWrapper, .{ .name = key });
                 @export(&W.finfoWrapper, .{ .name = "pg_finfo_" ++ key });
             }
-        }
-
-        pub fn exportSymbols(comptime key: []const u8) void {
-            return exportSymbolsWith(key, custom.Empty);
         }
     };
 }
@@ -404,7 +392,8 @@ pub fn extension(comptime manifest: anytype) type {
             const R = @typeInfo(@TypeOf(fini_fn)).@"fn".return_type.?;
             var boundary = err.beginBoundary();
             if (@typeInfo(R) == .error_union) {
-                _ = boundary.finish(void, fini_fn());
+                fini_fn() catch |e| boundary.fail(e);
+                boundary.check();
             } else {
                 fini_fn();
                 boundary.check();
@@ -425,7 +414,8 @@ pub fn extension(comptime manifest: anytype) type {
                 const R = @typeInfo(@TypeOf(init_fn)).@"fn".return_type.?;
                 var boundary = err.beginBoundary();
                 if (@typeInfo(R) == .error_union) {
-                    _ = boundary.finish(void, init_fn());
+                    init_fn() catch |e| boundary.fail(e);
+                    boundary.check();
                 } else {
                     init_fn();
                     boundary.check();

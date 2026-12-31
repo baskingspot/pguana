@@ -47,7 +47,7 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
     if (invokeCatching(func)) |value| {
         if (guard.isPoisoned() or guard.cancelPending()) {
             try rollback(saved);
-            guard.setPoisoned(was_poisoned);
+            shim.pguana_set_poisoned(was_poisoned);
             shim.pguana_mark_handled();
             return error.PgError;
         }
@@ -55,7 +55,7 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
         return value;
     } else |e| {
         try rollback(saved);
-        guard.setPoisoned(was_poisoned);
+        shim.pguana_set_poisoned(was_poisoned);
         shim.pguana_mark_handled();
         return e;
     }
@@ -90,14 +90,14 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
         if (guard.isPoisoned() or guard.cancelPending()) {
             c.PopActiveSnapshot();
             c.AbortCurrentTransaction();
-            guard.clearAllFlags();
+            shim.pguana_clear_all_flags();
             _ = palloc.switchTo(saved_context);
             return error.PgError;
         }
         c.PopActiveSnapshot();
         guard.call(c.CommitTransactionCommand, .{}) catch |e| {
             c.AbortCurrentTransaction();
-            guard.clearAllFlags();
+            shim.pguana_clear_all_flags();
             _ = palloc.switchTo(saved_context);
             return e;
         };
@@ -106,7 +106,7 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
     } else |e| {
         c.PopActiveSnapshot();
         c.AbortCurrentTransaction();
-        guard.clearAllFlags();
+        shim.pguana_clear_all_flags();
         _ = palloc.switchTo(saved_context);
         return e;
     }
@@ -178,19 +178,13 @@ fn invoke(func: anytype) CallResult(@TypeOf(func)) {
 }
 
 fn release(saved: Saved) err.Error!void {
-    guard.call(c.ReleaseCurrentSubTransaction, .{}) catch |e| {
-        restore(saved);
-        return e;
-    };
-    restore(saved);
+    defer restore(saved);
+    try guard.call(c.ReleaseCurrentSubTransaction, .{});
 }
 
 fn rollback(saved: Saved) err.Error!void {
-    guard.call(c.RollbackAndReleaseCurrentSubTransaction, .{}) catch |e| {
-        restore(saved);
-        return e;
-    };
-    restore(saved);
+    defer restore(saved);
+    try guard.call(c.RollbackAndReleaseCurrentSubTransaction, .{});
 }
 
 fn restore(saved: Saved) void {
@@ -204,7 +198,7 @@ fn CallResult(comptime F: type) type {
         .pointer => |p| blk: {
             if (@typeInfo(p.child) != .@"fn") {
                 @compileError(
-                    "pguana: subtransaction expects a function or a struct with a call method",
+                    "pguana: transaction expects a function or a struct with a call method",
                 );
             }
             break :blk p.child;
@@ -212,23 +206,23 @@ fn CallResult(comptime F: type) type {
         .@"struct" => blk: {
             if (!@hasDecl(F, "call")) {
                 @compileError(
-                    "pguana: subtransaction expects a function or a struct with a call method",
+                    "pguana: transaction expects a function or a struct with a call method",
                 );
             }
             break :blk @TypeOf(F.call);
         },
         else => @compileError(
-            "pguana: subtransaction expects a function or a struct with a call method",
+            "pguana: transaction expects a function or a struct with a call method",
         ),
     };
     const info = @typeInfo(fn_type).@"fn";
     if (info.is_generic) {
-        @compileError("pguana: a subtransaction callback must not be generic");
+        @compileError("pguana: a transaction callback must not be generic");
     }
     const ret = info.return_type orelse
-        @compileError("pguana: a subtransaction callback must return an error union");
+        @compileError("pguana: a transaction callback must return an error union");
     if (@typeInfo(ret) != .error_union) {
-        @compileError("pguana: a subtransaction callback must return an error union");
+        @compileError("pguana: a transaction callback must return an error union");
     }
     return err.Error!@typeInfo(ret).error_union.payload;
 }

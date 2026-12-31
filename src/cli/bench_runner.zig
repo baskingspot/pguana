@@ -4,10 +4,7 @@
 //! iteration count and prints Go benchmark lines for benchstat.
 
 const std = @import("std");
-const Io = std.Io;
-const path = Io.Dir.path;
 const mem = std.mem;
-const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const cli = @import("cli");
@@ -32,7 +29,7 @@ const usage =
     \\  --filter/-f SUB     run only benchmarks whose name contains SUB
     \\  --count/-c N        run each benchmark N times (default 1)
     \\  --benchtime/-t D    run each benchmark for D (default 100ms), or Nx for N iterations
-    \\  --no-env            suppress the header lines (accepted for bench tool compatibility)
+    \\  --no-env            accepted for bench tool compatibility; no-op
     \\  -h, --help          show this help
     \\
 ;
@@ -52,9 +49,7 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
     args.program_name = ctx.prog;
     var opts: options.Options = .{};
     while (args.next()) |tok| switch (tok) {
-        .positional => |value| {
-            return helpers.usage(ctx, usage, "unexpected argument '{s}'", .{value});
-        },
+        .positional => return helpers.usageUnexpected(ctx, usage, tok),
         .option => |opt| {
             if (opt.isSwitch("help", 'h')) {
                 _ = try helpers.showHelp(ctx, usage);
@@ -80,9 +75,10 @@ pub fn parse(ctx: *Context, tokens: []const []const u8) !Parsed {
             } else if (opt.is("benchtime", 't')) {
                 opts.benchtime = try helpers.takeValue(ctx, &args, opt, usage);
             } else if (opt.isSwitch("no-env", null)) {
-                opts.no_env = true;
+                // Accepted for Go benchmark tool compatibility; pguana does
+                // not emit environment header lines.
             } else {
-                return helpers.usage(ctx, usage, "unknown option '{f}'", .{opt});
+                return helpers.usageUnexpected(ctx, usage, tok);
             }
         },
     };
@@ -145,64 +141,26 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const paths = try options.resolvePaths(ctx, opts, true);
     const pg = try pgconfig.resolve(ctx, paths.pg_config);
 
-    const conf_path = try path.join(ctx.arena, &.{ paths.test_share, "pguana_test.conf" });
-    const extra_conf = (try helpers.readFileIfExists(
-        ctx.arena,
-        ctx.io,
-        conf_path,
-        1 << 20,
-    )) orelse "";
-
-    var ephemeral: cluster.Ephemeral = try .start(
+    var ephemeral: cluster.Ephemeral = try cluster.startTestCluster(
         ctx,
         paths.root,
         pg,
         paths.test_share,
         paths.test_lib,
-        extra_conf,
+        paths.name,
     );
     defer ephemeral.deinit(ctx);
 
-    const ext_ident = try helpers.quoteIdent(ctx.arena, paths.name);
-    {
-        var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
-        defer client.deinit();
-        const sql = try ctx.arena.print("CREATE EXTENSION {s}", .{ext_ident});
-        var outcome = try client.query(ctx.gpa, sql);
-        defer outcome.deinit();
-        if (outcome.error_info) |*err| {
-            try wire.printError(ctx.stderr, "CREATE EXTENSION failed", err);
-            return error.Reported;
-        }
-    }
+    var client = try helpers.connectClient(
+        ctx,
+        ephemeral.socket_dir,
+        ephemeral.port,
+        "postgres",
+        "cluster",
+    );
+    defer client.deinit();
 
-    {
-        var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
-        defer client.deinit();
-        var probe = try client.query(
-            ctx.gpa,
-            "SELECT to_regprocedure('pguana_test.setup()') IS NOT NULL",
-        );
-        defer probe.deinit();
-        if (probe.error_info) |*err| {
-            try wire.printError(ctx.stderr, "cannot probe pguana_test.setup", err);
-            return error.Reported;
-        }
-        const value: []const u8 = if (probe.rows.len > 0 and probe.rows[0].len > 0)
-            (probe.rows[0][0] orelse "f")
-        else
-            "f";
-        if (value.len > 0 and value[0] == 't') {
-            var setup = try client.query(ctx.gpa, "SELECT pguana_test.setup()");
-            defer setup.deinit();
-            if (setup.error_info) |*err| {
-                try wire.printError(ctx.stderr, "pguana_test.setup failed", err);
-                return error.Reported;
-            }
-        }
-    }
-
-    const rows = try loadBenchmarks(ctx, &ephemeral);
+    const rows = try loadBenchmarks(ctx, &client);
     var ran: u32 = 0;
     for (rows) |row| {
         if (opts.filter) |filter| {
@@ -213,10 +171,10 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         while (sample < opts.count) : (sample += 1) {
             const result: Measurement = switch (bench_time) {
                 .iterations => |n| blk: {
-                    const total = try runOnce(ctx, &ephemeral, row.func, @max(n, 1));
+                    const total = try runOnce(ctx, &client, row.func, @max(n, 1));
                     break :blk .{ .n = @max(n, 1), .total_ns = total };
                 },
-                .duration_ns => |target_ns| try calibrate(ctx, &ephemeral, row.func, target_ns),
+                .duration_ns => |target_ns| try calibrate(ctx, &client, row.func, target_ns),
             };
             const n_f: f64 = @floatFromInt(result.n);
             const ns_per_op = result.total_ns / n_f;
@@ -244,7 +202,7 @@ const Measurement = struct {
 
 fn calibrate(
     ctx: *Context,
-    ephemeral: *const cluster.Ephemeral,
+    client: *wire.Client,
     func: []const u8,
     target_ns: u64,
 ) !Measurement {
@@ -252,7 +210,7 @@ fn calibrate(
     var total: f64 = 0;
     var round: usize = 0;
     while (true) : (round += 1) {
-        total = try runOnce(ctx, ephemeral, func, n);
+        total = try runOnce(ctx, client, func, n);
         if (total >= @as(f64, @floatFromInt(target_ns))) break;
         if (round >= 40) break;
         const target_f: f64 = @floatFromInt(target_ns);
@@ -266,12 +224,10 @@ fn calibrate(
 
 fn runOnce(
     ctx: *Context,
-    ephemeral: *const cluster.Ephemeral,
+    client: *wire.Client,
     func: []const u8,
     n: u64,
 ) !f64 {
-    var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
-    defer client.deinit();
     const ident = try helpers.quoteIdent(ctx.arena, func);
     const sql = try ctx.arena.print("SELECT pguana_test.{s}({d})", .{ ident, n });
     var outcome = try client.query(ctx.gpa, sql);
@@ -294,9 +250,7 @@ fn runOnce(
     };
 }
 
-fn loadBenchmarks(ctx: *Context, ephemeral: *const cluster.Ephemeral) ![]const BenchRow {
-    var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
-    defer client.deinit();
+fn loadBenchmarks(ctx: *Context, client: *wire.Client) ![]const BenchRow {
     var outcome = try client.query(
         ctx.gpa,
         "SELECT name, func FROM pguana_test.benchmarks ORDER BY ord",
@@ -315,30 +269,6 @@ fn loadBenchmarks(ctx: *Context, ephemeral: *const cluster.Ephemeral) ![]const B
         });
     }
     return list.toOwnedSlice(ctx.arena);
-}
-
-fn connectTo(
-    ctx: *Context,
-    socket_dir: []const u8,
-    port: u16,
-    database: []const u8,
-) !wire.Client {
-    var failure: ?wire.Failure = null;
-    defer {
-        if (failure) |*info| info.deinit();
-    }
-    return wire.connect(ctx.io, ctx.gpa, .{
-        .socket_dir = socket_dir,
-        .port = port,
-        .database = database,
-    }, &failure) catch |err| {
-        if (failure) |*info| {
-            try wire.printError(ctx.stderr, "connection rejected", &info.error_info);
-        } else {
-            try helpers.report(ctx, "cannot connect to cluster: {s}", .{@errorName(err)});
-        }
-        return error.Reported;
-    };
 }
 
 test "bench flag parsing takes filter, count, and benchtime" {
@@ -364,7 +294,6 @@ test "bench flag parsing takes filter, count, and benchtime" {
     try testing.expectEqualStrings("Spi", opts.filter.?);
     try testing.expectEqual(@as(u32, 5), opts.count);
     try testing.expectEqualStrings("250ms", opts.benchtime.?);
-    try testing.expect(opts.no_env);
 }
 
 test "benchtime parses durations and iteration counts" {

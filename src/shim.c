@@ -47,6 +47,8 @@
 #include "utils/typcache.h"
 #include "parser/parse_type.h"
 
+#include "shim.h"
+
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -61,8 +63,10 @@ static pthread_t pguana_backend_thread;
 static bool pguana_backend_thread_set = false;
 
 static bool pguana_on_backend_thread(void) {
-    return !pguana_backend_thread_set ||
-        pthread_equal(pthread_self(), pguana_backend_thread);
+    if (!pguana_backend_thread_set) {
+        return true;
+    }
+    return pthread_equal(pthread_self(), pguana_backend_thread) != 0;
 }
 
 const Pg_magic_struct *pguana_magic(void) {
@@ -75,7 +79,7 @@ const Pg_magic_struct *pguana_magic(void) {
 }
 
 const Pg_finfo_record *pguana_finfo(void) {
-    static const Pg_finfo_record record = { .api_version = 1 };
+    static const Pg_finfo_record record = {.api_version = 1};
     return &record;
 }
 
@@ -96,42 +100,39 @@ void pguana_set_isnull(FunctionCallInfo fcinfo, bool isnull) {
 /* --- text and bytea varlena access ------------------------------------- */
 
 int pguana_text_bytes_inline(Datum d, const char **out) {
-    struct varlena *v = (struct varlena *) DatumGetPointer(d);
+    struct varlena *v = (struct varlena *)DatumGetPointer(d);
     if (VARATT_IS_EXTERNAL(v) || VARATT_IS_COMPRESSED(v)) return -1;
     *out = VARDATA_ANY(v);
-    return VARSIZE_ANY_EXHDR(v);
+    return (int)VARSIZE_ANY_EXHDR(v);
 }
 
 int pguana_text_bytes(Datum d, const char **out) {
-    struct varlena *v = pg_detoast_datum_packed((struct varlena *) DatumGetPointer(d));
+    struct varlena *v = pg_detoast_datum_packed((struct varlena *)DatumGetPointer(d));
     *out = VARDATA_ANY(v);
-    return VARSIZE_ANY_EXHDR(v);
+    return (int)VARSIZE_ANY_EXHDR(v);
 }
 
 Datum pguana_make_text(const char *data, int len) {
-    Size size = VARHDRSZ + (Size) len;
-    struct varlena *t = (struct varlena *) MemoryContextAllocExtended(
-        CurrentMemoryContext,
-        size,
-        MCXT_ALLOC_NO_OOM
-    );
-    if (t == NULL) return (Datum) 0;
+    Size size = VARHDRSZ + (Size)len;
+    struct varlena *t =
+        (struct varlena *)MemoryContextAllocExtended(CurrentMemoryContext, size, MCXT_ALLOC_NO_OOM);
+    if (t == NULL) return (Datum)0;
     SET_VARSIZE(t, size);
-    if (len > 0) memcpy(VARDATA(t), data, (Size) len);
+    if (len > 0) memcpy(VARDATA(t), data, (Size)len);
     return PointerGetDatum(t);
 }
 
 int pguana_bytea_bytes(Datum d, const char **out) {
     bytea *b = DatumGetByteaPP(d);
     *out = VARDATA_ANY(b);
-    return VARSIZE_ANY_EXHDR(b);
+    return (int)VARSIZE_ANY_EXHDR(b);
 }
 
 Datum pguana_make_bytea(const char *data, int len) {
-    bytea *b = (bytea *) palloc((Size) len + VARHDRSZ);
-    SET_VARSIZE(b, (Size) len + VARHDRSZ);
+    bytea *b = (bytea *)palloc((Size)len + VARHDRSZ);
+    SET_VARSIZE(b, (Size)len + VARHDRSZ);
     if (len > 0) {
-        memcpy(VARDATA(b), data, (Size) len);
+        memcpy(VARDATA(b), data, (Size)len);
     }
     return PointerGetDatum(b);
 }
@@ -139,11 +140,11 @@ Datum pguana_make_bytea(const char *data, int len) {
 int pguana_arg_cstring_bytes(FunctionCallInfo fcinfo, int i, const char **out) {
     const char *s = DatumGetCString(fcinfo->args[i].value);
     *out = s;
-    return (int) strlen(s);
+    return (int)strlen(s);
 }
 
 int pguana_arg_stringinfo_bytes(FunctionCallInfo fcinfo, int i, const char **out) {
-    StringInfo buf = (StringInfo) DatumGetPointer(fcinfo->args[i].value);
+    StringInfo buf = (StringInfo)DatumGetPointer(fcinfo->args[i].value);
     int remaining = buf->len - buf->cursor;
     *out = buf->data + buf->cursor;
     buf->cursor = buf->len;
@@ -151,9 +152,9 @@ int pguana_arg_stringinfo_bytes(FunctionCallInfo fcinfo, int i, const char **out
 }
 
 Datum pguana_make_cstring(const char *data, int len) {
-    char *s = (char *) palloc((Size) len + 1);
+    char *s = (char *)palloc((Size)len + 1);
     if (len > 0) {
-        memcpy(s, data, (Size) len);
+        memcpy(s, data, (Size)len);
     }
     s[len] = '\0';
     return CStringGetDatum(s);
@@ -166,20 +167,20 @@ void pguana_uuid_get(Datum d, uint8_t *out) {
 }
 
 Datum pguana_uuid_make(const uint8_t *bytes) {
-    uint8_t *p = (uint8_t *) palloc(16);
+    uint8_t *p = (uint8_t *)palloc(16);
     memcpy(p, bytes, 16);
     return PointerGetDatum(p);
 }
 
 void pguana_interval_get(Datum d, int64 *time, int32 *day, int32 *month) {
-    Interval *v = (Interval *) DatumGetPointer(d);
+    Interval *v = (Interval *)DatumGetPointer(d);
     *time = v->time;
     *day = v->day;
     *month = v->month;
 }
 
 Datum pguana_interval_make(int64 time, int32 day, int32 month) {
-    Interval *v = (Interval *) palloc(sizeof(Interval));
+    Interval *v = (Interval *)palloc(sizeof(Interval));
     v->time = time;
     v->day = day;
     v->month = month;
@@ -187,13 +188,13 @@ Datum pguana_interval_make(int64 time, int32 day, int32 month) {
 }
 
 void pguana_timetz_get(Datum d, int64 *time, int32 *zone) {
-    TimeTzADT *v = (TimeTzADT *) DatumGetPointer(d);
+    TimeTzADT *v = (TimeTzADT *)DatumGetPointer(d);
     *time = v->time;
     *zone = v->zone;
 }
 
 Datum pguana_timetz_make(int64 time, int32 zone) {
-    TimeTzADT *v = (TimeTzADT *) palloc(sizeof(TimeTzADT));
+    TimeTzADT *v = (TimeTzADT *)palloc(sizeof(TimeTzADT));
     v->time = time;
     v->zone = zone;
     return PointerGetDatum(v);
@@ -205,7 +206,7 @@ void pguana_name_get(Datum d, char *out) {
 }
 
 Datum pguana_name_make(const char *data) {
-    Name n = (Name) palloc0(NAMEDATALEN);
+    Name n = (Name)palloc0(NAMEDATALEN);
     memcpy(NameStr(*n), data, NAMEDATALEN);
     return NameGetDatum(n);
 }
@@ -218,16 +219,16 @@ int pguana_type_output_text(Datum d, Oid typid, const char **out) {
     getTypeOutputInfo(typid, &typoutput, &typisvarlena);
     char *text = OidOutputFunctionCall(typoutput, d);
     *out = text;
-    return (int) strlen(text);
+    return (int)strlen(text);
 }
 
 Datum pguana_type_input_text(Oid typid, const char *data, int len) {
     Oid typinput;
     Oid typioparam;
     getTypeInputInfo(typid, &typinput, &typioparam);
-    char *buf = (char *) palloc((Size) len + 1);
+    char *buf = (char *)palloc((Size)len + 1);
     if (len > 0) {
-        memcpy(buf, data, (Size) len);
+        memcpy(buf, data, (Size)len);
     }
     buf[len] = '\0';
     return OidInputFunctionCall(typinput, buf, typioparam, -1);
@@ -272,7 +273,7 @@ Oid pguana_array_element_type(Oid array_oid) {
 void pguana_log(int level, const char *msg) {
     if (!pguana_on_backend_thread()) {
         fprintf(stderr, "pguana: log from a non-backend thread: %s\n", msg);
-        fflush(stderr);
+        (void)fflush(stderr);
         return;
     }
     switch (level) {
@@ -307,32 +308,23 @@ Oid pguana_tupdesc_attr_typid(TupleDesc desc, int i) {
 
 /* Resolve a manifest custom type in the extension that owns this library,
  * avoiding search_path and collisions with other extensions. */
-Oid pguana_extension_type_oid(
-    const char *extname,
-    int extlen,
-    const char *typename,
-    int typelen
-) {
-    char *ext_buf = (char *) palloc((size_t) extlen + 1);
-    memcpy(ext_buf, extname, (size_t) extlen);
+Oid pguana_extension_type_oid(const char *extname, int extlen, const char *typename, int typelen) {
+    char *ext_buf = (char *)palloc((size_t)extlen + 1);
+    memcpy(ext_buf, extname, (size_t)extlen);
     ext_buf[extlen] = '\0';
     Oid ext_oid = get_extension_oid(ext_buf, true);
     pfree(ext_buf);
     if (!OidIsValid(ext_oid)) return InvalidOid;
     HeapTuple ext_tup = SearchSysCache1(EXTENSIONOID, ObjectIdGetDatum(ext_oid));
     if (!HeapTupleIsValid(ext_tup)) return InvalidOid;
-    Form_pg_extension ext = (Form_pg_extension) GETSTRUCT(ext_tup);
+    Form_pg_extension ext = (Form_pg_extension)GETSTRUCT(ext_tup);
     Oid nsp = ext->extnamespace;
     ReleaseSysCache(ext_tup);
-    char *type_buf = (char *) palloc((size_t) typelen + 1);
-    memcpy(type_buf, typename, (size_t) typelen);
+    char *type_buf = (char *)palloc((size_t)typelen + 1);
+    memcpy(type_buf, typename, (size_t)typelen);
     type_buf[typelen] = '\0';
-    Oid oid = GetSysCacheOid2(
-        TYPENAMENSP,
-        Anum_pg_type_oid,
-        CStringGetDatum(type_buf),
-        ObjectIdGetDatum(nsp)
-    );
+    Oid oid = GetSysCacheOid2(TYPENAMENSP, Anum_pg_type_oid, CStringGetDatum(type_buf),
+                              ObjectIdGetDatum(nsp));
     pfree(type_buf);
     return oid;
 }
@@ -342,25 +334,25 @@ Oid pguana_base_type(Oid oid) {
 }
 
 void *pguana_portal_by_name(const char *name) {
-    return (void *) GetPortalByName(name);
+    return (void *)GetPortalByName(name);
 }
 
 const char *pguana_portal_name(void *portal) {
-    return portal == NULL ? NULL : ((Portal) portal)->name;
+    return portal == NULL ? NULL : ((Portal)portal)->name;
 }
 
 void pguana_cursor_fetch(void *portal, bool forward, long count) {
-    SPI_cursor_fetch((Portal) portal, forward, count);
+    SPI_cursor_fetch((Portal)portal, forward, count);
 }
 
 void pguana_cursor_close(void *portal) {
-    SPI_cursor_close((Portal) portal);
+    SPI_cursor_close((Portal)portal);
 }
 
 /* Resolve a SQL type name (possibly schema-qualified) to its OID. */
 Oid pguana_type_oid(const char *name, int len) {
-    char *buf = (char *) palloc((size_t) len + 1);
-    memcpy(buf, name, (size_t) len);
+    char *buf = (char *)palloc((size_t)len + 1);
+    memcpy(buf, name, (size_t)len);
     buf[len] = '\0';
     Oid oid = InvalidOid;
     int32 typmod = -1;
@@ -379,22 +371,16 @@ Datum pguana_datum_copy(Datum d, Oid oid) {
 
 /* --- composite datums -------------------------------------------------- */
 
-void pguana_composite_deform(
-    Datum d,
-    Datum **values,
-    bool **nulls,
-    Oid **types,
-    int *natts
-) {
+void pguana_composite_deform(Datum d, Datum **values, bool **nulls, Oid **types, int *natts) {
     HeapTupleHeader td = DatumGetHeapTupleHeader(d);
     Oid type_id = HeapTupleHeaderGetTypeId(td);
     int32 typmod = HeapTupleHeaderGetTypMod(td);
     TupleDesc tupdesc = lookup_rowtype_tupdesc(type_id, typmod);
     int n = tupdesc->natts;
 
-    Datum *vals = (Datum *) palloc(sizeof(Datum) * (Size) n);
-    bool *nulls_arr = (bool *) palloc(sizeof(bool) * (Size) n);
-    Oid *types_arr = (Oid *) palloc(sizeof(Oid) * (Size) n);
+    Datum *vals = (Datum *)palloc(sizeof(Datum) * (Size)n);
+    bool *nulls_arr = (bool *)palloc(sizeof(bool) * (Size)n);
+    Oid *types_arr = (Oid *)palloc(sizeof(Oid) * (Size)n);
 
     HeapTupleData tmptup;
     memset(&tmptup, 0, sizeof(tmptup));
@@ -418,7 +404,7 @@ void pguana_composite_deform(
 void pguana_composite_field_types(Oid typid, Oid **types, int *natts) {
     TupleDesc tupdesc = lookup_rowtype_tupdesc(typid, -1);
     int n = tupdesc->natts;
-    Oid *types_arr = (Oid *) palloc(sizeof(Oid) * (Size) n);
+    Oid *types_arr = (Oid *)palloc(sizeof(Oid) * (Size)n);
     for (int i = 0; i < n; i++) {
         types_arr[i] = TupleDescAttr(tupdesc, i)->atttypid;
     }
@@ -431,12 +417,10 @@ Datum pguana_composite_make(Oid typid, const Datum *values, const bool *nulls, i
     TupleDesc tupdesc = lookup_rowtype_tupdesc(typid, -1);
     if (tupdesc->natts != n) {
         ReleaseTupleDesc(tupdesc);
-        ereport(ERROR, (
-            errcode(ERRCODE_DATATYPE_MISMATCH),
-            errmsg("pguana: composite field count does not match the SQL type")
-        ));
+        ereport(ERROR, (errcode(ERRCODE_DATATYPE_MISMATCH),
+                        errmsg("pguana: composite field count does not match the SQL type")));
     }
-    HeapTuple tuple = heap_form_tuple(tupdesc, (Datum *) values, (bool *) nulls);
+    HeapTuple tuple = heap_form_tuple(tupdesc, (Datum *)values, (bool *)nulls);
     ReleaseTupleDesc(tupdesc);
     return HeapTupleGetDatum(tuple);
 }
@@ -444,13 +428,6 @@ Datum pguana_composite_make(Oid typid, const Datum *values, const bool *nulls, i
 /* --- the error slot ---------------------------------------------------- */
 
 #define PGUANA_SLOT_LEN 512
-
-typedef struct {
-    const char *sqlstate;
-    const char *message;
-    const char *detail;
-    const char *hint;
-} PguanaErrorSpec;
 
 static struct {
     int code;
@@ -472,12 +449,8 @@ static ErrorData *pguana_saved_error = NULL;
 static void pguana_init_error_context(void) {
     if (pguana_error_context == NULL) {
         pguana_error_context = AllocSetContextCreateInternal(
-            TopMemoryContext,
-            "pguana error",
-            ALLOCSET_DEFAULT_MINSIZE,
-            ALLOCSET_DEFAULT_INITSIZE,
-            ALLOCSET_DEFAULT_MAXSIZE
-        );
+            TopMemoryContext, "pguana error", ALLOCSET_DEFAULT_MINSIZE, ALLOCSET_DEFAULT_INITSIZE,
+            ALLOCSET_DEFAULT_MAXSIZE);
     }
 }
 
@@ -493,31 +466,20 @@ static void pguana_copy_slot_n(char *dst, const char *src, int len) {
         dst[0] = '\0';
         return;
     }
-    size_t n = (size_t) len;
+    size_t n = (size_t)len;
     if (n >= PGUANA_SLOT_LEN) {
-        int clipped = pg_mbcliplen(src, (int) n, PGUANA_SLOT_LEN - 1);
-        n = clipped > 0 ? (size_t) clipped : 0;
+        int clipped = pg_mbcliplen(src, (int)n, PGUANA_SLOT_LEN - 1);
+        n = clipped > 0 ? (size_t)clipped : 0;
     }
     memcpy(dst, src, n);
     dst[n] = '\0';
 }
 
-static void pguana_copy_slot(char *dst, const char *src) {
-    pguana_copy_slot_n(dst, src, src == NULL ? 0 : (int) strlen(src));
-}
-
-static void pguana_slot_store_n(
-    int code,
-    const char *message,
-    int message_len,
-    const char *detail,
-    int detail_len,
-    const char *hint,
-    int hint_len
-) {
-    char message_tmp[PGUANA_SLOT_LEN];
-    char detail_tmp[PGUANA_SLOT_LEN];
-    char hint_tmp[PGUANA_SLOT_LEN];
+static void pguana_slot_store_n(int code, const char *message, int message_len, const char *detail,
+                                int detail_len, const char *hint, int hint_len) {
+    char message_tmp[PGUANA_SLOT_LEN] = {0};
+    char detail_tmp[PGUANA_SLOT_LEN] = {0};
+    char hint_tmp[PGUANA_SLOT_LEN] = {0};
     pguana_copy_slot_n(message_tmp, message, message_len);
     pguana_copy_slot_n(detail_tmp, detail, detail_len);
     pguana_copy_slot_n(hint_tmp, hint, hint_len);
@@ -540,49 +502,30 @@ static void pguana_slot_store_n(
 }
 
 static void pguana_slot_store(int code, const char *message, const char *detail, const char *hint) {
-    pguana_slot_store_n(
-        code,
-        message,
-        message == NULL ? 0 : (int) strlen(message),
-        detail,
-        detail == NULL ? 0 : (int) strlen(detail),
-        hint,
-        hint == NULL ? 0 : (int) strlen(hint)
-    );
+    pguana_slot_store_n(code, message, message == NULL ? 0 : (int)strlen(message), detail,
+                        detail == NULL ? 0 : (int)strlen(detail), hint,
+                        hint == NULL ? 0 : (int)strlen(hint));
 }
 
 /* sqlstate is the five ASCII bytes packed big-endian, the tag of
  * pg.sqlstate.SqlState. */
-void pguana_slot_setn(
-    uint64_t sqlstate,
-    const char *message,
-    int message_len,
-    const char *detail,
-    int detail_len,
-    const char *hint,
-    int hint_len
-) {
+void pguana_slot_setn(uint64_t sqlstate, const char *message, int message_len, const char *detail,
+                      int detail_len, const char *hint, int hint_len) {
     pguana_free_saved_error();
     char bytes[5];
-    bytes[0] = (char) ((sqlstate >> 32) & 0xff);
-    bytes[1] = (char) ((sqlstate >> 24) & 0xff);
-    bytes[2] = (char) ((sqlstate >> 16) & 0xff);
-    bytes[3] = (char) ((sqlstate >> 8) & 0xff);
-    bytes[4] = (char) (sqlstate & 0xff);
+    bytes[0] = (char)(uint8_t)(sqlstate >> 32u);
+    bytes[1] = (char)(uint8_t)(sqlstate >> 24u);
+    bytes[2] = (char)(uint8_t)(sqlstate >> 16u);
+    bytes[3] = (char)(uint8_t)(sqlstate >> 8u);
+    bytes[4] = (char)(uint8_t)sqlstate;
     int code = MAKE_SQLSTATE(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
     pguana_slot_store_n(code, message, message_len, detail, detail_len, hint, hint_len);
 }
 
 void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail, const char *hint) {
-    pguana_slot_setn(
-        sqlstate,
-        message,
-        message == NULL ? 0 : (int) strlen(message),
-        detail,
-        detail == NULL ? 0 : (int) strlen(detail),
-        hint,
-        hint == NULL ? 0 : (int) strlen(hint)
-    );
+    pguana_slot_setn(sqlstate, message, message == NULL ? 0 : (int)strlen(message), detail,
+                     detail == NULL ? 0 : (int)strlen(detail), hint,
+                     hint == NULL ? 0 : (int)strlen(hint));
 }
 
 void pguana_slot_clear(void) {
@@ -591,15 +534,28 @@ void pguana_slot_clear(void) {
     pguana_slot.sqlstate[0] = '\0';
 }
 
-const char *pguana_slot_sqlstate(void) { return pguana_slot.sqlstate; }
-const char *pguana_slot_message(void) { return pguana_slot.message; }
-const char *pguana_slot_detail(void) { return pguana_slot.detail; }
-const char *pguana_slot_hint(void) { return pguana_slot.hint; }
+const char *pguana_slot_sqlstate(void) {
+    return pguana_slot.sqlstate;
+}
+const char *pguana_slot_message(void) {
+    return pguana_slot.message;
+}
+const char *pguana_slot_detail(void) {
+    return pguana_slot.detail;
+}
+const char *pguana_slot_hint(void) {
+    return pguana_slot.hint;
+}
 
-bool pguana_is_poisoned(void) { return pguana_poisoned; }
-bool pguana_is_cancel_pending(void) { return pguana_cancel_pending; }
-void pguana_clear_poison(void) { pguana_poisoned = false; }
-void pguana_set_poisoned(bool value) { pguana_poisoned = value; }
+bool pguana_is_poisoned(void) {
+    return pguana_poisoned;
+}
+bool pguana_is_cancel_pending(void) {
+    return pguana_cancel_pending;
+}
+void pguana_set_poisoned(bool value) {
+    pguana_poisoned = value;
+}
 void pguana_clear_all_flags(void) {
     pguana_poisoned = false;
     pguana_cancel_pending = false;
@@ -615,11 +571,11 @@ void pguana_mark_handled(void) {
 }
 
 bool pguana_slot_is_outer(void) {
-    return pguana_slot_live && pguana_slot_owner_depth < pguana_boundary_depth;
+    return (bool)(pguana_slot_live && pguana_slot_owner_depth < pguana_boundary_depth);
 }
 
 bool pguana_outer_error_propagating(void) {
-    return pguana_slot_is_outer() && pguana_slot_propagating;
+    return (bool)(pguana_slot_is_outer() && pguana_slot_propagating);
 }
 
 void pguana_boundary_enter(void) {
@@ -649,7 +605,7 @@ bool pguana_boundary_finish(void) {
 void pguana_raise_slot(void) {
     if (!pguana_on_backend_thread()) {
         fprintf(stderr, "pguana: error raised from a non-backend thread\n");
-        fflush(stderr);
+        (void)fflush(stderr);
         abort();
     }
     pguana_poisoned = false;
@@ -679,12 +635,10 @@ void pguana_raise_slot(void) {
 
 /* --- the guard: catch a longjmp and capture its error ------------------ */
 
-typedef int (*pguana_thunk_fn)(void *ctx);
-
 int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     if (!pguana_on_backend_thread()) {
         fprintf(stderr, "pguana: guarded call from a non-backend thread\n");
-        fflush(stderr);
+        (void)fflush(stderr);
         abort();
     }
     sigjmp_buf *prev_stack = PG_exception_stack;
@@ -708,8 +662,8 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     MemoryContextSwitchTo(prev_mc);
     pguana_boundary_depth = prev_boundary_depth;
 
-    bool had_pending = (pguana_slot_live && pguana_slot_propagating) ||
-        pguana_cancel_pending;
+    bool had_pending =
+        (bool)((pguana_slot_live && pguana_slot_propagating) || pguana_cancel_pending);
     ErrorData *probe = CopyErrorData();
     bool is_cancel = probe->sqlerrcode == ERRCODE_QUERY_CANCELED;
     FreeErrorData(probe);
@@ -733,8 +687,8 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     return 1;
 }
 
-bool pguana_can_raise(void) {
-    return pguana_on_backend_thread() && PG_exception_stack != NULL;
+static bool pguana_can_raise(void) {
+    return (bool)(pguana_on_backend_thread() && PG_exception_stack != NULL);
 }
 
 void pguana_panic(const char *message) {
@@ -743,16 +697,12 @@ void pguana_panic(const char *message) {
             pguana_raise_slot();
         }
         pguana_free_saved_error();
-        pguana_slot_store(
-            MAKE_SQLSTATE('X', 'X', '0', '0', '0'),
-            message,
-            NULL,
-            "a Zig panic inside a PostgreSQL backend"
-        );
+        pguana_slot_store(MAKE_SQLSTATE('X', 'X', '0', '0', '0'), message, NULL,
+                          "a Zig panic inside a PostgreSQL backend");
         pguana_raise_slot();
     }
     fprintf(stderr, "pguana: panic outside a PostgreSQL backend: %s\n", message);
-    fflush(stderr);
+    (void)fflush(stderr);
     abort();
 }
 
@@ -760,6 +710,21 @@ void pguana_panic(const char *message) {
 
 Datum pguana_array_detoast(Datum d) {
     return PointerGetDatum(DatumGetArrayTypeP(d));
+}
+static Oid pguana_array_layout_oid = InvalidOid;
+static int16 pguana_array_layout_len;
+static bool pguana_array_layout_byval;
+static char pguana_array_layout_align;
+
+static void pguana_array_layout(Oid elmtype, int16 *typlen, bool *typbyval, char *typalign) {
+    if (elmtype != pguana_array_layout_oid) {
+        get_typlenbyvalalign(elmtype, &pguana_array_layout_len, &pguana_array_layout_byval,
+                             &pguana_array_layout_align);
+        pguana_array_layout_oid = elmtype;
+    }
+    *typlen = pguana_array_layout_len;
+    *typbyval = pguana_array_layout_byval;
+    *typalign = pguana_array_layout_align;
 }
 
 Oid pguana_array_oid(Oid elmtype) {
@@ -773,20 +738,11 @@ Datum pguana_array_make(const Datum *elems, const bool *nulls, int nelems, Oid e
     int16 typlen;
     bool typbyval;
     char typalign;
-    get_typlenbyvalalign(elmtype, &typlen, &typbyval, &typalign);
-    int dims[1] = { nelems };
-    int lbs[1] = { 1 };
-    ArrayType *a = construct_md_array(
-        (Datum *) elems,
-        (bool *) nulls,
-        1,
-        dims,
-        lbs,
-        elmtype,
-        typlen,
-        typbyval,
-        typalign
-    );
+    pguana_array_layout(elmtype, &typlen, &typbyval, &typalign);
+    int dims[1] = {nelems};
+    int lbs[1] = {1};
+    ArrayType *a = construct_md_array((Datum *)elems, (bool *)nulls, 1, dims, lbs, elmtype, typlen,
+                                      typbyval, typalign);
     return PointerGetDatum(a);
 }
 
@@ -796,7 +752,7 @@ void pguana_array_split(Datum datum, Oid elmtype, Datum **elems, bool **nulls, i
     int16 typlen;
     bool typbyval;
     char typalign;
-    get_typlenbyvalalign(elmtype, &typlen, &typbyval, &typalign);
+    pguana_array_layout(elmtype, &typlen, &typbyval, &typalign);
     deconstruct_array(a, elmtype, typlen, typbyval, typalign, elems, nulls, nelems);
 }
 
@@ -806,28 +762,30 @@ void pguana_array_split(Datum datum, Oid elmtype, Datum **elems, bool **nulls, i
  * columns for both RETURNS SETOF scalar and RETURNS TABLE. */
 void pguana_srf_begin(FunctionCallInfo fcinfo, void **store, void **desc) {
     InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
-    ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+    ReturnSetInfo *rsinfo = (ReturnSetInfo *)fcinfo->resultinfo;
     *store = rsinfo->setResult;
     *desc = rsinfo->setDesc;
 }
 
+/* Opaque TupleDesc accessors for the Zig side: keeping the pointer as void*
+ * avoids materialising TupleDesc's CompactAttribute layout in PG19. */
 int pguana_srf_ncols(void *desc) {
-    return ((TupleDesc) desc)->natts;
+    return pguana_tupdesc_natts((TupleDesc)desc);
 }
 
 Oid pguana_srf_column_type(void *desc, int i) {
-    return TupleDescAttr((TupleDesc) desc, i)->atttypid;
+    return pguana_tupdesc_attr_typid((TupleDesc)desc, i);
 }
 
 void pguana_srf_put(void *store, void *desc, const Datum *values, const bool *nulls) {
-    tuplestore_putvalues((Tuplestorestate *) store, (TupleDesc) desc, values, nulls);
+    tuplestore_putvalues((Tuplestorestate *)store, (TupleDesc)desc, values, nulls);
 }
 
 /* Monotonic nanoseconds: the backend-side clock for pguana benchmarks. */
 int64_t pguana_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t) ts.tv_sec * 1000000000LL + (int64_t) ts.tv_nsec;
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
 /* Zero-copy array views: the header fields of a flat ArrayType and one
@@ -860,38 +818,50 @@ bool pguana_array_get(Datum d, int index, Datum *value, bool *isnull) {
     if (index < 0 || index >= nitems) return false;
     bool hasnull = ARR_HASNULL(arr);
     uint8 *bitmap = hasnull ? ARR_NULLBITMAP(arr) : NULL;
-    if (hasnull && bitmap && (bitmap[index / 8] & (1 << (index % 8))) == 0) return true;
+    if (hasnull && bitmap && (((unsigned)bitmap[index / 8] & (1u << (unsigned)(index % 8))) == 0))
+        return true;
     int16 typlen;
     bool typbyval;
     char typalign;
-    get_typlenbyvalalign(ARR_ELEMTYPE(arr), &typlen, &typbyval, &typalign);
+    pguana_array_layout(ARR_ELEMTYPE(arr), &typlen, &typbyval, &typalign);
     const char *p = ARR_DATA_PTR(arr);
-    for (int i = 0; i < index; i++) {
-        if (hasnull && bitmap && (bitmap[i / 8] & (1 << (i % 8))) == 0) continue;
-        p = (const char *) att_align_nominal((uintptr_t) p, typalign);
-        p = att_addlength_pointer(p, typlen, p);
+    int align_bytes;
+    switch (typalign) {
+        case TYPALIGN_DOUBLE: align_bytes = 8; break;
+        case TYPALIGN_INT: align_bytes = 4; break;
+        case TYPALIGN_SHORT: align_bytes = 2; break;
+        default: align_bytes = 1; break;
     }
-    p = (const char *) att_align_nominal((uintptr_t) p, typalign);
-    *isnull = false;
-    if (typlen == -1) {
-        *value = PointerGetDatum(p);
-    } else if (typbyval) {
-        *value = fetch_att(p, true, typlen);
+    if (!hasnull && typlen > 0 && typlen % align_bytes == 0) {
+        p += (Size)index * (Size)typlen;
     } else {
+        for (int i = 0; i < index; i++) {
+            if (hasnull && bitmap && (((unsigned)bitmap[i / 8] & (1u << (unsigned)(i % 8))) == 0))
+                continue;
+            // NOLINTNEXTLINE(performance-no-int-to-ptr): PostgreSQL alignment macros use uintptr_t
+            p = (const char *)att_align_nominal((uintptr_t)p, typalign);
+            p = att_addlength_pointer(p, typlen, p);
+        }
+        // NOLINTNEXTLINE(performance-no-int-to-ptr): PostgreSQL alignment macros use uintptr_t
+        p = (const char *)att_align_nominal((uintptr_t)p, typalign);
+    }
+    *isnull = false;
+    if (typlen == -1 || !typbyval) {
         *value = PointerGetDatum(p);
+    } else {
+        *value = fetch_att(p, true, typlen);
     }
     return true;
 }
 
 /* --- WAL reader ------------------------------------------------------- */
 
-XLogReaderState *pguana_wal_reader_alloc(int wal_segment_size, bool wait, void **private_data) {
+XLogReaderState *pguana_wal_reader_alloc(int wal_segment_size, bool wait) {
     XLogReaderRoutine routine;
     routine.page_read = wait ? read_local_xlog_page : read_local_xlog_page_no_wait;
     routine.segment_open = wal_segment_open;
     routine.segment_close = wal_segment_close;
     ReadLocalXLogPageNoWaitPrivate *priv = palloc0(sizeof(ReadLocalXLogPageNoWaitPrivate));
-    *private_data = priv;
     return XLogReaderAllocate(wal_segment_size, NULL, &routine, priv);
 }
 
@@ -899,49 +869,36 @@ void pguana_wal_reader_free(XLogReaderState *state) {
     XLogReaderFree(state);
 }
 
-void pguana_wal_reader_begin(XLogReaderState *state, uint64 lsn) {
-    XLogBeginRead(state, (XLogRecPtr) lsn);
-}
-
 uint64 pguana_wal_find_next(XLogReaderState *state, uint64 lsn) {
 #if PG_VERSION_NUM >= 190000
     char *errormsg = NULL;
-    XLogRecPtr found = XLogFindNextRecord(state, (XLogRecPtr) lsn, &errormsg);
-    return (uint64) found;
+    XLogRecPtr found = XLogFindNextRecord(state, (XLogRecPtr)lsn, &errormsg);
+    return (uint64)found;
 #else
-    return (uint64) XLogFindNextRecord(state, (XLogRecPtr) lsn);
+    return (uint64)XLogFindNextRecord(state, (XLogRecPtr)lsn);
 #endif
-}
-
-bool pguana_wal_end_of_wal(XLogReaderState *state) {
-    ReadLocalXLogPageNoWaitPrivate *priv = (ReadLocalXLogPageNoWaitPrivate *) state->private_data;
-    return priv != NULL && priv->end_of_wal;
 }
 
 uint64 pguana_wal_flush_lsn(void) {
     TimeLineID tli;
-    return (uint64) GetFlushRecPtr(&tli);
+    return (uint64)GetFlushRecPtr(&tli);
 }
 
 uint64 pguana_wal_replay_lsn(void) {
     TimeLineID tli;
-    return (uint64) GetXLogReplayRecPtr(&tli);
-}
-
-bool pguana_wal_in_recovery(void) {
-    return RecoveryInProgress();
+    return (uint64)GetXLogReplayRecPtr(&tli);
 }
 
 uint64 pguana_wal_current_lsn(void) {
     TimeLineID tli;
     if (RecoveryInProgress()) {
-        return (uint64) GetXLogReplayRecPtr(&tli);
+        return (uint64)GetXLogReplayRecPtr(&tli);
     }
-    return (uint64) GetFlushRecPtr(&tli);
+    return (uint64)GetFlushRecPtr(&tli);
 }
 
 uint64 pguana_wal_reader_current_lsn(XLogReaderState *state) {
-    return (uint64) state->EndRecPtr;
+    return (uint64)state->EndRecPtr;
 }
 
 int pguana_wal_read_record(XLogReaderState *state, char **errormsg) {
@@ -950,15 +907,15 @@ int pguana_wal_read_record(XLogReaderState *state, char **errormsg) {
 }
 
 uint64 pguana_wal_record_lsn(XLogReaderState *state) {
-    return (uint64) state->record->lsn;
+    return (uint64)state->record->lsn;
 }
 
 uint64 pguana_wal_record_end_lsn(XLogReaderState *state) {
-    return (uint64) state->record->next_lsn;
+    return (uint64)state->record->next_lsn;
 }
 
 uint64 pguana_wal_record_prev_lsn(XLogReaderState *state) {
-    return (uint64) XLogRecGetPrev(state);
+    return (uint64)XLogRecGetPrev(state);
 }
 
 uint32 pguana_wal_record_total_len(XLogReaderState *state) {
@@ -966,23 +923,23 @@ uint32 pguana_wal_record_total_len(XLogReaderState *state) {
 }
 
 uint32 pguana_wal_record_xid(XLogReaderState *state) {
-    return (uint32) XLogRecGetXid(state);
+    return (uint32)XLogRecGetXid(state);
 }
 
 uint8 pguana_wal_record_rmid(XLogReaderState *state) {
-    return (uint8) XLogRecGetRmid(state);
+    return (uint8)XLogRecGetRmid(state);
 }
 
 uint8 pguana_wal_record_info(XLogReaderState *state) {
-    return (uint8) XLogRecGetInfo(state);
+    return (uint8)XLogRecGetInfo(state);
 }
 
 uint32 pguana_wal_record_origin(XLogReaderState *state) {
-    return (uint32) XLogRecGetOrigin(state);
+    return (uint32)XLogRecGetOrigin(state);
 }
 
 uint32 pguana_wal_record_top_xid(XLogReaderState *state) {
-    return (uint32) XLogRecGetTopXid(state);
+    return (uint32)XLogRecGetTopXid(state);
 }
 
 const char *pguana_wal_record_data(XLogReaderState *state, uint32 *len) {
@@ -995,79 +952,67 @@ int pguana_wal_record_max_block_id(XLogReaderState *state) {
 }
 
 bool pguana_wal_record_block_in_use(XLogReaderState *state, int block_id) {
-    if (block_id < 0 || block_id > RM_MAX_ID) {
+    if (block_id < 0 || block_id > XLR_MAX_BLOCK_ID) {
         return false;
     }
-    return XLogRecHasBlockRef(state, (uint8) block_id);
+    return XLogRecHasBlockRef(state, (uint8)block_id);
 }
 
 uint8 pguana_wal_record_block_flags(XLogReaderState *state, int block_id) {
     if (!pguana_wal_record_block_in_use(state, block_id)) {
         return 0;
     }
-    return XLogRecGetBlock(state, (uint8) block_id)->flags;
+    return XLogRecGetBlock(state, (uint8)block_id)->flags;
 }
 
 bool pguana_wal_record_block_has_data(XLogReaderState *state, int block_id) {
     if (!pguana_wal_record_block_in_use(state, block_id)) {
         return false;
     }
-    return XLogRecHasBlockData(state, (uint8) block_id);
+    return XLogRecHasBlockData(state, (uint8)block_id);
 }
 
 bool pguana_wal_record_block_has_image(XLogReaderState *state, int block_id) {
     if (!pguana_wal_record_block_in_use(state, block_id)) {
         return false;
     }
-    return XLogRecHasBlockImage(state, (uint8) block_id);
+    return XLogRecHasBlockImage(state, (uint8)block_id);
 }
 
 bool pguana_wal_record_block_apply_image(XLogReaderState *state, int block_id) {
     if (!pguana_wal_record_block_has_image(state, block_id)) {
         return false;
     }
-    return XLogRecBlockImageApply(state, (uint8) block_id);
+    return XLogRecBlockImageApply(state, (uint8)block_id);
 }
 
 const char *pguana_wal_record_block_data(XLogReaderState *state, int block_id, uint32 *len) {
     Size size = 0;
-    char *data = XLogRecGetBlockData(state, (uint8) block_id, &size);
-    *len = (uint32) size;
+    char *data = XLogRecGetBlockData(state, (uint8)block_id, &size);
+    *len = (uint32)size;
     return data;
 }
 
-void pguana_wal_record_block_tag(
-    XLogReaderState *state,
-    int block_id,
-    uint32 *spc_oid,
-    uint32 *db_oid,
-    uint32 *rel_number,
-    uint8 *forknum,
-    uint32 *blockno
-) {
+void pguana_wal_record_block_tag(XLogReaderState *state, int block_id, uint32 *spc_oid,
+                                 uint32 *db_oid, uint32 *rel_number, uint8 *forknum,
+                                 uint32 *blockno) {
     RelFileLocator locator;
     ForkNumber fork;
     BlockNumber block;
-    XLogRecGetBlockTag(state, (uint8) block_id, &locator, &fork, &block);
-    *spc_oid = (uint32) locator.spcOid;
-    *db_oid = (uint32) locator.dbOid;
-    *rel_number = (uint32) locator.relNumber;
-    *forknum = (uint8) fork;
-    *blockno = (uint32) block;
+    XLogRecGetBlockTag(state, (uint8)block_id, &locator, &fork, &block);
+    *spc_oid = (uint32)locator.spcOid;
+    *db_oid = (uint32)locator.dbOid;
+    *rel_number = (uint32)locator.relNumber;
+    *forknum = (uint8)fork;
+    *blockno = (uint32)block;
 }
 
-bool pguana_wal_record_block_image(
-    XLogReaderState *state,
-    int block_id,
-    uint16 *hole_offset,
-    uint16 *hole_length,
-    uint16 *bimg_len,
-    uint8 *bimg_info
-) {
+bool pguana_wal_record_block_image(XLogReaderState *state, int block_id, uint16 *hole_offset,
+                                   uint16 *hole_length, uint16 *bimg_len, uint8 *bimg_info) {
     if (!pguana_wal_record_block_has_image(state, block_id)) {
         return false;
     }
-    DecodedBkpBlock *block = XLogRecGetBlock(state, (uint8) block_id);
+    DecodedBkpBlock *block = XLogRecGetBlock(state, (uint8)block_id);
     *hole_offset = block->hole_offset;
     *hole_length = block->hole_length;
     *bimg_len = block->bimg_len;
@@ -1076,7 +1021,7 @@ bool pguana_wal_record_block_image(
 }
 
 bool pguana_wal_restore_block_image(XLogReaderState *state, int block_id, char *page) {
-    return RestoreBlockImage(state, (uint8) block_id, page);
+    return RestoreBlockImage(state, (uint8)block_id, page);
 }
 
 const char *pguana_rmgr_name(int rmid) {
@@ -1119,16 +1064,11 @@ int pguana_logical_option_count(List *options) {
     return options == NULL ? 0 : list_length(options);
 }
 
-bool pguana_logical_option_at(
-    List *options,
-    int index,
-    const char **name,
-    const char **value
-) {
+bool pguana_logical_option_at(List *options, int index, const char **name, const char **value) {
     if (options == NULL || index < 0 || index >= list_length(options)) {
         return false;
     }
-    DefElem *def = (DefElem *) lfirst(list_nth_cell(options, index));
+    DefElem *def = (DefElem *)lfirst(list_nth_cell(options, index));
     *name = def->defname;
     if (def->arg == NULL) {
         *value = NULL;
@@ -1170,7 +1110,7 @@ Oid pguana_logical_relation_namespace(Relation rel) {
 }
 
 uint32 pguana_logical_relation_relnumber(Relation rel) {
-    return (uint32) rel->rd_locator.relNumber;
+    return (uint32)rel->rd_locator.relNumber;
 }
 
 bool pguana_logical_relation_is_rewrite(Relation rel) {
@@ -1181,13 +1121,8 @@ TupleDesc pguana_logical_relation_desc(Relation rel) {
     return RelationGetDescr(rel);
 }
 
-Datum pguana_logical_tuple_get(
-    HeapTuple tup,
-    TupleDesc desc,
-    int col,
-    bool *isnull,
-    bool *unchanged_toast
-) {
+Datum pguana_logical_tuple_get(HeapTuple tup, TupleDesc desc, int col, bool *isnull,
+                               bool *unchanged_toast) {
     Datum value = heap_getattr(tup, col + 1, desc, isnull);
     *unchanged_toast = false;
     if (!*isnull) {
@@ -1199,13 +1134,8 @@ Datum pguana_logical_tuple_get(
     return value;
 }
 
-char *pguana_logical_tuple_column_text(
-    HeapTuple tup,
-    TupleDesc desc,
-    int col,
-    bool *isnull,
-    bool *unchanged_toast
-) {
+char *pguana_logical_tuple_column_text(HeapTuple tup, TupleDesc desc, int col, bool *isnull,
+                                       bool *unchanged_toast) {
     Datum value = pguana_logical_tuple_get(tup, desc, col, isnull, unchanged_toast);
     if (*isnull || *unchanged_toast) {
         return NULL;
@@ -1222,15 +1152,15 @@ char *pguana_logical_tuple_column_text(
 }
 
 int pguana_logical_change_action(ReorderBufferChange *change) {
-    return (int) change->action;
+    return (int)change->action;
 }
 
 uint64 pguana_logical_change_lsn(ReorderBufferChange *change) {
-    return (uint64) change->lsn;
+    return (uint64)change->lsn;
 }
 
 uint32 pguana_logical_change_origin(ReorderBufferChange *change) {
-    return (uint32) change->origin_id;
+    return (uint32)change->origin_id;
 }
 
 HeapTuple pguana_logical_change_old_tuple(ReorderBufferChange *change) {
@@ -1241,16 +1171,12 @@ HeapTuple pguana_logical_change_new_tuple(ReorderBufferChange *change) {
     return change->data.tp.newtuple;
 }
 
-void pguana_logical_change_rlocator(
-    ReorderBufferChange *change,
-    uint32 *spc_oid,
-    uint32 *db_oid,
-    uint32 *rel_number
-) {
+void pguana_logical_change_rlocator(ReorderBufferChange *change, uint32 *spc_oid, uint32 *db_oid,
+                                    uint32 *rel_number) {
     RelFileLocator locator = change->data.tp.rlocator;
-    *spc_oid = (uint32) locator.spcOid;
-    *db_oid = (uint32) locator.dbOid;
-    *rel_number = (uint32) locator.relNumber;
+    *spc_oid = (uint32)locator.spcOid;
+    *db_oid = (uint32)locator.dbOid;
+    *rel_number = (uint32)locator.relNumber;
 }
 
 bool pguana_logical_change_truncate_cascade(ReorderBufferChange *change) {
@@ -1274,17 +1200,17 @@ void pguana_logical_append(LogicalDecodingContext *ctx, const char *data, int le
 }
 
 uint64 pguana_lsn_get(Datum d) {
-    return (uint64) DatumGetLSN(d);
+    return (uint64)DatumGetLSN(d);
 }
 
 Datum pguana_lsn_make(uint64 value) {
-    return LSNGetDatum((XLogRecPtr) value);
+    return LSNGetDatum((XLogRecPtr)value);
 }
 
 uint32 pguana_xid_get(Datum d) {
-    return (uint32) DatumGetTransactionId(d);
+    return (uint32)DatumGetTransactionId(d);
 }
 
 Datum pguana_xid_make(uint32 value) {
-    return TransactionIdGetDatum((TransactionId) value);
+    return TransactionIdGetDatum((TransactionId)value);
 }
