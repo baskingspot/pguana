@@ -5,6 +5,7 @@ const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
 const path = Io.Dir.path;
+const mem = std.mem;
 const testing = std.testing;
 
 const cli = @import("cli");
@@ -85,8 +86,8 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const pkglibdir = try helpers.applyDestdir(arena, opts.destdir, pg.pkglibdir);
     const sharedir = try helpers.applyDestdir(arena, opts.destdir, pg.sharedir);
     const ext_dest_dir = try path.join(arena, &.{ sharedir, "extension" });
-    try helpers.makeDirPath(ctx, pkglibdir);
-    try helpers.makeDirPath(ctx, ext_dest_dir);
+    try ensureDir(ctx, pkglibdir);
+    try ensureDir(ctx, ext_dest_dir);
 
     const lib_dest = try path.join(arena, &.{
         pkglibdir,
@@ -100,15 +101,43 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     };
     defer src_dir.close(io);
 
+    const control_name = try arena.print("{s}.control", .{paths.name});
     var iterator = src_dir.iterate();
     while (try iterator.next(io)) |entry| {
         if (entry.kind == .directory) continue;
         const file_name = try arena.dupe(u8, entry.name);
         const src = try path.join(arena, &.{ ext_src_dir, file_name });
         const dest = try path.join(arena, &.{ ext_dest_dir, file_name });
-        try copyInto(ctx, src, dest);
+        if (mem.eql(u8, file_name, control_name)) {
+            const content = (try helpers.readFileIfExists(arena, io, src, 1 << 20)) orelse {
+                try helpers.report(ctx, "cannot read '{s}'", .{src});
+                return error.Reported;
+            };
+            const installed = try helpers.controlForInstall(arena, content, paths.name);
+            try helpers.writeFileAbsolute(io, dest, installed);
+        } else {
+            try copyInto(ctx, src, dest);
+        }
     }
     return 0;
+}
+
+fn ensureDir(ctx: *Context, dir: []const u8) !void {
+    Dir.cwd().createDirPath(ctx.io, dir) catch |err| {
+        try helpers.report(ctx, "cannot create directory '{s}': {s}", .{
+            dir,
+            @errorName(err),
+        });
+        switch (err) {
+            error.ReadOnlyFileSystem, error.AccessDenied => {
+                try helpers.report(ctx, "the destination is not writable; " ++
+                    "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
+                    "or point PG_CONFIG at a writable PostgreSQL install", .{});
+            },
+            else => {},
+        }
+        return error.Reported;
+    };
 }
 
 fn copyInto(ctx: *Context, src: []const u8, dest: []const u8) !void {

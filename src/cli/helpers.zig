@@ -155,6 +155,20 @@ pub fn resolveAbsolute(gpa: Allocator, io: Io, value: []const u8) ![]const u8 {
     return path.resolveAlloc(gpa, &.{ cwd, value });
 }
 
+/// Rewrite the control file's module_pathname from the bare library name used
+/// by dev and test clusters to `$libdir/<name>` for a packaged or installed
+/// extension. Leaves content unchanged when the line is not found.
+pub fn controlForInstall(arena: Allocator, content: []const u8, name: []const u8) ![]const u8 {
+    const needle = try arena.print("module_pathname = '{s}'", .{name});
+    const idx = mem.find(u8, content, needle) orelse return content;
+    const replacement = try arena.print("module_pathname = '$libdir/{s}'", .{name});
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, content[0..idx]);
+    try out.appendSlice(arena, replacement);
+    try out.appendSlice(arena, content[idx + needle.len ..]);
+    return out.toOwnedSlice(arena);
+}
+
 /// A SQL identifier, always double-quoted with embedded quotes doubled.
 pub fn quoteIdent(gpa: Allocator, name: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;

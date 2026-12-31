@@ -101,6 +101,10 @@ pub fn devStop(ctx: *Context, dev: *const Dev) !u8 {
 }
 
 pub fn devStatus(ctx: *Context, dev: *const Dev) !u8 {
+    if (!devIsRunning(ctx, dev)) {
+        try ctx.stdout.writeAll("pguana: dev cluster is not running\n");
+        return 1;
+    }
     const argv = [_][]const u8{ dev.pg_ctl, "-D", dev.data_dir, "status" };
     return helpers.runInherited(ctx.io, &argv);
 }

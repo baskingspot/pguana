@@ -144,6 +144,10 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     }
 
     const names = try listTests(ctx, sql_dir, opts.filter);
+    if (names.len == 0) {
+        try ctx.stdout.print("no regression tests under {s}\n", .{sql_dir});
+        return 0;
+    }
     var index: u32 = 0;
     var failed: u32 = 0;
     for (names) |name| {
@@ -220,10 +224,7 @@ fn createDatabaseAndExtension(
 
 fn listTests(ctx: *Context, sql_dir: []const u8, filter: ?[]const u8) ![]const []const u8 {
     var dir = Dir.openDirAbsolute(ctx.io, sql_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => {
-            try helpers.report(ctx, "no regression tests under {s}", .{sql_dir});
-            return error.Reported;
-        },
+        error.FileNotFound => return &.{},
         else => return err,
     };
     defer dir.close(ctx.io);

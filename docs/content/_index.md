@@ -27,7 +27,7 @@ The [API reference](api/) documents every symbol.
 
 pguana needs Zig 0.17.1 and a PostgreSQL 18 server install. `pg_config` is found on `PATH`, from the `PG_CONFIG` environment variable, or from `-Dpg-config=PATH`.
 
-In an extension project whose `build.zig.zon` has a valid fingerprint, add pguana:
+A new extension project has three files, shown under [Import it](#import-it): `build.zig`, `build.zig.zon`, and `src/root.zig`. Create them with `build.zig.zon` missing `.fingerprint`, and run `zig build schema` once. Zig stops with `missing top-level 'fingerprint' field; suggested value: 0x...`. Add `.fingerprint = 0x...,` to `build.zig.zon`, then add pguana:
 
 ```sh
 zig fetch --save git+https://github.com/baskingspot/pguana
@@ -77,9 +77,7 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
-Write `build.zig`, `build.zig.zon`, and `src/root.zig`, then run `zig build schema` once. Zig stops with `missing top-level 'fingerprint' field; suggested value: 0x...`. Add `.fingerprint = 0x...,` to `build.zig.zon`, run `zig fetch --save git+https://github.com/baskingspot/pguana`, and run `zig build schema` again.
-
-Declare the extension in `src/root.zig`:
+The `.fingerprint` line and the `.pguana` dependency are added by the first `zig build schema` run and `zig fetch` described under [Install](#install); the manifest stays valid Zig if you fill them in first. Declare the extension in `src/root.zig`:
 
 ```zig
 const pguana = @import("pguana");
@@ -166,7 +164,7 @@ Function parameters and results use ordinary Zig types:
 - `pguana.Uuid`, `pguana.Date`, `pguana.Time`, `pguana.TimeTz`, `pguana.Timestamp`, `pguana.TimestampTz`, `pguana.Interval`, `pguana.Oid`, `pguana.Name`, `pguana.Char`, `pguana.Json`, `pguana.Jsonb`, and `pguana.Numeric` cover the remaining built-in scalar types.
 - `?T` maps to a nullable SQL type; SQL NULL decodes as `null` and `null` encodes as SQL NULL.
 - `[]const T` and `[]const ?T` are copied arrays of the built-in element types. `pguana.Array(T)` is a borrowed array view with `len`, `isEmpty`, `get`, and a zero-copy `slice()` for inline scalar element types.
-- `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read with `.get(T)` or `.as(T)` and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`.
+- `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read built-in types with `.get(T)` or `.as(T)`, and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`.
 - `pguana.SetOf(T)` returns `SETOF T`; `pguana.Table(Row)` returns `TABLE (...)` with column names from the struct fields. Both accept `.fromSlice` or `.iterate`.
 
 `pguana.allocator` is a `std.mem.Allocator` over the current PostgreSQL memory context, using the NO_OOM palloc paths. Allocations returned from SQL functions live until the context resets; the allocator also supports `free`.
@@ -374,9 +372,9 @@ fn testGreet() !void {
 }
 ```
 
-`.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`.
+`.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; Zig prints the host test summary first, then the in-backend cases print the `pguana:` summary.
 
-Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes.
+Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
 
 Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
 
@@ -401,7 +399,7 @@ pub const tests = pguana.tests(.{
 
 # Packaging and install
 
-`zig build package` stages the install tree under `dist/<name>-<version>/` with `lib/` and `share/extension/`, and writes `dist/<name>-<version>.tar.gz`. The tarball contains the shared library, the control file, the generated extension SQL, and any upgrade scripts from `sql/`.
+`zig build package` stages the install tree under `dist/<name>-<version>/` with `lib/` and `share/extension/`, and writes `dist/<name>-<version>.tar.gz`. The tarball contains the shared library, the control file, the generated extension SQL, and any upgrade scripts from `sql/`. The staged and installed control file sets `module_pathname = '$libdir/<name>'`, so PostgreSQL finds the library in its own `lib` directory. Dev and test clusters keep the bare library name because they search the build output through `dynamic_library_path`.
 
 Upgrade scripts are ordinary PostgreSQL scripts in `sql/`, named `<name>--<old>--<new>.sql`, for example `sql/greeting--0.1.0--0.1.1.sql`. They are installed beside the control file and run by `ALTER EXTENSION greeting UPDATE TO '0.1.1'`.
 
@@ -411,13 +409,11 @@ Upgrade scripts are ordinary PostgreSQL scripts in `sql/`, named `<name>--<old>-
 zig build install-pg -- --destdir /tmp/greeting-install
 ```
 
-`--destdir` prepends that directory to the full `pg_config` paths, so the library lands under `DIR` + `pg_config --pkglibdir` and the extension files under `DIR` + `pg_config --sharedir` + `/extension`. When the destination is not writable, the command names the paths it tried and suggests `--destdir` or a writable `PG_CONFIG`.
+`--destdir` prepends that directory to the full `pg_config` paths, so the library lands under `DIR` + `pg_config --pkglibdir` and the extension files under `DIR` + `pg_config --sharedir` + `/extension`. When the destination cannot be created or written, the command names the paths it tried and suggests `--destdir` or a writable `PG_CONFIG`.
 
 # Limits
 
 Not implemented:
 
-- Custom scan and executor nodes: use `pguana.c` and `pguana.guard.call`, or wait for a wrapper.
 - WAL decoding: no decoder API yet; read WAL with `pguana.c`.
-- Windows: pguana targets Unix-like systems.
-- `AnyElement`/`AnyArray` decode custom element types by registry only inside the wrapper; `.get(T)` and `.as(T)` cover built-in types.
+- Windows support: pguana targets Unix-like systems.

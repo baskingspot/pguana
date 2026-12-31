@@ -25,9 +25,8 @@ pguana is incubating. It builds PostgreSQL 18 extensions with Zig 0.17.1.
 
 Not implemented:
 
-- Custom scan and executor nodes: use `pguana.c` and `pguana.guard.call`, or wait for a wrapper.
 - WAL decoding: read WAL with `pguana.c`.
-- Windows targets.
+- Windows support.
 
 ## Install
 

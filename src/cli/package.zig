@@ -5,7 +5,8 @@ const std = @import("std");
 const Io = std.Io;
 const Dir = Io.Dir;
 const path = Io.Dir.path;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const cli = @import("cli");
@@ -121,13 +122,23 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         return error.Reported;
     };
     defer src_dir.close(io);
+    const control_name = try arena.print("{s}.control", .{paths.name});
     var iterator = src_dir.iterate();
     while (try iterator.next(io)) |entry| {
         if (entry.kind == .directory) continue;
         const name = try arena.dupe(u8, entry.name);
         const src = try path.join(arena, &.{ ext_dir, name });
         const dest = try path.join(arena, &.{ stage_ext, name });
-        try Dir.copyFileAbsolute(src, dest, io, .{ .make_path = true });
+        if (mem.eql(u8, name, control_name)) {
+            const content = (try helpers.readFileIfExists(arena, io, src, 1 << 20)) orelse {
+                try helpers.report(ctx, "cannot read '{s}'", .{src});
+                return error.Reported;
+            };
+            const packaged = try helpers.controlForInstall(arena, content, paths.name);
+            try helpers.writeFileAbsolute(io, dest, packaged);
+        } else {
+            try Dir.copyFileAbsolute(src, dest, io, .{ .make_path = true });
+        }
     }
 
     const tarball_rel = try arena.print("dist/{s}-{s}.tar.gz", .{ paths.name, version });
@@ -141,7 +152,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     };
     defer capture.deinit(ctx.gpa);
     if (!capture.term.success()) {
-        const detail = std.mem.trim(u8, capture.stderr, " \r\n");
+        const detail = mem.trim(u8, capture.stderr, " \r\n");
         try helpers.report(ctx, "tar failed: {s}", .{detail});
         return error.Reported;
     }
@@ -151,7 +162,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
 }
 
 fn libSuffix(file: []const u8) []const u8 {
-    if (std.mem.endsWith(u8, file, ".dylib")) return "dylib";
+    if (mem.endsWith(u8, file, ".dylib")) return "dylib";
     return "so";
 }
 
@@ -170,9 +181,9 @@ fn findLibrary(
 
 fn parseDefaultVersion(content: []const u8) ?[]const u8 {
     const key = "default_version";
-    const start = std.mem.find(u8, content, key) orelse return null;
-    const quote = std.mem.findScalarPos(u8, content, start, '\'') orelse return null;
-    const end = std.mem.findScalarPos(u8, content, quote + 1, '\'') orelse return null;
+    const start = mem.find(u8, content, key) orelse return null;
+    const quote = mem.findScalarPos(u8, content, start, '\'') orelse return null;
+    const end = mem.findScalarPos(u8, content, quote + 1, '\'') orelse return null;
     return content[quote + 1 .. end];
 }
 
