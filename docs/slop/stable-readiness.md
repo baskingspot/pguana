@@ -60,6 +60,32 @@ each path.
   custom type lookup under a hostile `search_path`, `SetOf` composites, GUC
   types, and `.skip_origin`.
 
+## Driving overhead lower (next after the freeze)
+
+The comparison shows pguana within a few percent of C on real calls and
+faster than pgrx, but the 0-argument call is still about 1.8x the C cost in the
+latest run. That gap is worth attacking with targeted profiling rather than
+guessing. The likely contributors are the generated wrapper's decode/encode
+calls and the dynamic-argument helpers (`pguana_arg_value`,
+`pguana_arg_isnull`, `pguana_set_isnull`, `pguana_make_text`) crossing the
+Zig/C boundary as non-inlined calls, plus the `Boundary` enter/leave bookkeeping
+added to every exported callback. Explicit inline annotations (or comptime
+specialisation of the hot accessors in `types.zig` and `ext.zig`) may remove a
+large part of that fixed cost.
+
+Plan once the stable boundary work is done:
+
+1. Profile the three-way harness with `perf` (or callgrind) on the 0-arg,
+   text-arg, and SPI paths to see where the extra ~7 ns goes.
+2. Mark the hot shim accessors and wrapper helpers inline or move the
+   trivial datum accessors into Zig where the translated ABI allows it; keep
+   the C shim for macros only.
+3. Re-measure with the same harness and put before/after numbers in
+   `docs/slop/pgrx-comparison.md`. Keep only changes that show a reproducible
+   win; the target is parity with C on the wrapper paths.
+
+This is a performance follow-up, not a blocker for the API freeze.
+
 ## Gates before calling the API stable
 
 1. Rerun both `just ci` jobs after the final boundary fixes; the independent
