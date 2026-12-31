@@ -17,13 +17,10 @@
             .url = "https://baskingspot.dev/cli/v0.4.0.tar.gz",
             .hash = "cli-0.4.0-nGM5m7AQAQCI1x9m-vfTPk0vwfkSxK2Es2NdViVU0wFS",
         },
-        // PostgreSQL wire protocol codec for the dev/test client. Pinned to
-        // the main commit that aligns stdx on v0.12.0: the v0.1.0 tarball
-        // predates it and splits the graph. Replace with the v0.1.1 tarball
-        // when it is tagged.
+        // PostgreSQL wire protocol codec for the dev/test client.
         .pg = .{
-            .url = "git+https://github.com/baskingspot/pg#9ffab193d0f626b9d2db1f1bd9c4a67ddcdc75ac",
-            .hash = "pg-0.1.0-1MUdpLGoAgC0tYYeG-_xhGo2H-8anKifcktLewaxek0t",
+            .url = "https://baskingspot.dev/pg/v0.1.1.tar.gz",
+            .hash = "pg-0.1.1-1MUdpLGoAgDgiMb-n4FGkKtxyxAENhrz-7ESwxwnzdwm",
         },
         // std extensions: swiss hash maps and friends.
         .stdx = .{
