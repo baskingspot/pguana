@@ -8,7 +8,7 @@ All notable changes to pguana are recorded here. The format follows
 ### Added
 
 - `pguana.extension` and `pguana.function`: comptime manifest, argument names, defaults, volatility, parallel safety, STRICT inference, generated `CREATE FUNCTION` SQL, and the C ABI symbol exports.
-- `pguana.c`, `pguana.guard.call`, and the C shim: PostgreSQL 18 and 19 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error.
+- `pguana.c`, `pguana.guard.call`, and the C shim: PostgreSQL 18 and 19 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error. Caught errors poison the transaction until a subtransaction rollback; `pguana.guard.callRecoverable` is for read-only parse errors that can be recovered without poisoning.
 - PostgreSQL 18 and 19 support from one source tree: `pg_config` selects the major (`PG_CONFIG` or `-Dpg-config`), the build cache invalidates when that selection changes, and shim helpers isolate PG19 tuple/macro differences. The flake adds a `pg19` shell and CI runs `just ci` in both shells.
 - `pguana.allocator`, a singleton over `CurrentMemoryContext` like `std.heap.c_allocator`, using the NO_OOM palloc paths, plus memory context helpers.
 - `pguana.err.raise` and `raiseFmt`, taking any `pg.sqlstate.SqlState` code, with the per-backend error slot; `pguana.err.fail`/`failFmt` for callbacks that return void; `pguana.log.debug`/`log`/`notice`/`warning` for server log output; the generated library entry installs `pguana.log.logFn` as `std_options.logFn`, mapping `std.log` to PostgreSQL log levels (`err`/`warn` to WARNING, `info` to LOG, `debug` to DEBUG1); a panic handler that reports to PostgreSQL instead of aborting the backend.

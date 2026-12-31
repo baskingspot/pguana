@@ -437,7 +437,7 @@ fn onCommit(
 
 `OutputOptions` sets `output_type` (`.binary` by default, or `.textual`) and `receive_rewrites`. `Context` exposes `options()`, `slotName()`, `memoryContext()`, `allocator()` (pinned to the decoding context), and output methods: `prepareWrite(last_write)`, `append(bytes)`, `appendByte`, `appendFmt`, `write(last_write)`, and the single-write `emit(bytes)` and `emitFmt(fmt, args)`. Only call write methods from writable callbacks (`begin`, `change`, `truncate`, `commit`, `message`); one `write` becomes one output row in `pg_logical_slot_get_changes` or one `pg_recvlogical` frame.
 
-`Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Repeated names use the last value.
+`pguana.allocator` inside a callback is a per-callback context that is reset after the callback; use `ctx.allocator()` for data that must outlive it. `Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Repeated names use the last value.
 
 - `Transaction`: `xid()`, `topLevelXid()`, `gid()`, `firstLsn()`, `finalLsn()`, `endLsn()`, `originId()`, `originLsn()`, `xactTime()`, `private()`/`setPrivate()`.
 - `Relation`: `oid()`, `relNumber()`, `name()`, `namespaceOid()`, `schemaName()`, `columnCount()`, `columnName(col)`, `columnType(col)`, `isRewrite()`.
