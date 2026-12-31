@@ -1,7 +1,8 @@
 # pguana: API design
 
-Status: proposal for Matt, 2026-12-30. API-first: nothing below is
-implemented, and the shape is what we are arguing about.
+Status: proposal for Matt, 2026-12-30, approved; the proof of concept
+implements the core of it (see the proof-of-concept notes at the end). Section
+titles describe the target shape.
 
 Targets: Zig 0.17, PostgreSQL 18 and newer. No legacy versions, no Windows.
 
@@ -24,7 +25,7 @@ Build and extension declaration:
 - `pguana.function(impl, options)`, `pguana.arg(name, options)`, `pguana.default(value)`, `pguana.sqlDefault(expr)`
 - `pguana.sql(text, options)` (use `@embedFile` for files)
 - `pguana.enum(T, options)`, `pguana.composite(T, options)`, `pguana.base(T, options)`, `pguana.alias(T, options)`
-- `pguana.tests(.{ .cases, .setup, .setup_sql, .postgresql_conf })`, `pguana.test(name, func, options)`
+- `pguana.tests(.{ .cases, .setup, .setup_sql, .postgresql_conf })`, `pguana.case(name, func, options)`
 - `pguana.FnCall` (wraps the raw `FunctionCallInfo`: `.raw`, `.collation()`, `.fnExtra(*T)`)
 
 Types in signatures:
@@ -132,7 +133,7 @@ fn helloRows(upTo: i32) !pguana.Table(Greeting) {
 
 pub const tests = pguana.tests(.{
     .cases = .{
-        pguana.test("greets by name", testGreets, .{}),
+        pguana.case("greets by name", testGreets, .{}),
     },
 });
 
@@ -640,10 +641,11 @@ from any thread but the backend thread.
 
 ## Tooling
 
-There is no separate CLI in v1. Every verb is a `zig build` step wired by
-`pguana.build.extension`, so the tool is pinned in `build.zig.zon` and cannot
-drift from the library. A runner executable built from pguana's own source as
-part of the graph does cluster lifecycle, schema dumping, and test driving.
+The `pguana` command, built on baskingspot/cli, does cluster lifecycle, schema
+output, test driving, and regression runs. Every verb is also a `zig build`
+step wired by `pguana.build.extension`, which passes the step's context to the
+command. The command is built from the pinned dependency, so it cannot drift
+from the library.
 
 | Step | What it does |
 | --- | --- |
@@ -706,8 +708,8 @@ pub const tests = pguana.tests(.{
     .setup_sql = "CREATE TABLE users (id int primary key, name text);",
     .postgresql_conf = &.{"shared_preload_libraries = 'hello'"},
     .cases = .{
-        pguana.test("greets by name", testGreets, .{}),
-        pguana.test("rejects negative", testNegative, .{
+        pguana.case("greets by name", testGreets, .{}),
+        pguana.case("rejects negative", testNegative, .{
             .expect_error = .{ .sqlstate = .invalid_parameter_value, .message_contains = "negative" },
         }),
     },
@@ -768,7 +770,6 @@ files shipped by `package`; no migration generator.
 
 ### Not in v1
 
-- A separate `pguana` CLI (a later wrapper over the same runner, if ever).
 - PostgreSQL source download/build (`init`).
 - Multiple PostgreSQL versions from one tree.
 - `pguana new` as a verb: a template repo covers project creation.
@@ -808,6 +809,31 @@ files shipped by `package`; no migration generator.
   is the supported way to catch a PostgreSQL error and keep going.
 - **Build-time translation only, for now.** No shipped binding set; revisit an
   optional pre-generated path only if cold-build time proves painful.
+
+## Proof-of-concept notes (2026-12-30)
+
+The code in this repo implements the core. Where the implementation differs
+from the proposal above:
+
+- `pguana.test` cannot exist because `test` is a Zig keyword; the test case
+  constructor is `pguana.case(name, func, options)`.
+- An `.args` entry is a bare name string or `pguana.arg(name, options)`, so
+  plain arguments need no wrapper: `.args = .{ "text", "target" }`.
+- The volatile value is spelled `.@"volatile"` (a Zig keyword). `.immutable`
+  and `.stable` are ordinary identifiers.
+- The `pguana` command lives in `src/cli/` and uses baskingspot/cli for flags
+  and baskingspot/pg for the wire client. `zig build` steps in an extension
+  project build it from the pinned dependency and call it with their context.
+- Test cases export C symbols `pguana_test_<i>` and SQL functions
+  `pguana_test.t<i>`; the generated SQL adds `pguana_test.cases` for the
+  runner to read. `.postgresql_conf` lines go to `zig-out/test/share/pguana_test.conf`
+  and `.setup_sql` is appended to the test SQL.
+- The implemented surface is the list in `README.md`: scalar types (`bool`,
+  `i16`, `i32`, `i64`, `f32`, `f64`, `[]const u8`, `pguana.Text`,
+  `pguana.Bytea`, `?T`), `pguana.raw`, `pguana.guard.call`, the allocator,
+  `pguana.err`, `pguana.spi`, in-backend tests, generated SQL, and the
+  `pguana` command. Custom types, arrays, set-returning functions, and the
+  rest are still the target.
 
 ## Open questions for Matt
 

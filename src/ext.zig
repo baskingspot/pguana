@@ -1,0 +1,317 @@
+//! The extension manifest: `pguana.extension`, `pguana.function`, args,
+//! defaults, comptime-validated SQL generation, and the C symbol exports.
+
+const std = @import("std");
+const testing = std.testing;
+
+const raw = @import("pguana_raw");
+
+const err = @import("err.zig");
+const shim = @import("shim.zig");
+const sqlgen = @import("sqlgen.zig");
+const types = @import("types.zig");
+
+pub const Volatility = enum { @"volatile", stable, immutable };
+pub const Parallel = enum { unsafe, restricted, safe };
+pub const Strict = enum { infer, strict, not_strict };
+
+pub const Default = struct {
+    text: []const u8,
+};
+
+pub fn default(comptime value: anytype) Default {
+    return .{ .text = renderDefault(value) };
+}
+
+pub fn sqlDefault(comptime expr: []const u8) Default {
+    return .{ .text = expr };
+}
+
+fn renderDefault(comptime value: anytype) []const u8 {
+    const T = @TypeOf(value);
+    if (T == @TypeOf(null)) return "NULL";
+    if (T == bool) return if (value) "true" else "false";
+    const info = @typeInfo(T);
+    if (info == .int or info == .comptime_int) {
+        return std.fmt.comptimePrint("{d}", .{value});
+    }
+    if (info == .float or info == .comptime_float) {
+        return std.fmt.comptimePrint("{d}", .{value});
+    }
+    if (info == .pointer) {
+        const p = info.pointer;
+        if (p.size == .one and @typeInfo(p.child) == .array) {
+            const child = @typeInfo(p.child).array;
+            return sqlgen.quoteString(value[0..child.len]);
+        }
+        if (p.size == .slice and p.child == u8) return sqlgen.quoteString(value);
+    }
+    @compileError("pguana: unsupported default value of type " ++ @typeName(T));
+}
+
+// ast-grep-ignore: public-struct-field-default -- built by pguana.arg, not literals
+pub const Arg = struct {
+    name: []const u8,
+    default: ?Default = null,
+    variadic: bool = false,
+};
+
+fn optionOrDefault(
+    comptime T: type,
+    comptime options: anytype,
+    comptime name: []const u8,
+    comptime fallback: T,
+) T {
+    if (@hasField(@TypeOf(options), name)) {
+        return @field(options, name);
+    }
+    return fallback;
+}
+
+// ast-grep-ignore: public-struct-field-default -- options bag for pguana.arg
+pub const ArgOptions = struct {
+    default: ?Default = null,
+    variadic: bool = false,
+};
+
+pub fn arg(comptime name: []const u8, comptime options: ArgOptions) Arg {
+    return .{
+        .name = name,
+        .default = options.default,
+        .variadic = options.variadic,
+    };
+}
+
+/// An entry of `.args` is either a bare name string or a `pguana.arg`.
+fn normalizeArg(comptime item: anytype) Arg {
+    const T = @TypeOf(item);
+    if (T == Arg) return item;
+    const info = @typeInfo(T);
+    if (info == .pointer) {
+        const p = info.pointer;
+        if (p.child == u8 and p.size == .slice) return .{ .name = item };
+        if (p.size == .one and @typeInfo(p.child) == .array) {
+            const arr = @typeInfo(p.child).array;
+            if (arr.child == u8) return .{ .name = item[0..arr.len] };
+        }
+    }
+    @compileError("pguana: an .args entry must be a name string or pguana.arg(...)");
+}
+
+fn argsFromOptions(comptime options: anytype) []const Arg {
+    if (!@hasField(@TypeOf(options), "args")) return &.{};
+    const raw_args = options.args;
+    const info = @typeInfo(@TypeOf(raw_args));
+    if (info == .@"struct" and info.@"struct".is_tuple) {
+        const n = info.@"struct".field_names.len;
+        var arr: [n]Arg = undefined;
+        inline for (info.@"struct".field_names, 0..) |fname, i| {
+            arr[i] = normalizeArg(@field(raw_args, fname));
+        }
+        const frozen = arr;
+        return &frozen;
+    }
+    if (info == .pointer) {
+        const p = info.pointer;
+        if (p.size == .one and @typeInfo(p.child) == .array) {
+            if (@typeInfo(p.child).array.child != Arg) {
+                @compileError("pguana: .args must hold pguana.arg values");
+            }
+            return raw_args;
+        }
+        if (p.size == .slice and p.child == Arg) return raw_args;
+    }
+    @compileError("pguana: .args must be a tuple of pguana.arg values");
+}
+
+// ziglint-ignore: Z005 -- the public API name is pguana.function, see docs/slop/api.md
+pub fn function(comptime impl: anytype, comptime options: anytype) type {
+    const Fn = @TypeOf(impl);
+    const fn_info = @typeInfo(Fn).@"fn";
+    if (fn_info.is_generic) @compileError("pguana: generic functions cannot be exported");
+    if (fn_info.attrs.varargs) @compileError("pguana: C variadic functions cannot be exported");
+
+    const args = comptime argsFromOptions(options);
+    const sql_name: ?[]const u8 = comptime optionOrDefault(?[]const u8, options, "name", null);
+    const volatility: Volatility = comptime optionOrDefault(
+        Volatility,
+        options,
+        "volatility",
+        .@"volatile",
+    );
+    const parallel: Parallel = comptime optionOrDefault(Parallel, options, "parallel", .unsafe);
+    const strict_opt: Strict = comptime optionOrDefault(Strict, options, "strict", .infer);
+
+    const param_count = comptime blk: {
+        var n: usize = 0;
+        var optional = false;
+        for (fn_info.param_types) |maybe_T| {
+            const T = maybe_T orelse @compileError("pguana: generic parameters are not supported");
+            if (T == types.FnCall) continue;
+            n += 1;
+            if (@typeInfo(T) == .optional) optional = true;
+        }
+        break :blk .{ n, optional };
+    };
+    if (param_count[0] != args.len) {
+        @compileError(std.fmt.comptimePrint(
+            "pguana: the function takes {d} SQL parameters but .args lists {d}",
+            .{ param_count[0], args.len },
+        ));
+    }
+    const strict: bool = switch (strict_opt) {
+        .infer => !param_count[1],
+        .strict => blk: {
+            if (param_count[1]) {
+                @compileError("pguana: .strict cannot be used with a nullable parameter");
+            }
+            break :blk true;
+        },
+        .not_strict => false,
+    };
+
+    return struct {
+        pub const call = impl;
+        pub const fn_type = Fn;
+        pub const arg_list = args;
+        pub const sql_name_override = sql_name;
+        pub const volatility_opt = volatility;
+        pub const parallel_opt = parallel;
+        pub const is_strict = strict;
+
+        pub const ret_zig: type = blk: {
+            const R = @typeInfo(fn_type).@"fn".return_type.?;
+            if (@typeInfo(R) == .error_union) break :blk @typeInfo(R).error_union.payload;
+            break :blk R;
+        };
+
+        pub fn sqlSignature(comptime key: []const u8) []const u8 {
+            @setEvalBranchQuota(100_000);
+            const name = sql_name_override orelse key;
+            var out: []const u8 = "CREATE FUNCTION ";
+            out = out ++ sqlgen.quoteIdent(name);
+            out = out ++ "(";
+            const info = @typeInfo(fn_type).@"fn";
+            var arg_index: usize = 0;
+            inline for (info.param_types) |maybe_T| {
+                const T = maybe_T orelse
+                    @compileError("pguana: generic parameters are not supported");
+                if (T != types.FnCall) {
+                    const a = arg_list[arg_index];
+                    arg_index += 1;
+                    if (arg_index > 1) out = out ++ ", ";
+                    out = out ++ sqlgen.quoteIdent(a.name) ++ " " ++ types.sqlType(T);
+                    if (a.default) |d| {
+                        out = out ++ " DEFAULT " ++ d.text;
+                    }
+                    if (a.variadic) out = out ++ " VARIADIC";
+                }
+            }
+            out = out ++ ") RETURNS " ++ types.sqlType(ret_zig);
+            out = out ++ "\nLANGUAGE C";
+            out = out ++ switch (volatility_opt) {
+                .@"volatile" => " VOLATILE",
+                .stable => " STABLE",
+                .immutable => " IMMUTABLE",
+            };
+            out = out ++ switch (parallel_opt) {
+                .unsafe => " PARALLEL UNSAFE",
+                .restricted => " PARALLEL RESTRICTED",
+                .safe => " PARALLEL SAFE",
+            };
+            out = out ++ if (is_strict) " STRICT" else " CALLED ON NULL INPUT";
+            out = out ++ "\nAS 'MODULE_PATHNAME', '" ++ key ++ "';\n\n";
+            return out;
+        }
+
+        fn invoke(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+            const info = @typeInfo(fn_type).@"fn";
+            const Tuple = std.meta.ArgsTuple(fn_type);
+            var call_args: Tuple = undefined;
+            var arg_index: c_int = 0;
+            inline for (info.param_types, 0..) |maybe_T, i| {
+                const T = maybe_T orelse
+                    @compileError("pguana: generic parameters are not supported");
+                if (T == types.FnCall) {
+                    call_args[i] = types.FnCall{ .raw = fcinfo };
+                } else {
+                    call_args[i] = try types.decodeArg(T, fcinfo, arg_index);
+                    arg_index += 1;
+                }
+            }
+            const R = info.return_type.?;
+            if (@typeInfo(R) == .error_union) {
+                const value = @call(.auto, call, call_args) catch |e| return err.record(e);
+                return types.encodeReturn(@typeInfo(R).error_union.payload, fcinfo, value);
+            } else {
+                const value = @call(.auto, call, call_args);
+                return types.encodeReturn(R, fcinfo, value);
+            }
+        }
+
+        fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+            return invoke(fcinfo) catch |e| err.rethrow(e);
+        }
+
+        fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
+            return shim.pguana_finfo();
+        }
+
+        pub fn exportSymbols(comptime key: []const u8) void {
+            comptime {
+                @export(&callWrapper, .{ .name = key });
+                @export(&finfoWrapper, .{ .name = "pg_finfo_" ++ key });
+            }
+        }
+    };
+}
+
+fn magicFunc() callconv(.c) *const raw.Pg_magic_struct {
+    return shim.pguana_magic();
+}
+
+// ziglint-ignore: Z005 -- the public API name is pguana.extension, see docs/slop/api.md
+pub fn extension(comptime manifest: anytype) type {
+    return struct {
+        pub fn writeSchema(writer: anytype) !void {
+            try writer.writeAll("-- pguana: generated, do not edit\n\n");
+            if (@hasField(@TypeOf(manifest), "functions")) {
+                const funcs = manifest.functions;
+                const info = @typeInfo(@TypeOf(funcs)).@"struct";
+                inline for (info.field_names) |key| {
+                    const Desc = @field(funcs, key);
+                    const statement = comptime Desc.sqlSignature(key);
+                    try writer.writeAll(statement);
+                }
+            }
+        }
+
+        pub fn exportAll() void {
+            comptime {
+                if (@hasField(@TypeOf(manifest), "functions")) {
+                    const funcs = manifest.functions;
+                    const info = @typeInfo(@TypeOf(funcs)).@"struct";
+                    for (info.field_names) |key| {
+                        const Desc = @field(funcs, key);
+                        Desc.exportSymbols(key);
+                    }
+                }
+                @export(&magicFunc, .{ .name = "Pg_magic_func" });
+            }
+        }
+    };
+}
+
+test "default renders literals" {
+    try testing.expectEqualStrings("'world'", default("world").text);
+    try testing.expectEqualStrings("3", default(3).text);
+    try testing.expectEqualStrings("NULL", default(null).text);
+    try testing.expectEqualStrings("'it''s'", default("it's").text);
+}
+
+test "sqlType maps the scalar types" {
+    try testing.expectEqualStrings("text", types.sqlType([]const u8));
+    try testing.expectEqualStrings("integer", types.sqlType(i32));
+    try testing.expectEqualStrings("integer", types.sqlType(?i32));
+    try testing.expectEqualStrings("bytea", types.sqlType(types.Bytea));
+}

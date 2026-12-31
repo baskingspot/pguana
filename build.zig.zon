@@ -40,6 +40,26 @@
             .hash = "testingx-0.7.0-ib95-4v2AwAmagq2tdbOY0n26AVoHg3I8o-B04Dgstum",
             .lazy = true,
         },
+        // The CLI flag parser for the pguana command.
+        .cli = .{
+            .url = "https://baskingspot.dev/cli/v0.4.0.tar.gz",
+            .hash = "cli-0.4.0-nGM5m7AQAQCI1x9m-vfTPk0vwfkSxK2Es2NdViVU0wFS",
+        },
+        // PostgreSQL wire protocol codec for the dev/test client.
+        .pg = .{
+            .url = "https://baskingspot.dev/pg/v0.1.0.tar.gz",
+            .hash = "pg-0.1.0-1MUdpJOdAgBtJy8sU_RCe7u3EWD26OqeprGcQyxXnPG2",
+        },
+        // std extensions: swiss hash maps and friends.
+        .stdx = .{
+            .url = "https://baskingspot.dev/stdx/v0.12.0.tar.gz",
+            .hash = "stdx-0.12.0-CcWegndgGQDZk_VjaOmxKS6jw5rpVBkYNQLCpg3EDOV7",
+        },
+        // translate-c for the PostgreSQL header bindings.
+        .translate_c = .{
+            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+        },
         // See `zig fetch --save <url>` for a command-line interface for adding dependencies.
         //.example = .{
         //    // When updating this field to a new URL, be sure to delete the corresponding

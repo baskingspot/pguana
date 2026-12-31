@@ -8,9 +8,20 @@ A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics. It i
 
 The API design proposal is `docs/slop/api.md`; read it before changing the public shape.
 
+## Layout
+
+- `src/root.zig` is the `pguana` runtime module extensions import: the manifest, types, errors, memory, SPI, tests.
+- `src/ext.zig` holds the manifest and comptime SQL generation; `src/types.zig`, `src/err.zig`, `src/guard.zig`, `src/mem.zig`, `src/spi.zig`, `src/tests.zig` are the pieces.
+- `include/pguana.h` is the umbrella header translate-c turns into `pguana_raw`; `src/shim.c` is the C shim for macros, varargs, and setjmp.
+- `src/cli/` is the `pguana` command: cluster lifecycle, wire client over `baskingspot/pg`, test and regression runners, `run`, `install`. It uses `baskingspot/cli` for flags.
+- `src/build/` holds the entry sources the build helper embeds for the library root and the schema dumper.
+- `build.zig` exports `pguana.extension(b, options)`, which a consuming extension calls from its own `build.zig`. `examples/hello` is the reference consumer and the end-to-end test.
+
 ## Environment
 
-Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig, `ziglint`, and the base tools. Nothing comes from the system PATH. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just test`, `just lint`, `just ci`. Run `just fmt` before you commit.
+Zig 0.17, the current stable. The flake is the tool contract, from `baskingspot/nix`: direnv loads the dev shell from `.envrc`, which provides Zig, `ziglint`, and the base tools, plus PostgreSQL 18 (`postgresql_18` and its `pg_config`) for building and testing. Nothing comes from the system PATH. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. The justfile is the command interface: `just test`, `just example`, `just regress`, `just lint`, `just ci`. Run `just fmt` before you commit.
+
+Nix must not be a requirement for using pguana. The library, the build helper, and the CLI take PostgreSQL from `-Dpg-config=PATH`, `PG_CONFIG`, or `pg_config` on `PATH`, and the tests run without the flake when Zig 0.17 and PostgreSQL 18 are installed. Keep it that way; do not add a Nix-only step to the extension build.
 
 `build.zig.zon`'s `minimum_zig_version` names the release line, and the flake follows it with `zig.fromBuildZon`. A repo that must also build on the previous release imports that version too, gives it its own shell, and runs the suite there. Say which versions this repo supports here, in this paragraph, so there is one place to look.
 

@@ -1,0 +1,35 @@
+//! Declarations for the C shim (src/shim.c). The shim wraps the PostgreSQL
+//! macros and varargs functions that cannot be reached from Zig directly.
+
+const raw = @import("pguana_raw");
+
+pub const Thunk = *const fn (*anyopaque) callconv(.c) c_int;
+
+pub extern fn pguana_magic() *const raw.Pg_magic_struct;
+pub extern fn pguana_finfo() *const raw.Pg_finfo_record;
+
+pub extern fn pguana_arg_value(fcinfo: raw.FunctionCallInfo, i: c_int) raw.Datum;
+pub extern fn pguana_arg_isnull(fcinfo: raw.FunctionCallInfo, i: c_int) bool;
+pub extern fn pguana_set_isnull(fcinfo: raw.FunctionCallInfo, isnull: bool) void;
+
+pub extern fn pguana_text_bytes(d: raw.Datum, out: *[*]const u8) c_int;
+pub extern fn pguana_make_text(data: [*]const u8, len: c_int) raw.Datum;
+pub extern fn pguana_bytea_bytes(d: raw.Datum, out: *[*]const u8) c_int;
+pub extern fn pguana_make_bytea(data: [*]const u8, len: c_int) raw.Datum;
+
+pub extern fn pguana_slot_set(
+    sqlstate: *const [5]u8,
+    message: [*:0]const u8,
+    detail: ?[*:0]const u8,
+    hint: ?[*:0]const u8,
+) void;
+pub extern fn pguana_slot_clear() void;
+pub extern fn pguana_slot_sqlstate() [*:0]const u8;
+pub extern fn pguana_slot_message() [*:0]const u8;
+pub extern fn pguana_slot_detail() [*:0]const u8;
+pub extern fn pguana_slot_hint() [*:0]const u8;
+pub extern fn pguana_raise_slot() noreturn;
+
+pub extern fn pguana_try(thunk: Thunk, ctx: *anyopaque) c_int;
+pub extern fn pguana_can_raise() bool;
+pub extern fn pguana_panic(message: [*:0]const u8) noreturn;

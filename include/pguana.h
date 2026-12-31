@@ -1,0 +1,34 @@
+/* The PostgreSQL headers pguana translates into Zig declarations.
+ *
+ * translate-c turns this file into the `pguana_raw` module. Add a header here
+ * when an extension needs it, or pass `.extra_headers` to the build helper in
+ * the extension's build.zig.
+ */
+
+#ifndef PGUANA_H
+#define PGUANA_H
+
+#include "postgres.h"
+/* translate-c derives a container member alias named after every function
+ * that takes the struct; extract_variadic_args would collide with the
+ * flexible-array accessor for FunctionCallInfoBaseData.args. Rename the
+ * field in this translation unit only. */
+#define args pguana_fcinfo_args
+#include "fmgr.h"
+#undef args
+#include "funcapi.h"
+#include "miscadmin.h"
+#include "varatt.h"
+#include "access/table.h"
+#include "catalog/pg_type.h"
+#include "executor/spi.h"
+#include "lib/stringinfo.h"
+#include "nodes/pg_list.h"
+#include "utils/array.h"
+#include "utils/builtins.h"
+#include "utils/elog.h"
+#include "utils/memutils.h"
+#include "utils/resowner.h"
+#include "utils/tuplestore.h"
+
+#endif

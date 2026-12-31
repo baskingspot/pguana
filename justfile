@@ -1,16 +1,26 @@
-# pguana: A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics. `just --list` shows the recipes.
+# pguana: a toolkit for writing PostgreSQL extensions in Zig. `just --list` shows the recipes.
 # AGENTS.md holds the working conventions.
 
 [private]
 default:
     @just --list
 
-[doc("Unit tests")]
+[doc("Unit tests for the library and CLI")]
 [group("test")]
 test:
     zig build test --summary all
 
-[doc("Lint Zig, Nix, Markdown, the workflows, and this justfile: ziglint (rules and fmt), baskingspot-lint, nix fmt, oxfmt, actionlint, zizmor, and just --fmt")]
+[doc("Build the hello example and run its host and in-backend tests against a fresh PostgreSQL 18 cluster")]
+[group("test")]
+example:
+    cd examples/hello && zig build test --summary all
+
+[doc("Run the hello example's SQL regression tests in a fresh cluster")]
+[group("test")]
+regress:
+    cd examples/hello && zig build regress
+
+[doc("Lint Zig (ziglint and baskingspot-lint), Nix, Markdown, the workflows, and this justfile")]
 [group("lint")]
 lint:
     ziglint
@@ -30,16 +40,6 @@ fmt:
     oxfmt README.md AGENTS.md .github
     just --fmt
 
-[doc("Run benchmarks (fast by default); args pass to the binary: just bench --benchtime=250ms --filter=Placeholder")]
-[group("bench")]
-bench *ARGS:
-    zig build bench -- {{ ARGS }}
-
-[doc("Run every benchmark once: proves the suite builds and runs, without measuring")]
-[group("bench")]
-bench-smoke:
-    zig build bench -- --benchtime=8x --count=1 --no-env
-
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test bench-smoke lint
+ci: test example regress lint

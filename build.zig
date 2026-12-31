@@ -1,191 +1,465 @@
 const std = @import("std");
 
-// Although this function looks imperative, it does not perform the build
-// directly and instead it mutates the build graph (`b`) that will be then
-// executed by an external runner. The functions in `std.Build` implement a DSL
-// for defining build steps and express dependencies between them, allowing the
-// build runner to parallelize the build automatically (and the cache system to
-// know when a step doesn't need to be re-run).
-pub fn build(b: *std.Build) !void {
-    // Standard target options allow the person running `zig build` to choose
-    // what target to build for. Here we do not override the defaults, which
-    // means any target is allowed, and the default is native. Other options
-    // for restricting supported target set are available.
-    const target = b.standardTargetOptions(.{});
-    // Standard optimization options allow the person running `zig build` to select
-    // between debug, safe, fast, and small. Here we do not
-    // set a preferred release mode, allowing the user to decide how to optimize.
-    const optimize = b.standardOptimizeOption(.{});
-    // It's also possible to define more custom flags to toggle optional features
-    // of this build script using `b.option()`. All defined flags (including
-    // target and optimize options) will be listed when running `zig build --help`
-    // in this directory.
+const Translator = @import("translate_c").Translator;
 
-    // This creates a module, which represents a collection of source files alongside
-    // some compilation options, such as optimization mode and linked system libraries.
-    // Zig modules are the preferred way of making Zig code available to consumers.
-    // addModule defines a module that we intend to make available for importing
-    // to our consumers. We must give it a name because a Zig package can expose
-    // multiple modules and consumers will need to be able to specify which
-    // module they want to access.
-    const mod = b.addModule("pguana", .{
-        // The root source file is the "entry point" of this module. Users of
-        // this module will only be able to access public declarations contained
-        // in this file, which means that if you have declarations that you
-        // intend to expose to consumers that were defined in other files part
-        // of this module, you will have to make sure to re-export them from
-        // the root file.
-        .root_source_file = b.path("src/root.zig"),
-        // Later on we'll use this module as the root module of a test executable
-        // which requires us to specify a target.
+const extension_entry_source = @embedFile("src/build/entry.zig");
+const test_entry_source = @embedFile("src/build/test_entry.zig");
+const schema_entry_source = @embedFile("src/build/schema_entry.zig");
+
+fn fail(comptime fmt: []const u8, args: anytype) noreturn {
+    std.debug.print("pguana: " ++ fmt ++ "\n", args);
+    std.process.exit(1);
+}
+
+pub const PgConfig = struct {
+    program: []const u8,
+    version: []const u8,
+    major: u32,
+    bindir: []const u8,
+    includedir: []const u8,
+    includedir_server: []const u8,
+    pkglibdir: []const u8,
+    sharedir: []const u8,
+
+    pub fn discover(b: *std.Build, explicit: ?[]const u8) PgConfig {
+        const program = explicit orelse
+            b.graph.environ_map.get("PG_CONFIG") orelse "pg_config";
+        const version = std.mem.trim(u8, b.run(&.{ program, "--version" }), " \t\r\n");
+        const major = parseMajor(version) orelse
+            fail(
+                "cannot read a PostgreSQL version from `{s} --version`: {s}",
+                .{ program, version },
+            );
+        if (major < 18) {
+            fail("PostgreSQL 18 or newer is required; `{s}` reports {s}", .{ program, version });
+        }
+        return .{
+            .program = program,
+            .version = version,
+            .major = major,
+            .bindir = query(b, program, "--bindir"),
+            .includedir = query(b, program, "--includedir"),
+            .includedir_server = query(b, program, "--includedir-server"),
+            .pkglibdir = query(b, program, "--pkglibdir"),
+            .sharedir = query(b, program, "--sharedir"),
+        };
+    }
+};
+
+fn parseMajor(version: []const u8) ?u32 {
+    // "PostgreSQL 18.7" or "PostgreSQL 18devel"
+    const space = std.mem.findScalar(u8, version, ' ') orelse return null;
+    const rest = version[space + 1 ..];
+    var n: u32 = 0;
+    var seen = false;
+    for (rest) |c| {
+        if (c >= '0' and c <= '9') {
+            n = n * 10 + (c - '0');
+            seen = true;
+        } else break;
+    }
+    if (!seen) return null;
+    return n;
+}
+
+fn query(b: *std.Build, program: []const u8, flag: []const u8) []const u8 {
+    return std.mem.trim(u8, b.run(&.{ program, flag }), " \t\r\n");
+}
+
+pub const ExtensionOptions = struct {
+    name: []const u8,
+    version: []const u8 = "0.1.0",
+    comment: []const u8 = "",
+    root_source_file: std.Build.LazyPath,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    pg_config: ?[]const u8 = null,
+    extra_headers: []const []const u8 = &.{},
+};
+
+/// The module name the runtime uses to find the translated PostgreSQL headers.
+const raw_import_name = "pguana_raw";
+
+fn createRawModule(
+    b: *std.Build,
+    pguana_b: *std.Build,
+    pg: PgConfig,
+    options: ExtensionOptions,
+) *std.Build.Module {
+    const tc_dep = pguana_b.dependency("translate_c", .{});
+    const header = blk: {
+        if (options.extra_headers.len == 0) break :blk pguana_b.path("include/pguana.h");
+        var list: std.ArrayList(u8) = .empty;
+        list.appendSlice(b.allocator, "#include \"pguana.h\"\n") catch @panic("OOM");
+        for (options.extra_headers) |h| {
+            list.appendSlice(b.allocator, "#include \"") catch @panic("OOM");
+            list.appendSlice(b.allocator, h) catch @panic("OOM");
+            list.appendSlice(b.allocator, "\"\n") catch @panic("OOM");
+        }
+        break :blk b.addWriteFiles().add("pguana_extra.h", list.items);
+    };
+    const translator: Translator = .init(tc_dep, .{
+        .name = "pguana_raw",
+        .c_source_file = header,
+        .target = options.target,
+        .optimize = options.optimize,
+        .link_libc = true,
+        .strict_flex_arrays = .@"3",
+    });
+    translator.defineCMacro("_GNU_SOURCE", "1");
+    translator.addSystemIncludePath(b.graph.cwdRelativePath(pg.includedir_server));
+    translator.addSystemIncludePath(b.graph.cwdRelativePath(pg.includedir));
+    return translator.mod;
+}
+
+fn createSchemaModule(
+    b: *std.Build,
+    user_mod: *std.Build.Module,
+    pguana_mod: *std.Build.Module,
+    emit_tests: bool,
+    options: ExtensionOptions,
+) *std.Build.Module {
+    const files = b.addWriteFiles();
+    const entry = files.add("pguana_schema_entry.zig", schema_entry_source);
+    const mod = b.createModule(.{
+        .root_source_file = entry,
+        .target = options.target,
+        .optimize = options.optimize,
+    });
+    mod.addImport("user", user_mod);
+    mod.addImport("pguana", pguana_mod);
+    const opts = b.addOptions();
+    opts.addOption(bool, "emit_tests", emit_tests);
+    mod.addOptions("build_options", opts);
+    return mod;
+}
+
+fn createLibraryModule(
+    b: *std.Build,
+    pguana_b: *std.Build,
+    pg: PgConfig,
+    user_mod: *std.Build.Module,
+    pguana_mod: *std.Build.Module,
+    test_mode: bool,
+    options: ExtensionOptions,
+) *std.Build.Module {
+    const files = b.addWriteFiles();
+    const entry = files.add(
+        "pguana_entry.zig",
+        if (test_mode) test_entry_source else extension_entry_source,
+    );
+    const mod = b.createModule(.{
+        .root_source_file = entry,
+        .target = options.target,
+        .optimize = options.optimize,
+        .link_libc = true,
+    });
+    mod.addImport("user", user_mod);
+    mod.addImport("pguana", pguana_mod);
+    mod.addCMacro("_GNU_SOURCE", "1");
+    mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir_server));
+    mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir));
+    mod.addCSourceFile(.{ .file = pguana_b.path("src/shim.c"), .flags = &.{} });
+    return mod;
+}
+
+fn createCliModule(
+    b: *std.Build,
+    pguana_b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Module {
+    const cli_dep = pguana_b.dependency("cli", .{ .target = target, .optimize = optimize });
+    const pg_dep = pguana_b.dependency("pg", .{ .target = target, .optimize = optimize });
+    const stdx_dep = pguana_b.dependency("stdx", .{ .target = target, .optimize = optimize });
+    const mod = b.createModule(.{
+        .root_source_file = pguana_b.path("src/cli/main.zig"),
         .target = target,
+        .optimize = optimize,
     });
+    mod.addImport("cli", cli_dep.module("cli"));
+    mod.addImport("pg", pg_dep.module("pg"));
+    mod.addImport("stdx", stdx_dep.module("stdx"));
+    const opts = b.addOptions();
+    opts.addOption([]const u8, "version", "0.0.0");
+    mod.addOptions("build_options", opts);
+    return mod;
+}
 
-    // Everything below is developer-only. Returning early for a consumer
-    // keeps testingx out of its fetch graph.
-    if (b.pkg_hash.len != 0) return;
+pub fn build(b: *std.Build) !void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
 
-    // testingx provides the test runner and the bench engine. It is lazy
-    // because only the root build uses it; a consumer never fetches it. On
-    // the first configure pass it is not fetched yet, `dependencyLazy`
-    // returns null, and the build runner fetches it and reruns this script.
-    const testingx_dep = b.dependencyLazy("testingx", .{ .target = target }) catch null;
-    const test_runner: ?std.Build.Step.Compile.TestRunner = if (testingx_dep) |dep|
-        .{ .path = dep.path("src/runner.zig"), .mode = .simple }
-    else
-        null;
+    const stdx_dep = b.dependency("stdx", .{ .target = target, .optimize = optimize });
 
-    // Here we define an executable. An executable needs to have a root module
-    // which needs to expose a `main` function. While we could add a main function
-    // to the module defined above, it's sometimes preferable to split business
-    // logic and the CLI into two separate modules.
-    //
-    // If your goal is to create a Zig library for others to use, consider if
-    // it might benefit from also exposing a CLI tool. A parser library for a
-    // data serialization format could also bundle a CLI syntax checker, for example.
-    //
-    // If instead your goal is to create an executable, consider if users might
-    // be interested in also being able to embed the core functionality of your
-    // program in their own executable in order to avoid the overhead involved in
-    // subprocessing your CLI tool.
-    //
-    // If neither case applies to you, feel free to delete the declaration you
-    // don't need and to put everything under a single module.
-    const exe = b.addExecutable(.{
-        .name = "pguana",
-        .root_module = b.createModule(.{
-            // b.createModule defines a new module just like b.addModule but,
-            // unlike b.addModule, it does not expose the module to consumers of
-            // this package, which is why in this case we don't have to give it a name.
-            .root_source_file = b.path("src/main.zig"),
-            // Target and optimization levels must be explicitly wired in when
-            // defining an executable or library (in the root module), and you
-            // can also hardcode a specific target for an executable or library
-            // definition if desireable (e.g. firmware for embedded devices).
-            .target = target,
-            .optimize = optimize,
-            // List of modules available for import in source files part of the
-            // root module.
-            .imports = &.{
-                // Here "pguana" is the name you will use in your source code to
-                // import this module (e.g. `@import("pguana")`). The name is
-                // repeated because you are allowed to rename your imports, which
-                // can be extremely useful in case of collisions (which can happen
-                // importing modules from different packages).
-                .{ .name = "pguana", .module = mod },
-            },
-        }),
+    // The runtime module extension code imports.
+    const pguana_mod = b.addModule("pguana", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
     });
+    pguana_mod.addImport("stdx", stdx_dep.module("stdx"));
 
-    // This declares intent for the executable to be installed into the
-    // install prefix when running `zig build` (i.e. when executing the default
-    // step). By default the install prefix is `zig-out/` but can be overridden
-    // by passing `--prefix` or `-p`.
-    b.installArtifact(exe);
-
-    // This creates a top level step. Top level steps have a name and can be
-    // invoked by name when running `zig build` (e.g. `zig build run`).
-    // This will evaluate the `run` step rather than the default step.
-    // For a top level step to actually do something, it must depend on other
-    // steps (e.g. a Run step, as we will see in a moment).
-    const run_step = b.step("run", "Run the app");
-
-    // This creates a RunArtifact step in the build graph. A RunArtifact step
-    // invokes an executable compiled by Zig. Steps will only be executed by the
-    // runner if invoked directly by the user (in the case of top level steps)
-    // or if another step depends on it, so it's up to you to define when and
-    // how this Run step will be executed. In our case we want to run it when
-    // the user runs `zig build run`, so we create a dependency link.
-    const run_cmd = b.addRunArtifact(exe);
-    run_step.dependOn(&run_cmd.step);
-
-    // By making the run step depend on the default step, it will be run from the
-    // installation directory rather than directly from within the cache directory.
-    run_cmd.step.dependOn(b.getInstallStep());
-
-    // This allows the user to pass arguments to the application in the build
-    // command itself, like this: `zig build run -- arg1 arg2 etc`
-    run_cmd.addPassthruArgs();
-
-    // Creates an executable that will run `test` blocks from the provided module.
-    // Here `mod` needs to define a target, which is why earlier we made sure to
-    // set the releative field.
-    const mod_tests = b.addTest(.{
-        .root_module = mod,
-        .test_runner = test_runner,
-    });
-
-    // A run step that will run the test executable.
-    const run_mod_tests = b.addRunArtifact(mod_tests);
-
-    // Creates an executable that will run `test` blocks from the executable's
-    // root module. Note that test executables only test one module at a time,
-    // hence why we have to create two separate ones.
-    const exe_tests = b.addTest(.{
-        .root_module = exe.root_module,
-        .test_runner = test_runner,
-    });
-
-    // A run step that will run the second test executable.
-    const run_exe_tests = b.addRunArtifact(exe_tests);
-
-    // A top level step for running all tests. dependOn can be called multiple
-    // times and since the two run steps do not depend on one another, this will
-    // make the two of them run in parallel.
-    const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&run_mod_tests.step);
-    test_step.dependOn(&run_exe_tests.step);
-
-    // The benchmark suite. testingx builds it fast; the library gets its own
-    // `.fast` module so rows never measure Debug code. Replace the placeholder
-    // row in src/bench.zig with this package's hot paths.
-    if (b.lazyImport(@This(), "testingx")) |testingx| {
-        const dep = testingx_dep orelse unreachable;
-        const bench_mod = b.createModule(.{
+    // The root package has no dependency to set up its raw bindings, so do it
+    // here from the development shell's pg_config.
+    if (b.dep_prefix.len == 0) {
+        const pg: PgConfig = .discover(b, null);
+        const raw_mod = createRawModule(b, b, pg, .{
+            .name = "pguana",
             .root_source_file = b.path("src/root.zig"),
             .target = target,
-            .optimize = .fast,
+            .optimize = optimize,
         });
-        const run_bench = testingx.addBench(b, .{
-            .module = dep.module("testingx"),
-            .root_source_file = b.path("src/bench.zig"),
-            .imports = &.{.{ .name = "pguana", .module = bench_mod }},
-            .target = target,
-        });
-        run_bench.addPassthruArgs();
-        const bench_step = b.step("bench", "Run benchmarks (fast by default)");
-        bench_step.dependOn(&run_bench.step);
+        pguana_mod.addImport(raw_import_name, raw_mod);
     }
 
-    // Just like flags, top level steps are also listed in the `--help` menu.
-    //
-    // The Zig build system is entirely implemented in userland, which means
-    // that it cannot hook into private compiler APIs. All compilation work
-    // orchestrated by the build system will result in other Zig compiler
-    // subcommands being invoked with the right flags defined. You can observe
-    // these invocations when one fails (or you pass a flag to increase
-    // verbosity) to validate assumptions and diagnose problems.
-    //
-    // Lastly, the Zig build system is relatively simple and self-contained,
-    // and reading its source code will allow you to master it.
+    const cli_mod = createCliModule(b, b, target, optimize);
+    const cli_exe = b.addExecutable(.{ .name = "pguana", .root_module = cli_mod });
+    b.installArtifact(cli_exe);
+
+    const cli_step = b.step("cli", "Run the pguana command");
+    const run_cli = b.addRunArtifact(cli_exe);
+    run_cli.addPassthruArgs();
+    cli_step.dependOn(&run_cli.step);
+
+    const test_step = b.step("test", "Run unit tests");
+
+    const mod_tests = b.addTest(.{ .root_module = pguana_mod });
+    const run_mod_tests = b.addRunArtifact(mod_tests);
+    test_step.dependOn(&run_mod_tests.step);
+
+    const cli_tests = b.addTest(.{ .root_module = cli_mod });
+    const run_cli_tests = b.addRunArtifact(cli_tests);
+    test_step.dependOn(&run_cli_tests.step);
+}
+
+pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
+    if (options.name.len == 0) @panic("pguana: extension name is required");
+    const pg: PgConfig = .discover(b, options.pg_config);
+
+    const dep = b.dependency("pguana", .{
+        .target = options.target,
+        .optimize = options.optimize,
+    });
+    const pguana_b = dep.builder;
+    const pguana_mod = dep.module("pguana");
+    const raw_mod = createRawModule(b, pguana_b, pg, options);
+    if (pguana_mod.import_table.get(raw_import_name) == null) {
+        pguana_mod.addImport(raw_import_name, raw_mod);
+    }
+
+    const user_mod = b.createModule(.{
+        .root_source_file = options.root_source_file,
+        .target = options.target,
+        .optimize = options.optimize,
+    });
+    user_mod.addImport("pguana", pguana_mod);
+
+    const dlsuffix = if (options.target.result.os.tag == .macos) ".dylib" else ".so";
+    const lib_file = b.fmt("{s}{s}", .{ options.name, dlsuffix });
+    const sql_file = b.fmt("{s}--{s}.sql", .{ options.name, options.version });
+    const control_file_name = b.fmt("{s}.control", .{options.name});
+    const extension_dir: std.Build.InstallDir = .{ .custom = "share/extension" };
+
+    // Generated SQL: production and test variants.
+    const schema_exe = b.addExecutable(.{
+        .name = b.fmt("{s}-schema", .{options.name}),
+        .root_module = createSchemaModule(b, user_mod, pguana_mod, false, options),
+    });
+    const schema_run = b.addRunArtifact(schema_exe);
+    const sql_path = schema_run.addOutputFileArg2(sql_file, .{});
+
+    const test_schema_exe = b.addExecutable(.{
+        .name = b.fmt("{s}-test-schema", .{options.name}),
+        .root_module = createSchemaModule(b, user_mod, pguana_mod, true, options),
+    });
+    const test_schema_run = b.addRunArtifact(test_schema_exe);
+    const test_sql_path = test_schema_run.addOutputFileArg2(sql_file, .{});
+    const test_conf_path = test_schema_run.addOutputFileArg2("pguana_test.conf", .{});
+
+    const control_text = b.fmt(
+        \\comment = '{s}'
+        \\default_version = '{s}'
+        \\module_pathname = '{s}'
+        \\relocatable = true
+        \\
+    ,
+        .{ options.comment, options.version, options.name },
+    );
+    const control_file = b.addWriteFiles().add(control_file_name, control_text);
+
+    // Production library.
+    const lib_mod = createLibraryModule(b, pguana_b, pg, user_mod, pguana_mod, false, options);
+    const lib = b.addLibrary(.{
+        .name = options.name,
+        .linkage = .dynamic,
+        .root_module = lib_mod,
+    });
+    lib.linker_allow_shlib_undefined = true;
+    const lib_install = b.addInstallFileWithDir(lib.getEmittedBin(), .lib, lib_file);
+    const control_install = b.addInstallFileWithDir(control_file, extension_dir, control_file_name);
+    const sql_install = b.addInstallFileWithDir(sql_path, extension_dir, sql_file);
+    b.getInstallStep().dependOn(&lib_install.step);
+    b.getInstallStep().dependOn(&control_install.step);
+    b.getInstallStep().dependOn(&sql_install.step);
+
+    // Test build: separate library and SQL under zig-out/test.
+    const test_mod = createLibraryModule(b, pguana_b, pg, user_mod, pguana_mod, true, options);
+    const test_lib = b.addLibrary(.{
+        .name = options.name,
+        .linkage = .dynamic,
+        .root_module = test_mod,
+    });
+    test_lib.linker_allow_shlib_undefined = true;
+    const test_lib_install = b.addInstallFileWithDir(
+        test_lib.getEmittedBin(),
+        .{ .custom = "test/lib" },
+        lib_file,
+    );
+    const test_sql_install = b.addInstallFileWithDir(
+        test_sql_path,
+        .{ .custom = "test/share/extension" },
+        sql_file,
+    );
+    const test_control_install = b.addInstallFileWithDir(
+        control_file,
+        .{ .custom = "test/share/extension" },
+        control_file_name,
+    );
+    const test_conf_install = b.addInstallFileWithDir(
+        test_conf_path,
+        .{ .custom = "test/share" },
+        "pguana_test.conf",
+    );
+
+    // The runner is the pguana command built from the pinned dependency.
+    const runner = b.addExecutable(.{
+        .name = b.fmt("{s}-pguana", .{options.name}),
+        .root_module = createCliModule(b, pguana_b, options.target, options.optimize),
+    });
+    const root_path = b.root.root_dir.path orelse ".";
+    const share_path = b.fmt("{s}/zig-out/share", .{root_path});
+    const lib_path = b.fmt("{s}/zig-out/lib", .{root_path});
+    const test_share_path = b.fmt("{s}/zig-out/test/share", .{root_path});
+    const test_lib_path = b.fmt("{s}/zig-out/test/lib", .{root_path});
+
+    const schema_step = b.step("schema", "Print the generated extension SQL");
+    const print_schema = b.addRunArtifact(schema_exe);
+    schema_step.dependOn(&print_schema.step);
+
+    const test_step = b.step("test", "Run host tests and in-backend tests");
+    const host_tests = b.addTest(.{ .root_module = user_mod });
+    const run_host_tests = b.addRunArtifact(host_tests);
+    test_step.dependOn(&run_host_tests.step);
+
+    const backend_tests = b.addRunArtifact(runner);
+    backend_tests.addArgs(&.{
+        "test",
+        "--root",
+        root_path,
+        "--name",
+        options.name,
+        "--pg-config",
+        pg.program,
+        "--test-share",
+        test_share_path,
+        "--test-lib",
+        test_lib_path,
+    });
+    backend_tests.addPassthruArgs();
+    backend_tests.step.dependOn(&test_lib_install.step);
+    backend_tests.step.dependOn(&test_sql_install.step);
+    backend_tests.step.dependOn(&test_control_install.step);
+    backend_tests.step.dependOn(&test_conf_install.step);
+    test_step.dependOn(&backend_tests.step);
+
+    const run_step = b.step("run", "Start the dev cluster, refresh the extension, open psql");
+    const run_cmd = b.addRunArtifact(runner);
+    run_cmd.addArgs(&.{
+        "run",
+        "--root",
+        root_path,
+        "--name",
+        options.name,
+        "--pg-config",
+        pg.program,
+        "--share",
+        share_path,
+        "--lib",
+        lib_path,
+    });
+    run_cmd.addArg("--");
+    run_cmd.addPassthruArgs();
+    run_cmd.step.dependOn(&lib_install.step);
+    run_cmd.step.dependOn(&control_install.step);
+    run_cmd.step.dependOn(&sql_install.step);
+    run_step.dependOn(&run_cmd.step);
+
+    {
+        const start_step = b.step("start", "Start the dev cluster");
+        const cmd = b.addRunArtifact(runner);
+        cmd.addArgs(&.{
+            "start",
+            "--root",
+            root_path,
+            "--pg-config",
+            pg.program,
+            "--share",
+            share_path,
+            "--lib",
+            lib_path,
+        });
+        start_step.dependOn(&cmd.step);
+
+        inline for (.{ "stop", "status" }) |verb| {
+            const step = b.step(verb, b.fmt("{s} the dev cluster", .{verb}));
+            const c = b.addRunArtifact(runner);
+            c.addArgs(&.{
+                verb,
+                "--root",
+                root_path,
+                "--pg-config",
+                pg.program,
+            });
+            step.dependOn(&c.step);
+        }
+    }
+
+    const regress_step = b.step("regress", "Run SQL regression tests");
+    const regress_cmd = b.addRunArtifact(runner);
+    regress_cmd.addArgs(&.{
+        "regress",
+        "--root",
+        root_path,
+        "--name",
+        options.name,
+        "--pg-config",
+        pg.program,
+        "--share",
+        share_path,
+        "--lib",
+        lib_path,
+    });
+    regress_cmd.addPassthruArgs();
+    regress_cmd.step.dependOn(&lib_install.step);
+    regress_cmd.step.dependOn(&control_install.step);
+    regress_cmd.step.dependOn(&sql_install.step);
+    regress_step.dependOn(&regress_cmd.step);
+
+    const install_pg_step = b.step("install-pg", "Copy the extension into the pg_config install");
+    const install_cmd = b.addRunArtifact(runner);
+    install_cmd.addArgs(&.{
+        "install",
+        "--root",
+        root_path,
+        "--name",
+        options.name,
+        "--pg-config",
+        pg.program,
+    });
+    install_cmd.step.dependOn(&lib_install.step);
+    install_cmd.step.dependOn(&control_install.step);
+    install_cmd.step.dependOn(&sql_install.step);
+    install_pg_step.dependOn(&install_cmd.step);
 }

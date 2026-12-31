@@ -34,8 +34,13 @@
               config.devShells.zig
             ];
 
-            # Project-specific tools.
-            packages = with pkgs; [ ];
+            # Project-specific tools. PostgreSQL 18 is the development server
+            # and headers; pg_config is the separate nixpkgs wrapper that
+            # points at the store paths.
+            packages = with pkgs; [
+              postgresql_18
+              postgresql_18.pg_config
+            ];
           };
         };
     };

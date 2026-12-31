@@ -1,0 +1,30 @@
+SELECT hello();
+     hello     
+---------------
+ Hello, world!
+(1 row)
+
+SELECT hello('Zig');
+    hello    
+-------------
+ Hello, Zig!
+(1 row)
+
+SELECT count_chars('banana', 'a');
+ count_chars 
+-------------
+           3
+(1 row)
+
+SELECT add(2, 3);
+ add 
+-----
+   5
+(1 row)
+
+SELECT spi_count('banana', 'a');
+ spi_count 
+-----------
+         3
+(1 row)
+
