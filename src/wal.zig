@@ -2,6 +2,7 @@
 //! record and block views, plus resource-manager descriptions.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -17,6 +18,49 @@ pub const page_size: usize = @intCast(c.BLCKSZ);
 pub const Lsn = types.Lsn;
 pub const Xid = types.Xid;
 pub const Oid = types.Oid;
+
+const debug = std.debug.runtime_safety;
+const ReaderToken = if (debug) struct {
+    id: u64,
+    generation: u64,
+} else void;
+
+const DebugState = if (debug) struct {
+    const c_allocator = std.heap.c_allocator;
+
+    var next_id: u64 = 0;
+    var active: std.AutoHashMapUnmanaged(u64, u64) = .empty;
+
+    fn newReader() u64 {
+        next_id += 1;
+        active.put(c_allocator, next_id, 0) catch
+            @panic("pguana: debug tracker out of memory");
+        return next_id;
+    }
+
+    fn removeReader(id: u64) void {
+        if (!active.remove(id)) @panic("pguana: WAL reader already freed");
+    }
+
+    fn setGeneration(id: u64, generation: u64) void {
+        const slot = active.getPtr(id) orelse @panic("pguana: stale WAL reader");
+        slot.* = generation;
+    }
+
+    fn assertToken(token: ReaderToken) void {
+        const generation = active.get(token.id) orelse
+            @panic("pguana: stale WAL record");
+        if (generation != token.generation) @panic("pguana: stale WAL record");
+    }
+} else struct {};
+
+inline fn assertRecordLive(token: ReaderToken) void {
+    if (comptime debug) DebugState.assertToken(token);
+}
+
+comptime {
+    if (!debug) assert(@sizeOf(ReaderToken) == 0);
+}
 
 pub const Fork = enum(u8) {
     main = 0,
@@ -87,6 +131,8 @@ pub const Reader = struct {
     desc_context: palloc.MemoryContext,
     mode: Mode,
     at_end: bool,
+    reader_id: if (debug) u64 else void,
+    generation: if (debug) u64 else void,
 
     pub const Mode = enum {
         /// Return null at the end of WAL that is available now.
@@ -134,6 +180,8 @@ pub const Reader = struct {
             .desc_context = desc_context,
             .mode = options.mode,
             .at_end = false,
+            .reader_id = if (comptime debug) DebugState.newReader() else {},
+            .generation = if (comptime debug) 0 else {},
         };
         errdefer reader.deinit();
         const found = try guard.call(shim.pguana_wal_find_next, .{
@@ -147,6 +195,7 @@ pub const Reader = struct {
     }
 
     pub fn deinit(self: *Reader) void {
+        if (comptime debug) DebugState.removeReader(self.reader_id);
         // ziglint-ignore: Z026 -- cleanup drops XLogReaderFree status; it returns void
         _ = guard.call(shim.pguana_wal_reader_free, .{self.state}) catch {};
         palloc.deleteContext(self.context);
@@ -155,6 +204,7 @@ pub const Reader = struct {
 
     /// Position the reader at the first valid record at or after `lsn`.
     pub fn seek(self: *Reader, lsn: Lsn) err.Error!Lsn {
+        self.bumpGeneration();
         const found = try guard.call(shim.pguana_wal_find_next, .{ self.state, lsn.value });
         if (found == 0) {
             self.at_end = true;
@@ -172,6 +222,7 @@ pub const Reader = struct {
     /// view borrows the reader and is valid until the next `next`, `seek`, or
     /// `deinit`.
     pub fn next(self: *Reader) err.Error!?Record {
+        self.bumpGeneration();
         if (self.at_end) return null;
         var errormsg: ?[*:0]const u8 = null;
         const got = try guard.call(shim.pguana_wal_read_record, .{ self.state, &errormsg });
@@ -192,6 +243,18 @@ pub const Reader = struct {
 
     pub fn raw(self: *Reader) *c.XLogReaderState {
         return self.state;
+    }
+
+    inline fn bumpGeneration(self: *Reader) void {
+        if (comptime debug) {
+            self.generation += 1;
+            DebugState.setGeneration(self.reader_id, self.generation);
+        }
+    }
+
+    inline fn token(self: *const Reader) ReaderToken {
+        if (comptime debug) return .{ .id = self.reader_id, .generation = self.generation };
+        return {};
     }
 
     fn makeRecord(self: *const Reader) Record {
@@ -217,6 +280,7 @@ pub const Reader = struct {
             .origin_id = shim.pguana_wal_record_origin(state),
             .top_level_xid = .{ .value = shim.pguana_wal_record_top_xid(state) },
             .main_data = main_data,
+            .token = self.token(),
         };
     }
 };
@@ -234,19 +298,28 @@ pub const Record = struct {
     origin_id: u32,
     top_level_xid: Xid,
     main_data: []const u8,
+    token: ReaderToken,
 
     pub fn maxBlockId(self: Record) ?u8 {
+        assertRecordLive(self.token);
         const max = shim.pguana_wal_record_max_block_id(self.state);
         if (max < 0) return null;
         return @intCast(max);
     }
 
     pub fn block(self: Record, id: u8) ?BlockRef {
+        assertRecordLive(self.token);
         return buildBlock(self.state, id);
     }
 
     pub fn blocks(self: Record) BlockIter {
-        return .{ .state = self.state, .max_id = self.maxBlockId(), .next_id = 0 };
+        assertRecordLive(self.token);
+        return .{
+            .state = self.state,
+            .max_id = self.maxBlockId(),
+            .next_id = 0,
+            .token = self.token,
+        };
     }
 
     /// Restore the full-page image of block `block_id` into `out`.
@@ -255,6 +328,7 @@ pub const Record = struct {
         block_id: u8,
         out: *[page_size]u8,
     ) err.Error!void {
+        assertRecordLive(self.token);
         const ok = try guard.call(shim.pguana_wal_restore_block_image, .{
             self.state,
             @intCast(block_id),
@@ -281,6 +355,7 @@ pub const Record = struct {
     /// A human-readable description from `rm_desc`, copied into `allocator`.
     /// Returns an empty slice when the resource manager has no describer.
     pub fn description(self: Record, allocator: Allocator) err.Error![]const u8 {
+        assertRecordLive(self.token);
         const previous_context = palloc.currentContext();
         const scratch = self.desc_context;
         palloc.resetContext(scratch);
@@ -308,8 +383,10 @@ pub const BlockIter = struct {
     state: *c.XLogReaderState,
     max_id: ?u8,
     next_id: usize,
+    token: ReaderToken,
 
     pub fn next(self: *BlockIter) ?BlockRef {
+        assertRecordLive(self.token);
         const max = self.max_id orelse return null;
         while (self.next_id <= max) {
             const id: u8 = @intCast(self.next_id);

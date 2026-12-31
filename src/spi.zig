@@ -3,6 +3,7 @@
 //! unwinds through ordinary Zig `try` and the caller's defers run.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -19,6 +20,44 @@ const types = @import("types.zig");
 pub const Error = err.Error;
 
 const tuple_table_ptr_t = @typeInfo(@TypeOf(c.SPI_freetuptable)).@"fn".param_types[0].?;
+
+const debug = std.debug.runtime_safety;
+const ConnToken = if (debug) u64 else void;
+
+const DebugState = if (debug) struct {
+    const c_allocator = std.heap.c_allocator;
+
+    var next_id: u64 = 0;
+    var active: std.AutoHashMapUnmanaged(u64, void) = .empty;
+
+    fn newConn() u64 {
+        next_id += 1;
+        active.put(c_allocator, next_id, {}) catch
+            @panic("pguana: debug tracker out of memory");
+        return next_id;
+    }
+
+    fn closeConn(id: u64) void {
+        if (!active.remove(id)) @panic("pguana: SPI connection already finished");
+    }
+
+    fn assertLive(id: u64) void {
+        if (!active.contains(id)) @panic("pguana: stale SPI connection handle");
+    }
+} else struct {};
+
+inline fn beginConn() ConnToken {
+    if (comptime debug) return DebugState.newConn();
+    return {};
+}
+
+inline fn closeConn(id: ConnToken) void {
+    if (comptime debug) DebugState.closeConn(id);
+}
+
+inline fn assertConnLive(id: ConnToken) void {
+    if (comptime debug) DebugState.assertLive(id);
+}
 
 /// A PostgreSQL type for an explicitly tagged `param`. Use it when the Zig
 /// value's inferred type is not the type the statement needs, or for a NULL
@@ -150,7 +189,44 @@ fn oidForKind(kind: ParamKind) c.Oid {
 const CursorSlot = struct {
     name: [:0]u8,
     open: bool = true,
+    batch_gen: BatchGen,
 };
+
+const BatchGen = if (debug) u64 else void;
+const RawBatch = if (debug) struct {
+    slot: *CursorSlot,
+    gen: u64,
+} else void;
+const BatchToken = if (debug) ?RawBatch else void;
+
+comptime {
+    if (!debug) {
+        assert(@sizeOf(ConnToken) == 0);
+        assert(@sizeOf(BatchGen) == 0);
+        assert(@sizeOf(BatchToken) == 0);
+    }
+}
+
+inline fn noBatch() BatchToken {
+    if (comptime debug) return null;
+    return {};
+}
+
+inline fn captureBatch(slot: *CursorSlot) BatchToken {
+    if (comptime debug) return .{ .slot = slot, .gen = slot.batch_gen };
+    return {};
+}
+
+inline fn assertBatchLive(conn_id: ConnToken, batch: BatchToken) void {
+    if (comptime debug) {
+        DebugState.assertLive(conn_id);
+        if (batch) |b| {
+            if (!b.slot.open or b.slot.batch_gen != b.gen) {
+                @panic("pguana: stale SPI cursor batch");
+            }
+        }
+    }
+}
 
 pub fn Conn(comptime Registry: type) type {
     return struct {
@@ -159,14 +235,17 @@ pub fn Conn(comptime Registry: type) type {
         finished: bool,
         caller_context: c.MemoryContext,
         cursor_slots: std.ArrayList(*CursorSlot),
+        conn_id: ConnToken,
 
         pub fn finish(self: *Self) void {
             if (self.finished) return;
             self.finished = true;
+            closeConn(self.conn_id);
             if (guard.isPoisoned() or guard.cancelPending()) return;
             for (self.cursor_slots.items) |slot| {
                 if (!slot.open) continue;
                 slot.open = false;
+                if (comptime debug) slot.batch_gen += 1;
                 if (shim.pguana_portal_by_name(slot.name.ptr)) |portal| {
                     // ziglint-ignore: Z026 -- cleanup drops cursor close errors
                     _ = guard.call(shim.pguana_cursor_close, .{portal}) catch {};
@@ -193,7 +272,14 @@ pub fn Conn(comptime Registry: type) type {
             params: anytype,
         ) Error!Rows(Registry) {
             const status = try execute(Registry, sql, params, false);
-            return makeRows(Registry, "SPI execRows", status, self.caller_context);
+            return makeRows(
+                Registry,
+                "SPI execRows",
+                status,
+                self.caller_context,
+                self.conn_id,
+                noBatch(),
+            );
         }
 
         /// Execute a read-only query and return a cursor over the result.
@@ -203,7 +289,14 @@ pub fn Conn(comptime Registry: type) type {
             params: anytype,
         ) Error!Rows(Registry) {
             const status = try execute(Registry, sql, params, true);
-            return makeRows(Registry, "SPI query", status, self.caller_context);
+            return makeRows(
+                Registry,
+                "SPI query",
+                status,
+                self.caller_context,
+                self.conn_id,
+                noBatch(),
+            );
         }
 
         /// Run a read-only query and return the first column of its first row,
@@ -299,6 +392,7 @@ pub fn Conn(comptime Registry: type) type {
             slot.* = .{
                 .name = try slot_gpa.dupeSentinel(u8, mem.span(raw_name), 0),
                 .open = true,
+                .batch_gen = if (comptime debug) 0 else {},
             };
             try self.cursor_slots.append(slot_gpa, slot);
             return .{
@@ -306,6 +400,7 @@ pub fn Conn(comptime Registry: type) type {
                 .last_table = null,
                 .closed = false,
                 .caller_context = self.caller_context,
+                .conn_id = self.conn_id,
             };
         }
 
@@ -360,6 +455,7 @@ pub fn Conn(comptime Registry: type) type {
                 .nargs = n,
                 .arg_oids = arg_oids,
                 .caller_context = self.caller_context,
+                .conn_id = self.conn_id,
             };
         }
     };
@@ -374,10 +470,17 @@ pub fn Cursor(comptime Registry: type) type {
         last_table: ?*c.SPITupleTable,
         closed: bool,
         caller_context: c.MemoryContext,
+        conn_id: ConnToken,
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
         /// rows. The rows live until the next fetch or until the cursor closes.
         pub fn fetch(self: *Self, count: usize) Error!Rows(Registry) {
+            assertConnLive(self.conn_id);
+            if (comptime debug) {
+                if (self.closed) @panic("pguana: cursor fetch after close");
+                if (!self.slot.open) @panic("pguana: cursor portal is closed");
+                self.slot.batch_gen += 1;
+            }
             if (self.last_table) |table| {
                 self.last_table = null;
                 try guard.call(c.SPI_freetuptable, .{@as(tuple_table_ptr_t, @ptrCast(table))});
@@ -395,6 +498,9 @@ pub fn Cursor(comptime Registry: type) type {
                 .count = @intCast(c.SPI_processed),
                 .index = 0,
                 .caller_context = self.caller_context,
+                .conn_id = self.conn_id,
+                .batch = captureBatch(self.slot),
+                .row_valid = if (comptime debug) false else {},
             };
         }
 
@@ -402,6 +508,7 @@ pub fn Cursor(comptime Registry: type) type {
             if (self.closed) return;
             self.closed = true;
             self.slot.open = false;
+            if (comptime debug) self.slot.batch_gen += 1;
             if (guard.isPoisoned() or guard.cancelPending()) return;
             if (self.last_table) |table| {
                 self.last_table = null;
@@ -428,6 +535,7 @@ pub fn Stmt(comptime Registry: type) type {
         nargs: usize,
         arg_oids: []c.Oid,
         caller_context: c.MemoryContext,
+        conn_id: ConnToken,
 
         pub fn free(self: *Self) void {
             if (self.freed) return;
@@ -449,13 +557,27 @@ pub fn Stmt(comptime Registry: type) type {
         /// Execute the plan read-only and return a cursor over its result rows.
         pub fn query(self: *Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, true);
-            return makeRows(Registry, "SPI statement query", status, self.caller_context);
+            return makeRows(
+                Registry,
+                "SPI statement query",
+                status,
+                self.caller_context,
+                self.conn_id,
+                noBatch(),
+            );
         }
 
         /// Execute the plan read-write and return a cursor over its result rows.
         pub fn execRows(self: *Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, false);
-            return makeRows(Registry, "SPI statement execRows", status, self.caller_context);
+            return makeRows(
+                Registry,
+                "SPI statement execRows",
+                status,
+                self.caller_context,
+                self.conn_id,
+                noBatch(),
+            );
         }
 
         /// Execute the plan read-only and return the first column of its first
@@ -489,6 +611,11 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         fn run(self: *Self, params: anytype, read_only: bool) Error!c_int {
+            assertConnLive(self.conn_id);
+            if (comptime debug) {
+                if (self.freed) @panic("pguana: prepared statement used after free");
+                if (self.plan == null) @panic("pguana: prepared statement has no plan");
+            }
             const info = @typeInfo(@TypeOf(params));
             if (info != .@"struct" or !info.@"struct".is_tuple) {
                 @compileError("pguana: SPI parameters must be a tuple");
@@ -553,6 +680,7 @@ pub fn connectWith(comptime Registry: type) Error!Conn(Registry) {
         .finished = false,
         .caller_context = saved_context,
         .cursor_slots = .empty,
+        .conn_id = beginConn(),
     };
 }
 
@@ -564,18 +692,32 @@ pub fn Rows(comptime Registry: type) type {
         count: usize,
         index: usize,
         caller_context: c.MemoryContext,
+        conn_id: ConnToken,
+        batch: BatchToken,
+        row_valid: if (debug) bool else void,
 
         pub fn next(self: *Self) bool {
-            if (self.index >= self.count) return false;
+            assertBatchLive(self.conn_id, self.batch);
+            if (self.index >= self.count) {
+                if (comptime debug) self.row_valid = false;
+                return false;
+            }
             self.index += 1;
+            if (comptime debug) self.row_valid = true;
             return true;
         }
 
         pub fn row(self: *Self) Row(Registry) {
+            assertBatchLive(self.conn_id, self.batch);
+            if (comptime debug) {
+                if (!self.row_valid) @panic("pguana: row() called without a current row");
+            }
             return .{
                 .table = self.table,
                 .index = self.index - 1,
                 .caller_context = self.caller_context,
+                .conn_id = self.conn_id,
+                .batch = self.batch,
             };
         }
     };
@@ -588,6 +730,8 @@ pub fn Row(comptime Registry: type) type {
         table: ?*c.SPITupleTable,
         index: usize,
         caller_context: c.MemoryContext,
+        conn_id: ConnToken,
+        batch: BatchToken,
 
         /// Copy a 0-based column into the memory context that was current
         /// before `connect`, so it outlives the connection. A NULL column
@@ -630,9 +774,11 @@ pub fn Row(comptime Registry: type) type {
         };
 
         fn readField(self: Self, col: usize) Error!Field {
+            assertBatchLive(self.conn_id, self.batch);
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
+            assert(@as(u64, @intCast(self.index)) < table.numvals);
             const tuple = table.vals[self.index];
             const desc = table.tupdesc;
             const natts: usize = @intCast(shim.pguana_tupdesc_natts(desc));
@@ -658,6 +804,7 @@ pub fn Row(comptime Registry: type) type {
         }
 
         fn findColumn(self: Self, name: []const u8) Error!usize {
+            assertBatchLive(self.conn_id, self.batch);
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
@@ -743,6 +890,8 @@ fn makeRows(
     comptime what: []const u8,
     status: c_int,
     caller_context: c.MemoryContext,
+    conn_id: ConnToken,
+    batch: BatchToken,
 ) Error!Rows(Registry) {
     try checkStatus(what, status);
     return .{
@@ -750,6 +899,9 @@ fn makeRows(
         .count = @intCast(c.SPI_processed),
         .index = 0,
         .caller_context = caller_context,
+        .conn_id = conn_id,
+        .batch = batch,
+        .row_valid = if (comptime debug) false else {},
     };
 }
 

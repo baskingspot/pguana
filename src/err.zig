@@ -2,9 +2,11 @@
 //! that carries SQLSTATE, message, detail, and hint across a Zig error return.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 
 const pg = @import("pg");
+const c = @import("pguana_c");
 
 const shim = @import("shim.zig");
 
@@ -116,8 +118,15 @@ pub fn clear() void {
 /// One exported function/callback boundary. Enter before running user code,
 /// then call `finish` or `check` exactly once. A nested boundary restores the
 /// outer pending error instead of clearing it.
+const EntryMc = if (std.debug.runtime_safety) c.MemoryContext else void;
+
+comptime {
+    if (!std.debug.runtime_safety) assert(@sizeOf(EntryMc) == 0);
+}
+
 pub const Boundary = struct {
     active: bool,
+    entry_mc: EntryMc,
 
     pub fn check(self: *Boundary) void {
         if (!self.active) return;
@@ -125,6 +134,9 @@ pub const Boundary = struct {
         if (shim.pguana_poisoned or shim.pguana_cancel_pending) {
             shim.pguana_boundary_leave(false);
             rethrow(error.PgError);
+        }
+        if (comptime std.debug.runtime_safety) {
+            assert(c.CurrentMemoryContext == self.entry_mc);
         }
         const depth = shim.pguana_boundary_depth;
         if (shim.pguana_slot_live and shim.pguana_slot_owner_depth == depth) {
@@ -155,7 +167,12 @@ pub const Boundary = struct {
     }
 };
 
+fn captureCurrentContext() EntryMc {
+    if (comptime std.debug.runtime_safety) return c.CurrentMemoryContext;
+    return {};
+}
+
 pub fn beginBoundary() Boundary {
     shim.pguana_boundary_depth += 1;
-    return .{ .active = true };
+    return .{ .active = true, .entry_mc = captureCurrentContext() };
 }

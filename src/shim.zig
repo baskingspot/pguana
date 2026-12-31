@@ -1,6 +1,9 @@
 //! Declarations for the C shim (src/shim.c). The shim wraps the PostgreSQL
 //! macros and varargs functions that cannot be reached from Zig directly.
 
+const std = @import("std");
+const assert = std.debug.assert;
+
 const c = @import("pguana_c");
 
 pub const Thunk = *const fn (*anyopaque) callconv(.c) c_int;
@@ -42,11 +45,18 @@ comptime {
 pub extern fn pguana_magic() *const c.Pg_magic_struct;
 pub extern fn pguana_finfo() *const c.Pg_finfo_record;
 
+inline fn assertArgIndex(fcinfo: c.FunctionCallInfo, i: c_int) void {
+    assert(i >= 0);
+    assert(@as(usize, @intCast(i)) < @as(usize, @intCast(fcinfo[0].nargs)));
+}
+
 pub inline fn argValue(fcinfo: c.FunctionCallInfo, i: c_int) c.Datum {
+    assertArgIndex(fcinfo, i);
     return fcinfo[0].pguana_fcinfo_args()[@intCast(i)].value;
 }
 
 pub inline fn argIsNull(fcinfo: c.FunctionCallInfo, i: c_int) bool {
+    assertArgIndex(fcinfo, i);
     return fcinfo[0].pguana_fcinfo_args()[@intCast(i)].isnull;
 }
 

@@ -204,6 +204,7 @@ fn createLibraryModule(
         .target = options.target,
         .optimize = options.optimize,
         .link_libc = true,
+        .strip = options.optimize != .debug,
     });
     mod.addImport("user", user_mod);
     mod.addImport("pguana", pguana_mod);
@@ -211,9 +212,13 @@ fn createLibraryModule(
     mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir_server));
     mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir));
     mod.addIncludePath(pguana_b.path("include"));
+    const shim_flags: []const []const u8 = switch (options.optimize) {
+        .debug, .safe => &.{ "-fvisibility=hidden", "-DPGUANA_DEBUG=1" },
+        else => &.{"-fvisibility=hidden"},
+    };
     mod.addCSourceFile(.{
         .file = pguana_b.path("src/shim.c"),
-        .flags = &.{"-fvisibility=hidden"},
+        .flags = shim_flags,
     });
     return mod;
 }
@@ -231,6 +236,7 @@ fn createCliModule(
         .root_source_file = pguana_b.path("src/cli/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = optimize != .debug,
     });
     mod.addImport("cli", cli_dep.module("cli"));
     mod.addImport("pg", pg_dep.module("pg"));

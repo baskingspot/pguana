@@ -1,6 +1,9 @@
 //! Transactions: run a callback inside a PostgreSQL internal
 //! subtransaction, releasing on success and rolling back on error.
 
+const std = @import("std");
+const assert = std.debug.assert;
+
 const c = @import("pguana_c");
 
 const err = @import("err.zig");
@@ -12,6 +15,40 @@ const Saved = struct {
     context: c.MemoryContext,
     owner: c.ResourceOwner,
 };
+
+const debug = std.debug.runtime_safety;
+
+const DebugState = if (debug) struct {
+    const c_allocator = std.heap.c_allocator;
+
+    var stack: std.ArrayList(u64) = .empty;
+    var next_token: u64 = 0;
+
+    fn push() u64 {
+        next_token += 1;
+        stack.append(c_allocator, next_token) catch
+            @panic("pguana: debug tracker out of memory");
+        return next_token;
+    }
+
+    fn pop(token: u64) void {
+        if (stack.items.len == 0 or stack.items[stack.items.len - 1] != token) {
+            @panic("pguana: snapshot ended out of order");
+        }
+        stack.items.len -= 1;
+    }
+} else struct {};
+
+const SnapshotToken = if (debug) u64 else void;
+
+comptime {
+    if (!debug) assert(@sizeOf(SnapshotToken) == 0);
+}
+
+fn snapshotToken() SnapshotToken {
+    if (comptime debug) return DebugState.push();
+    return {};
+}
 
 /// Run a callback inside a PostgreSQL internal subtransaction.
 ///
@@ -115,9 +152,11 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
 /// A pushed transaction snapshot. Pop it with `end`.
 pub const Snapshot = struct {
     active: bool,
+    token: SnapshotToken,
 
     pub fn end(self: *Snapshot) void {
         if (!self.active) return;
+        if (comptime debug) DebugState.pop(self.token);
         self.active = false;
         c.PopActiveSnapshot();
     }
@@ -133,7 +172,7 @@ pub const Snapshot = struct {
 /// ```
 pub fn freshSnapshot() Snapshot {
     c.PushActiveSnapshot(c.GetTransactionSnapshot());
-    return .{ .active = true };
+    return .{ .active = true, .token = snapshotToken() };
 }
 
 fn invokeCatching(func: anytype) CallResult(@TypeOf(func)) {

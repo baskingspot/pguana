@@ -57,6 +57,15 @@
 #include "mb/pg_wchar.h"
 #include <string.h>
 
+#ifdef PGUANA_DEBUG
+#define PGUANA_ASSERT(cond)                                                                        \
+    do {                                                                                           \
+        if (!(cond)) pguana_panic("pguana: assertion failed: " #cond);                             \
+    } while (0)
+#else
+#define PGUANA_ASSERT(cond) ((void)0)
+#endif
+
 /* --- module magic and the v1 function record --------------------------- */
 
 static pthread_t pguana_backend_thread;
@@ -101,6 +110,7 @@ int pguana_text_bytes(Datum d, const char **out) {
 }
 
 Datum pguana_make_text(const char *data, int len) {
+    PGUANA_ASSERT(len >= 0);
     Size size = VARHDRSZ + (Size)len;
     struct varlena *t =
         (struct varlena *)MemoryContextAllocExtended(CurrentMemoryContext, size, MCXT_ALLOC_NO_OOM);
@@ -117,6 +127,7 @@ int pguana_bytea_bytes(Datum d, const char **out) {
 }
 
 Datum pguana_make_bytea(const char *data, int len) {
+    PGUANA_ASSERT(len >= 0);
     Size size = (Size)len + VARHDRSZ;
     bytea *b = (bytea *)MemoryContextAllocExtended(CurrentMemoryContext, size, MCXT_ALLOC_NO_OOM);
     if (b == NULL) return (Datum)0;
@@ -142,6 +153,7 @@ int pguana_arg_stringinfo_bytes(FunctionCallInfo fcinfo, int i, const char **out
 }
 
 Datum pguana_make_cstring(const char *data, int len) {
+    PGUANA_ASSERT(len >= 0);
     char *s = (char *)palloc((Size)len + 1);
     if (len > 0) {
         memcpy(s, data, (Size)len);
@@ -294,11 +306,13 @@ int pguana_tupdesc_natts(TupleDesc desc) {
 }
 
 const char *pguana_tupdesc_attr_name(TupleDesc desc, int i) {
+    PGUANA_ASSERT(i >= 0 && i < desc->natts);
     Form_pg_attribute attr = TupleDescAttr(desc, i);
     return attr->attisdropped ? NULL : NameStr(attr->attname);
 }
 
 Oid pguana_tupdesc_attr_typid(TupleDesc desc, int i) {
+    PGUANA_ASSERT(i >= 0 && i < desc->natts);
     return TupleDescAttr(desc, i)->atttypid;
 }
 
@@ -489,6 +503,8 @@ static void pguana_slot_store_n(int code, const char *message, int message_len, 
     memcpy(pguana_slot.message, message_tmp, PGUANA_SLOT_LEN);
     memcpy(pguana_slot.detail, detail_tmp, PGUANA_SLOT_LEN);
     memcpy(pguana_slot.hint, hint_tmp, PGUANA_SLOT_LEN);
+    PGUANA_ASSERT(pguana_slot_owner_depth <= pguana_boundary_depth);
+    PGUANA_ASSERT(pguana_slot.sqlstate[5] == '\0');
 }
 
 static void pguana_slot_store(int code, const char *message, const char *detail, const char *hint) {
@@ -569,6 +585,7 @@ bool pguana_outer_error_propagating(void) {
 }
 
 void pguana_boundary_leave(bool clear_own) {
+    PGUANA_ASSERT(pguana_boundary_depth > 0);
     uint64_t depth = pguana_boundary_depth;
     if (pguana_boundary_depth > 0) pguana_boundary_depth--;
     if (clear_own && pguana_slot_live && pguana_slot_owner_depth == depth) {

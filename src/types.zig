@@ -2,6 +2,7 @@
 //! SQLSTATE-free argument decoding, and result encoding.
 
 const std = @import("std");
+const assert = std.debug.assert;
 const mem = std.mem;
 const testing = std.testing;
 
@@ -105,6 +106,7 @@ pub const Name = struct {
     pub const pguana_sql_name = "name";
 
     pub fn bytes(self: Name) []const u8 {
+        assert(self.data[name_data_len - 1] == 0);
         return mem.sliceTo(&self.data, 0);
     }
 

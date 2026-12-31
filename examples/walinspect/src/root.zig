@@ -71,6 +71,12 @@ pub const tests = pguana.tests(.{
                 .message_contains = "first WAL page",
             },
         }),
+        pguana.case("debug rejects a stale WAL record", testStaleRecord, .{
+            .expect_error = if (std.debug.runtime_safety) .{
+                .sqlstate = .internal_error,
+                .message_contains = "stale WAL record",
+            } else null,
+        }),
     },
 });
 
@@ -103,4 +109,25 @@ fn testHeapRecords() !void {
 
 fn testBadStart() !void {
     _ = try walRecords(.{ .value = 0 }, .{ .value = 100 });
+}
+
+fn testStaleRecord() !void {
+    if (comptime !std.debug.runtime_safety) return;
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const start = pguana.wal.currentLsn();
+    _ = try conn.exec("INSERT INTO wal_items (note) VALUES ('wal stale debug')", .{});
+    _ = try conn.queryOne(pguana.Lsn, "SELECT pg_switch_wal()", .{});
+    var record: ?pguana.wal.Record = null;
+    {
+        var reader: pguana.wal.Reader = try .init(.{ .start_lsn = start });
+        defer reader.deinit();
+        record = try reader.next();
+    }
+    const stale = record orelse return pguana.err.raise(
+        .internal_error,
+        "no WAL record found for stale check",
+        .{},
+    );
+    _ = try stale.description(pguana.allocator);
 }
