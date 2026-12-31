@@ -153,6 +153,10 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         }
     }
 
+    try ctx.stderr.print(
+        "pguana: psql -h {s} -p {d} -U postgres -d {s}\n",
+        .{ dev.socket_dir, port, db_name },
+    );
     const psql = try path.join(ctx.arena, &.{ postgres.bindir, "psql" });
     const port_text = try ctx.arena.print("{d}", .{port});
     var argv: std.ArrayList([]const u8) = .empty;

@@ -92,7 +92,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         pkglibdir,
         try arena.print("{s}.so", .{paths.name}),
     });
-    try Dir.copyFileAbsolute(lib_src, lib_dest, io, .{ .make_path = true });
+    try copyInto(ctx, lib_src, lib_dest);
 
     var src_dir = Dir.openDirAbsolute(io, ext_src_dir, .{ .iterate = true }) catch |err| {
         try helpers.report(ctx, "cannot open {s}: {s}", .{ ext_src_dir, @errorName(err) });
@@ -106,9 +106,28 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         const file_name = try arena.dupe(u8, entry.name);
         const src = try path.join(arena, &.{ ext_src_dir, file_name });
         const dest = try path.join(arena, &.{ ext_dest_dir, file_name });
-        try Dir.copyFileAbsolute(src, dest, io, .{ .make_path = true });
+        try copyInto(ctx, src, dest);
     }
     return 0;
+}
+
+fn copyInto(ctx: *Context, src: []const u8, dest: []const u8) !void {
+    Dir.copyFileAbsolute(src, dest, ctx.io, .{ .make_path = true }) catch |err| {
+        try helpers.report(ctx, "cannot copy '{s}' to '{s}': {s}", .{
+            src,
+            dest,
+            @errorName(err),
+        });
+        switch (err) {
+            error.ReadOnlyFileSystem, error.AccessDenied => {
+                try helpers.report(ctx, "the destination is not writable; " ++
+                    "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
+                    "or point PG_CONFIG at a writable PostgreSQL install", .{});
+            },
+            else => {},
+        }
+        return error.Reported;
+    };
 }
 
 test "install flag parsing takes every documented flag" {

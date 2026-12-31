@@ -220,6 +220,12 @@ fn runCaseInner(
     case: Case,
     details: *Io.Writer,
 ) !bool {
+    const log_before = (try helpers.readFileIfExists(
+        ctx.arena,
+        ctx.io,
+        ephemeral.log_path,
+        1 << 20,
+    )) orelse "";
     var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
     defer client.deinit();
 
@@ -246,6 +252,7 @@ fn runCaseInner(
     if (!expects_error) {
         if (select_outcome.error_info) |*err| {
             try printActualError(details, "unexpected error", err);
+            try appendBackendLog(details, ctx, ephemeral, log_before);
             return false;
         }
         return true;
@@ -261,6 +268,7 @@ fn runCaseInner(
                 .{want},
             );
         }
+        try appendBackendLog(details, ctx, ephemeral, log_before);
         return false;
     };
 
@@ -289,8 +297,39 @@ fn runCaseInner(
     }
     if (!matched) {
         try printActualError(details, "error", &actual);
+        try appendBackendLog(details, ctx, ephemeral, log_before);
     }
     return matched;
+}
+
+fn appendBackendLog(
+    details: *Io.Writer,
+    ctx: *Context,
+    ephemeral: *const cluster.Ephemeral,
+    before: []const u8,
+) !void {
+    const after = (try helpers.readFileIfExists(
+        ctx.arena,
+        ctx.io,
+        ephemeral.log_path,
+        1 << 20,
+    )) orelse return;
+    const fresh = if (after.len >= before.len and mem.startsWith(u8, after, before))
+        after[before.len..]
+    else
+        after;
+    const trimmed = mem.trim(u8, fresh, " \t\r\n");
+    if (trimmed.len == 0) return;
+    try details.writeAll("  backend output:\n");
+    var lines = mem.splitScalar(u8, trimmed, '\n');
+    var count: usize = 0;
+    while (lines.next()) |line| {
+        const clean = mem.trim(u8, line, " \t\r");
+        if (clean.len == 0) continue;
+        if (count >= 20) break;
+        count += 1;
+        try details.print("    {s}\n", .{clean});
+    }
 }
 
 fn printActualError(writer: *Io.Writer, label: []const u8, err: *const wire.ServerError) !void {

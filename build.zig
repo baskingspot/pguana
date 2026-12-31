@@ -24,7 +24,7 @@ pub const PgConfig = struct {
     pub fn discover(b: *std.Build, explicit: ?[]const u8) PgConfig {
         const program = explicit orelse
             b.graph.environ_map.get("PG_CONFIG") orelse "pg_config";
-        const version = std.mem.trim(u8, b.run(&.{ program, "--version" }), " \t\r\n");
+        const version = runProgram(b, &.{ program, "--version" }, program);
         const major = parseMajor(version) orelse
             fail(
                 "cannot read a PostgreSQL version from `{s} --version`: {s}",
@@ -63,7 +63,23 @@ fn parseMajor(version: []const u8) ?u32 {
 }
 
 fn query(b: *std.Build, program: []const u8, flag: []const u8) []const u8 {
-    return std.mem.trim(u8, b.run(&.{ program, flag }), " \t\r\n");
+    return runProgram(b, &.{ program, flag }, program);
+}
+
+fn runProgram(b: *std.Build, argv: []const []const u8, program: []const u8) []const u8 {
+    switch (b.runFallible(argv, .{})) {
+        .success => |stdout| return std.mem.trim(u8, stdout, " \t\r\n"),
+        .spawn_failed => |err| switch (err) {
+            error.FileNotFound => fail(
+                "pg_config not found: '{s}' is not on PATH; " ++
+                    "put pg_config on PATH, set PG_CONFIG, or pass -Dpg-config=PATH",
+                .{program},
+            ),
+            else => fail("cannot run '{s}': {s}", .{ program, @errorName(err) }),
+        },
+        .bad_exit_code => |code| fail("`{s}` exited with code {d}", .{ program, code }),
+        .crashed => fail("`{s}` crashed", .{program}),
+    }
 }
 
 pub const ExtensionOptions = struct {
@@ -206,7 +222,12 @@ pub fn build(b: *std.Build) !void {
     // The root package has no dependency to set up its raw bindings, so do it
     // here from the development shell's pg_config.
     if (b.dep_prefix.len == 0) {
-        const pg: PgConfig = .discover(b, null);
+        const pg_config = b.option(
+            []const u8,
+            "pg-config",
+            "pg_config to use (default: $PG_CONFIG, else pg_config on PATH)",
+        );
+        const pg: PgConfig = .discover(b, pg_config);
         const raw_mod = createRawModule(b, b, pg, .{
             .name = "pguana",
             .root_source_file = b.path("src/root.zig"),
@@ -238,7 +259,13 @@ pub fn build(b: *std.Build) !void {
 
 pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     if (options.name.len == 0) @panic("pguana: extension name is required");
-    const pg: PgConfig = .discover(b, options.pg_config);
+    const pg_config_option = options.pg_config orelse
+        b.option(
+            []const u8,
+            "pg-config",
+            "pg_config to use (default: $PG_CONFIG, else pg_config on PATH)",
+        );
+    const pg: PgConfig = .discover(b, pg_config_option);
 
     const dep = b.dependency("pguana", .{
         .target = options.target,
@@ -381,6 +408,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const test_step = b.step("test", "Run host tests and in-backend tests");
     const host_tests = b.addTest(.{ .root_module = user_mod });
     const run_host_tests = b.addRunArtifact(host_tests);
+    run_host_tests.stdio = .inherit;
     test_step.dependOn(&run_host_tests.step);
 
     const backend_tests = b.addRunArtifact(runner);
@@ -529,6 +557,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         "--pg-config",
         pg.program,
     });
+    install_cmd.addPassthruArgs();
     install_cmd.step.dependOn(&lib_install.step);
     install_cmd.step.dependOn(&control_install.step);
     install_cmd.step.dependOn(&sql_install.step);

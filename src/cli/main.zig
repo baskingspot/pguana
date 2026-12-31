@@ -231,6 +231,10 @@ fn startCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     const pg = try pgconfig.resolve(ctx, paths.pg_config);
     var dev = try cluster.initDev(ctx, paths.root, pg, paths.share, paths.lib, opts.port);
     try cluster.devStart(ctx, &dev);
+    try ctx.stdout.print(
+        "pguana: psql -h {s} -p {d} -U postgres -d postgres\n",
+        .{ dev.socket_dir, dev.port },
+    );
     return 0;
 }
 

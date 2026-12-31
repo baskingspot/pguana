@@ -92,6 +92,10 @@ pub fn devStart(ctx: *Context, dev: *const Dev) !void {
 }
 
 pub fn devStop(ctx: *Context, dev: *const Dev) !u8 {
+    if (!devIsRunning(ctx, dev)) {
+        try ctx.stdout.writeAll("dev cluster is not running\n");
+        return 0;
+    }
     const argv = [_][]const u8{ dev.pg_ctl, "-D", dev.data_dir, "-m", "fast", "stop" };
     return helpers.runInherited(ctx.io, &argv);
 }
