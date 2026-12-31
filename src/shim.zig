@@ -36,6 +36,34 @@ pub extern fn pguana_slot_detail() [*:0]const u8;
 pub extern fn pguana_slot_hint() [*:0]const u8;
 pub extern fn pguana_raise_slot() noreturn;
 
+pub extern fn pguana_array_oid(elmtype: raw.Oid) raw.Oid;
+pub extern fn pguana_array_make(
+    elems: ?[*]const raw.Datum,
+    nulls: ?[*]const bool,
+    nelems: c_int,
+    elmtype: raw.Oid,
+) raw.Datum;
+pub extern fn pguana_array_split(
+    datum: raw.Datum,
+    elmtype: raw.Oid,
+    elems: *[*]const raw.Datum,
+    nulls: *[*]const bool,
+    nelems: *c_int,
+) void;
+
+pub extern fn pguana_srf_begin(
+    fcinfo: raw.FunctionCallInfo,
+    store: *?*anyopaque,
+    desc: *?*anyopaque,
+) void;
+pub extern fn pguana_srf_ncols(desc: *anyopaque) c_int;
+pub extern fn pguana_srf_put(
+    store: *anyopaque,
+    desc: *anyopaque,
+    values: [*]const raw.Datum,
+    nulls: [*]const bool,
+) void;
+
 pub extern fn pguana_try(thunk: Thunk, ctx: *anyopaque) c_int;
 pub extern fn pguana_can_raise() bool;
 pub extern fn pguana_panic(message: [*:0]const u8) noreturn;

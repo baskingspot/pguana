@@ -280,6 +280,14 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const test_sql_path = test_schema_run.addOutputFileArg2(sql_file, .{});
     const test_conf_path = test_schema_run.addOutputFileArg2("pguana_test.conf", .{});
 
+    const control_comment = blk: {
+        var buf: std.ArrayList(u8) = .empty;
+        for (options.comment) |c| {
+            if (c == '\'') buf.appendSlice(b.allocator, "''") catch @panic("OOM");
+            if (c != '\'') buf.append(b.allocator, c) catch @panic("OOM");
+        }
+        break :blk buf.items;
+    };
     const control_text = b.fmt(
         \\comment = '{s}'
         \\default_version = '{s}'
@@ -287,7 +295,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         \\relocatable = true
         \\
     ,
-        .{ options.comment, options.version, options.name },
+        .{ control_comment, options.version, options.name },
     );
     const control_file = b.addWriteFiles().add(control_file_name, control_text);
 

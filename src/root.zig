@@ -36,7 +36,9 @@ pub const case = tests_mod.testCase;
 pub const tests = tests_mod.tests;
 pub const Bytea = types.Bytea;
 pub const FnCall = types.FnCall;
+pub const SetOf = types.SetOf;
 pub const sqlType = types.sqlType;
+pub const Table = types.Table;
 pub const Text = types.Text;
 
 test {

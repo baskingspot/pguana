@@ -207,7 +207,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
                     if (a.variadic) out = out ++ " VARIADIC";
                 }
             }
-            out = out ++ ") RETURNS " ++ types.sqlType(ret_zig);
+            out = out ++ ") RETURNS " ++ types.returnClause(ret_zig);
             out = out ++ "\nLANGUAGE C";
             out = out ++ switch (volatility_opt) {
                 .@"volatile" => " VOLATILE",

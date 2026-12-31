@@ -10,9 +10,12 @@
 #include "miscadmin.h"
 #include "varatt.h"
 #include "executor/spi.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/elog.h"
+#include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/tuplestore.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -200,4 +203,63 @@ void pguana_panic(const char *message) {
     fprintf(stderr, "pguana: panic outside a PostgreSQL backend: %s\n", message);
     fflush(stderr);
     abort();
+}
+
+/* --- arrays ------------------------------------------------------------ */
+
+Oid pguana_array_oid(Oid elmtype) {
+    return get_array_type(elmtype);
+}
+
+Datum pguana_array_make(const Datum *elems, const bool *nulls, int nelems, Oid elmtype) {
+    if (nelems == 0) {
+        return PointerGetDatum(construct_empty_array(elmtype));
+    }
+    int16 typlen;
+    bool typbyval;
+    char typalign;
+    get_typlenbyvalalign(elmtype, &typlen, &typbyval, &typalign);
+    int dims[1] = { nelems };
+    int lbs[1] = { 1 };
+    ArrayType *a = construct_md_array(
+        (Datum *) elems,
+        (bool *) nulls,
+        1,
+        dims,
+        lbs,
+        elmtype,
+        typlen,
+        typbyval,
+        typalign
+    );
+    return PointerGetDatum(a);
+}
+
+/* Split an array into palloc'd element and null arrays. */
+void pguana_array_split(Datum datum, Oid elmtype, Datum **elems, bool **nulls, int *nelems) {
+    ArrayType *a = DatumGetArrayTypeP(datum);
+    int16 typlen;
+    bool typbyval;
+    char typalign;
+    get_typlenbyvalalign(elmtype, &typlen, &typbyval, &typalign);
+    deconstruct_array(a, elmtype, typlen, typbyval, typalign, elems, nulls, nelems);
+}
+
+/* --- set-returning functions ------------------------------------------ */
+
+/* Materialize mode: the executor's expected tuple descriptor describes the
+ * columns for both RETURNS SETOF scalar and RETURNS TABLE. */
+void pguana_srf_begin(FunctionCallInfo fcinfo, void **store, void **desc) {
+    InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+    ReturnSetInfo *rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+    *store = rsinfo->setResult;
+    *desc = rsinfo->setDesc;
+}
+
+int pguana_srf_ncols(void *desc) {
+    return ((TupleDesc) desc)->natts;
+}
+
+void pguana_srf_put(void *store, void *desc, const Datum *values, const bool *nulls) {
+    tuplestore_putvalues((Tuplestorestate *) store, (TupleDesc) desc, values, nulls);
 }

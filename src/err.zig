@@ -56,8 +56,7 @@ pub fn record(e: anyerror) Error {
 fn recordIntoSlot(e: anyerror) void {
     if (e == error.PgError) return;
     if (e == error.OutOfMemory) {
-        const code: SqlState = .out_of_memory;
-        shim.pguana_slot_set(@backingInt(code), "out of memory", null, null);
+        shim.pguana_slot_set(@backingInt(SqlState.out_of_memory), "out of memory", null, null);
         return;
     }
     var buf: [shim.slot_len]u8 = undefined;
@@ -68,8 +67,7 @@ fn recordIntoSlot(e: anyerror) void {
     ) catch "unhandled Zig error";
     var zbuf: [shim.slot_len]u8 = undefined;
     const z = nul(&zbuf, message);
-    const code: SqlState = .internal_error;
-    shim.pguana_slot_set(@backingInt(code), z, null, null);
+    shim.pguana_slot_set(@backingInt(SqlState.internal_error), z, null, null);
 }
 
 /// Re-raise the pending slot as a PostgreSQL ERROR. Does not return.
