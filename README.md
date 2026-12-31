@@ -58,7 +58,7 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
-pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install with `pg_config` on `PATH`, in `PG_CONFIG`, or passed as `-Dpg-config=PATH`. Choose the major by choosing `pg_config`; the build, tests, and dev cluster use that install. Nix is not required; this repo's default dev shell provides Zig and PostgreSQL 18 through Nix (`direnv allow`), and `nix develop .#pg19` provides PostgreSQL 19. pguana builds with Zig 0.17.1.
+pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install with `pg_config` on `PATH`, in `PG_CONFIG`, or passed as `-Dpg-config=PATH`. Choose the major by choosing `pg_config`; the build, tests, and dev cluster use that install. Nix is not required; this repo's default dev shell provides Zig and PostgreSQL 18 through Nix (`direnv allow`), and `nix develop .#pg19` provides PostgreSQL 19.
 
 ## Documentation
 

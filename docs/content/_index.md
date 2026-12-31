@@ -233,9 +233,9 @@ if (value < 0) {
 }
 ```
 
-`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. In a callback that returns nothing, such as a hook or background worker main, use `pguana.err.fail(code, message, options)` or `pguana.err.failFmt(code, fmt, args)` instead of returning the error. `pguana.log.debug`, `.log`, `.notice`, and `.warning` write formatted messages to the PostgreSQL server log; `notice` and `warning` also reach the client. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. In a callback that returns nothing, such as a hook or background worker main, use `pguana.err.fail(code, message, options)` or `pguana.err.failFmt(code, fmt, args)` instead of returning the error. `pguana.log.debug`, `.log`, `.notice`, and `.warning` write formatted messages to the PostgreSQL server log; `notice` and `warning` also reach the client. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
 
-pguana's generated library entry installs `pguana.log.logFn` as `std_options.logFn`, so `std.log` messages from extension code and its dependencies go to the PostgreSQL server log. `std.log` levels map as follows: `err` and `warn` to WARNING, `info` to LOG, and `debug` to DEBUG1; a non-default scope prefixes the message with the scope name. `pguana.log.debug`, `.log`, `.notice`, and `.warning` call the PostgreSQL log at those levels directly; `notice` and `warning` also reach the client.
+pguana's generated library entry installs `pguana.log.logFn` as `std_options.logFn`, so `std.log` messages from extension code and its dependencies go to the PostgreSQL server log. `std.log` levels map as follows: `err` and `warn` to WARNING, `info` to LOG, and `debug` to DEBUG1; a non-default scope prefixes the message with the scope name.
 
 For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 
@@ -269,7 +269,7 @@ The common query methods are:
 - `queryOne(T, sql, params)` and `execRowsOne(T, sql, params)` return the first column of the first row. The return type is `!?T`, or `!?U` when `T` is `?U`; a missing row is `null`, and when `T` is optional a SQL NULL column is also `null`. When `T` is not optional, a NULL column raises `null_value_not_allowed`. `Stmt.queryOne` follows the same rule.
 - `queryAs(T, sql, params)` and `execRowsAs(T, sql, params)` collect rows into `[]T`, matching result columns to struct fields by name. The rows are copied into the memory context that was current before `connect`.
 - `exec(sql, params)` runs a statement that returns no rows and returns the affected row count.
-- `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs`; free it with `stmt.free()` or let `conn.finish()` clean it up.
+- `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs` (read-only), and `execRows`, `execRowsOne`, and `execRowsAs` (read-write); free it with `stmt.free()` or let `conn.finish()` clean it up.
 - `openCursor(sql, params)` returns a `Cursor`; `fetch(count)` returns the next batch of rows and `close()` releases the portal.
 
 Functions that only read through SPI should usually set `.volatility = .stable`; leave `.parallel` at `.unsafe` unless you know the function is parallel safe. Write functions keep the default volatile and parallel unsafe settings.
@@ -311,18 +311,18 @@ Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper i
 
 fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
     if (trigger.operation() != .insert) return .returnNull();
-    var tuple = trigger.new() orelse return .skip();
+    var tuple = trigger.new() orelse return .returnNull();
     const title = try tuple.getByName(?[]const u8, "title");
     if (title) |value| {
         if (std.mem.eql(u8, value, "Fox")) {
             tuple = try tuple.setByName([]const u8, "title", "Bear");
         }
     }
-    return .returnNew(tuple);
+    return .returnTuple(tuple);
 }
 ```
 
-`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
+`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnTuple` for a NEW or OLD row and `returnNull` to return NULL.
 
 # GUCs
 
@@ -474,23 +474,23 @@ fn init() void {
 }
 
 fn processUtilityHook(args: pguana.hooks.process_utility.Args) void {
-    if (args.isTruncate() and !args.isSuperuser()) {
+    if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         // raise an error or handle the statement
     }
     args.next();
 }
 
 fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
-    if (args.isDelete() and !args.hasWhereClause()) {
+    if (args.commandType() == .delete and !args.hasWhereClause()) {
         // raise an error or handle the query
     }
     args.next();
 }
 ```
 
-`process_utility.Args` exposes the hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and helpers `isTruncate`, `isSuperuser`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `isDelete`, `hasWhereClause`, and `next`. Call `.remove()` to restore the previous hook.
+`process_utility.Args` exposes the hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and `utilityTag()`, `isSuperuser()`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `commandType()`, `hasWhereClause()`, and `next`. Call `.remove()` to restore the previous hook.
 
-For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.err.fail(.raise_exception, "message", .{})` (or `pguana.err.rethrow(pguana.err.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
+For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.err.fail(.raise_exception, "message", .{})` (or `pguana.err.rethrow(pguana.err.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.
 
 # Background workers
 
