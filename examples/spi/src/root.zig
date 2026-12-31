@@ -7,6 +7,8 @@ const testing = std.testing;
 
 const pguana = @import("pguana");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const extension = pguana.extension(.{
     .sql = .{
         pguana.sql(
@@ -276,55 +278,55 @@ pub const tests = pguana.tests(.{
         pguana.case("decodes toasted text through the slow path", testToastedText, .{}),
         pguana.case("copies mutable text after finish", testMutableTextCopied, .{}),
         pguana.case("debug rejects stale rows", testStaleRows, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "stale SPI connection handle",
             } else null,
         }),
         pguana.case("debug rejects stale statements", testStaleStmt, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "stale SPI connection handle",
             } else null,
         }),
         pguana.case("debug rejects freed statements", testFreedStmt, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "prepared statement used after free",
             } else null,
         }),
         pguana.case("debug rejects stale cursors", testStaleCursor, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "stale SPI connection handle",
             } else null,
         }),
         pguana.case("debug rejects closed cursors", testClosedCursor, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "cursor fetch after close",
             } else null,
         }),
         pguana.case("debug rejects stale cursor batches", testStaleCursorBatch, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "stale SPI cursor batch",
             } else null,
         }),
         pguana.case("debug rejects row before next", testRowBeforeNext, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "row() called without a current row",
             } else null,
         }),
         pguana.case("debug rejects row after the last next", testRowAfterEnd, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "row() called without a current row",
             } else null,
         }),
         pguana.case("debug rejects out-of-order snapshot end", testSnapshotOutOfOrder, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "snapshot ended out of order",
             } else null,
@@ -854,7 +856,7 @@ fn testSubtransactionCommit() !void {
 }
 
 fn testStaleRows() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT 1::int", .{});
@@ -863,7 +865,7 @@ fn testStaleRows() !void {
 }
 
 fn testStaleStmt() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var stmt = try conn.prepare("SELECT 1::int", .{});
@@ -872,7 +874,7 @@ fn testStaleStmt() !void {
 }
 
 fn testFreedStmt() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var stmt = try conn.prepare("SELECT 1::int", .{});
@@ -881,7 +883,7 @@ fn testFreedStmt() !void {
 }
 
 fn testStaleCursor() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var cursor = try conn.openCursor("SELECT generate_series(1, 3)", .{});
@@ -890,7 +892,7 @@ fn testStaleCursor() !void {
 }
 
 fn testClosedCursor() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var cursor = try conn.openCursor("SELECT generate_series(1, 3)", .{});
@@ -899,7 +901,7 @@ fn testClosedCursor() !void {
 }
 
 fn testStaleCursorBatch() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var cursor = try conn.openCursor("SELECT generate_series(1, 6)", .{});
@@ -910,7 +912,7 @@ fn testStaleCursorBatch() !void {
 }
 
 fn testRowBeforeNext() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT 1::int", .{});
@@ -918,7 +920,7 @@ fn testRowBeforeNext() !void {
 }
 
 fn testSnapshotOutOfOrder() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var first = pguana.txn.freshSnapshot();
     var second = pguana.txn.freshSnapshot();
     defer second.end();
@@ -926,7 +928,7 @@ fn testSnapshotOutOfOrder() !void {
 }
 
 fn testRowAfterEnd() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT 1::int", .{});

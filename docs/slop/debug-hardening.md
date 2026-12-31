@@ -2,7 +2,7 @@
 
 Date: 2026-12-31. Baseline: `1d110f6` (the hot-path boundary commit).
 The pass adds debug-only assertions, lifetime tokens, and a tracked `palloc`
-allocator behind `std.debug.runtime_safety`. Every debug field is
+allocator behind `@import("builtin").mode.runtimeSafety()`. Every debug field is
 `if (runtime_safety) T else void`, every debug branch is guarded at comptime
 where it touches debug-only storage, and the C asserts are compiled only with
 `-DPGUANA_DEBUG=1`, which `build.zig` defines for `.debug` and `.safe` builds.

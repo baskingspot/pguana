@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const c_allocator = std.heap.c_allocator;
 
 const c = @import("pguana_c");
 
@@ -11,16 +12,14 @@ const guard = @import("guard.zig");
 const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 const Saved = struct {
     context: c.MemoryContext,
     owner: c.ResourceOwner,
 };
 
-const debug = std.debug.runtime_safety;
-
-const DebugState = if (debug) struct {
-    const c_allocator = std.heap.c_allocator;
-
+const DebugState = if (runtime_safety) struct {
     var stack: std.ArrayList(u64) = .empty;
     var next_token: u64 = 0;
 
@@ -39,14 +38,14 @@ const DebugState = if (debug) struct {
     }
 } else struct {};
 
-const SnapshotToken = if (debug) u64 else void;
+const SnapshotToken = if (runtime_safety) u64 else void;
 
 comptime {
-    if (!debug) assert(@sizeOf(SnapshotToken) == 0);
+    if (!runtime_safety) assert(@sizeOf(SnapshotToken) == 0);
 }
 
 fn snapshotToken() SnapshotToken {
-    if (comptime debug) return DebugState.push();
+    if (comptime runtime_safety) return DebugState.push();
     return {};
 }
 
@@ -156,7 +155,7 @@ pub const Snapshot = struct {
 
     pub fn end(self: *Snapshot) void {
         if (!self.active) return;
-        if (comptime debug) DebugState.pop(self.token);
+        if (comptime runtime_safety) DebugState.pop(self.token);
         self.active = false;
         c.PopActiveSnapshot();
     }

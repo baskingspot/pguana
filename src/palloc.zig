@@ -4,15 +4,16 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const debug = std.debug.runtime_safety;
 const Alignment = std.mem.Alignment;
 const Allocator = std.mem.Allocator;
 
 const c = @import("pguana_c");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const MemoryContext = c.MemoryContext;
 
-const Tracker = if (debug) struct {
+const Tracker = if (runtime_safety) struct {
     const c_allocator = std.heap.c_allocator;
 
     const Entry = struct {
@@ -105,7 +106,7 @@ const Tracker = if (debug) struct {
 } else struct {};
 
 comptime {
-    if (!debug) assert(@sizeOf(Tracker) == 0);
+    if (!runtime_safety) assert(@sizeOf(Tracker) == 0);
 }
 
 pub fn currentContext() MemoryContext {
@@ -172,7 +173,7 @@ fn pallocAlloc(mc: MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
         c.MemoryContextAllocExtended(mc, size, c.MCXT_ALLOC_NO_OOM);
     const ptr = p orelse return null;
     const bytes: [*]u8 = @ptrCast(ptr);
-    if (comptime debug) Tracker.record(mc, bytes, len, alignment);
+    if (comptime runtime_safety) Tracker.record(mc, bytes, len, alignment);
     return bytes;
 }
 
@@ -184,7 +185,7 @@ fn currentFree(
 ) void {
     _ = ctx;
     _ = ret_addr;
-    if (comptime debug) {
+    if (comptime runtime_safety) {
         Tracker.freeChecked(memory, alignment, null);
     } else if (memory.len > 0) {
         c.pfree(@ptrCast(memory.ptr));
@@ -198,7 +199,7 @@ fn pinnedFree(
     ret_addr: usize,
 ) void {
     _ = ret_addr;
-    if (comptime debug) {
+    if (comptime runtime_safety) {
         const mc: MemoryContext = @ptrCast(@alignCast(ctx));
         Tracker.freeChecked(memory, alignment, mc);
     } else if (memory.len > 0) {

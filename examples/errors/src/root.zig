@@ -5,6 +5,8 @@ const testing = std.testing;
 
 const pguana = @import("pguana");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const extension = pguana.extension(.{
     .functions = .{
         .throw_error = pguana.function(throwError, .{
@@ -184,31 +186,31 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("debug rejects a double free", testPallocDoubleFree, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "double free or stale memory",
             } else null,
         }),
         pguana.case("debug rejects a wrong-length free", testPallocWrongLength, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "size mismatch",
             } else null,
         }),
         pguana.case("debug rejects a free after context reset", testPallocAfterReset, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "double free or stale memory",
             } else null,
         }),
         pguana.case("debug rejects a wrong pinned context free", testPallocWrongContext, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "wrong memory context",
             } else null,
         }),
         pguana.case("debug rejects deleting the current context", testDeleteCurrentContext, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "reached unreachable code",
             } else null,
@@ -305,7 +307,7 @@ fn testParseOk() !void {
 }
 
 fn testPallocDoubleFree() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     const gpa = pguana.allocator;
     const buf = try gpa.alloc(u8, 8);
     gpa.free(buf);
@@ -313,14 +315,14 @@ fn testPallocDoubleFree() !void {
 }
 
 fn testPallocWrongLength() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     const gpa = pguana.allocator;
     const buf = try gpa.alloc(u8, 8);
     gpa.free(buf[0..4]);
 }
 
 fn testPallocAfterReset() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     const ctx = pguana.palloc.createContext("pguana debug reset test");
     const gpa = pguana.contextAllocator(ctx);
     const buf = try gpa.alloc(u8, 8);
@@ -329,7 +331,7 @@ fn testPallocAfterReset() !void {
 }
 
 fn testPallocWrongContext() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     const ctx1 = pguana.palloc.createContext("pguana debug pinned test one");
     const ctx2 = pguana.palloc.createContext("pguana debug pinned test two");
     const gpa1 = pguana.contextAllocator(ctx1);
@@ -338,6 +340,6 @@ fn testPallocWrongContext() !void {
 }
 
 fn testDeleteCurrentContext() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     pguana.palloc.deleteContext(pguana.palloc.currentContext());
 }

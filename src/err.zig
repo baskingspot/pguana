@@ -10,6 +10,8 @@ const c = @import("pguana_c");
 
 const shim = @import("shim.zig");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const Error = error{ PgError, OutOfMemory };
 
 /// SQLSTATE codes. Same enum as pg's wire codec, so a code raised here is the
@@ -118,10 +120,10 @@ pub fn clear() void {
 /// One exported function/callback boundary. Enter before running user code,
 /// then call `finish` or `check` exactly once. A nested boundary restores the
 /// outer pending error instead of clearing it.
-const EntryMc = if (std.debug.runtime_safety) c.MemoryContext else void;
+const EntryMc = if (runtime_safety) c.MemoryContext else void;
 
 comptime {
-    if (!std.debug.runtime_safety) assert(@sizeOf(EntryMc) == 0);
+    if (!runtime_safety) assert(@sizeOf(EntryMc) == 0);
 }
 
 pub const Boundary = struct {
@@ -135,7 +137,7 @@ pub const Boundary = struct {
             shim.pguana_boundary_leave(false);
             rethrow(error.PgError);
         }
-        if (comptime std.debug.runtime_safety) {
+        if (comptime runtime_safety) {
             assert(c.CurrentMemoryContext == self.entry_mc);
         }
         const depth = shim.pguana_boundary_depth;
@@ -168,7 +170,7 @@ pub const Boundary = struct {
 };
 
 fn captureCurrentContext() EntryMc {
-    if (comptime std.debug.runtime_safety) return c.CurrentMemoryContext;
+    if (comptime runtime_safety) return c.CurrentMemoryContext;
     return {};
 }
 

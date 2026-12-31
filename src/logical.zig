@@ -20,6 +20,8 @@ const shim = @import("shim.zig");
 const types = @import("types.zig");
 const wal = @import("wal.zig");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const Lsn = types.Lsn;
 pub const Oid = types.Oid;
 pub const Xid = types.Xid;
@@ -56,14 +58,14 @@ pub const Option = struct {
     value: ?[]const u8,
 };
 
-const Writable = if (std.debug.runtime_safety) bool else void;
+const Writable = if (runtime_safety) bool else void;
 
 comptime {
-    if (!std.debug.runtime_safety) assert(@sizeOf(Writable) == 0);
+    if (!runtime_safety) assert(@sizeOf(Writable) == 0);
 }
 
 fn debugWritable(value: bool) Writable {
-    if (comptime std.debug.runtime_safety) return value;
+    if (comptime runtime_safety) return value;
     return {};
 }
 
@@ -99,7 +101,7 @@ pub const Context = struct {
     }
 
     pub fn prepareWrite(self: *Context, last_write: bool) err.Error!void {
-        if (comptime std.debug.runtime_safety) assert(self.writable);
+        if (comptime runtime_safety) assert(self.writable);
         try guard.call(shim.pguana_logical_prepare_write, .{ self.raw, last_write });
         self.prepared = true;
     }
@@ -582,7 +584,7 @@ fn isConfigField(comptime name: []const u8) bool {
     return false;
 }
 
-fn fnInfo(comptime f: anytype, comptime label: []const u8) std.builtin.Type.Fn {
+fn fnInfo(comptime f: anytype, comptime label: []const u8) std.lang.Type.Fn {
     const info = @typeInfo(@TypeOf(f));
     return switch (info) {
         .@"fn" => |fn_info| fn_info,

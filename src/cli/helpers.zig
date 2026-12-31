@@ -121,7 +121,7 @@ pub fn connectClient(
     defer {
         if (failure) |*info| info.deinit();
     }
-    return wire.connect(ctx.io, ctx.gpa, .{
+    return wire.connect(ctx.gpa, ctx.io, .{
         .socket_dir = socket_dir,
         .port = port,
         .database = database,

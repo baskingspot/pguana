@@ -254,7 +254,7 @@ pub const Ephemeral = struct {
         defer {
             if (failure) |*info| info.deinit();
         }
-        var client = wire.connect(ctx.io, ctx.gpa, .{
+        var client = wire.connect(ctx.gpa, ctx.io, .{
             .socket_dir = self.socket_dir,
             .port = self.port,
             .database = "postgres",

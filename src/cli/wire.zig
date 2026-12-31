@@ -79,8 +79,8 @@ pub const Client = struct {
     /// startup cycle. A server ErrorResponse is stored in `failure` and
     /// returns error.ServerRejected.
     fn open(
-        io: Io,
         gpa: Allocator,
+        io: Io,
         options: ConnectOptions,
         failure: *?Failure,
     ) !Client {
@@ -260,12 +260,12 @@ pub const Client = struct {
 /// startup cycle. A server ErrorResponse is stored in `failure` and returns
 /// error.ServerRejected.
 pub fn connect(
-    io: Io,
     gpa: Allocator,
+    io: Io,
     options: ConnectOptions,
     failure: *?Failure,
 ) !Client {
-    return Client.open(io, gpa, options, failure);
+    return .open(gpa, io, options, failure);
 }
 
 fn captureFailure(

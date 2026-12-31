@@ -18,14 +18,15 @@ const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const Error = err.Error;
 
 const tuple_table_ptr_t = @typeInfo(@TypeOf(c.SPI_freetuptable)).@"fn".param_types[0].?;
 
-const debug = std.debug.runtime_safety;
-const ConnToken = if (debug) u64 else void;
+const ConnToken = if (runtime_safety) u64 else void;
 
-const DebugState = if (debug) struct {
+const DebugState = if (runtime_safety) struct {
     var next_id: u64 = 0;
     var active: std.AutoHashMapUnmanaged(u64, void) = .empty;
 
@@ -46,16 +47,16 @@ const DebugState = if (debug) struct {
 } else struct {};
 
 inline fn beginConn() ConnToken {
-    if (comptime debug) return DebugState.newConn();
+    if (comptime runtime_safety) return DebugState.newConn();
     return {};
 }
 
 inline fn closeConn(id: ConnToken) void {
-    if (comptime debug) DebugState.closeConn(id);
+    if (comptime runtime_safety) DebugState.closeConn(id);
 }
 
 inline fn assertConnLive(id: ConnToken) void {
-    if (comptime debug) DebugState.assertLive(id);
+    if (comptime runtime_safety) DebugState.assertLive(id);
 }
 
 /// A PostgreSQL type for an explicitly tagged `param`. Use it when the Zig
@@ -191,15 +192,15 @@ const CursorSlot = struct {
     batch_gen: BatchGen,
 };
 
-const BatchGen = if (debug) u64 else void;
-const RawBatch = if (debug) struct {
+const BatchGen = if (runtime_safety) u64 else void;
+const RawBatch = if (runtime_safety) struct {
     slot: *CursorSlot,
     gen: u64,
 } else void;
-const BatchToken = if (debug) ?RawBatch else void;
+const BatchToken = if (runtime_safety) ?RawBatch else void;
 
 comptime {
-    if (!debug) {
+    if (!runtime_safety) {
         assert(@sizeOf(ConnToken) == 0);
         assert(@sizeOf(BatchGen) == 0);
         assert(@sizeOf(BatchToken) == 0);
@@ -207,17 +208,17 @@ comptime {
 }
 
 inline fn noBatch() BatchToken {
-    if (comptime debug) return null;
+    if (comptime runtime_safety) return null;
     return {};
 }
 
 inline fn captureBatch(slot: *CursorSlot) BatchToken {
-    if (comptime debug) return .{ .slot = slot, .gen = slot.batch_gen };
+    if (comptime runtime_safety) return .{ .slot = slot, .gen = slot.batch_gen };
     return {};
 }
 
 inline fn assertBatchLive(conn_id: ConnToken, batch: BatchToken) void {
-    if (comptime debug) {
+    if (comptime runtime_safety) {
         DebugState.assertLive(conn_id);
         if (batch) |b| {
             if (!b.slot.open or b.slot.batch_gen != b.gen) {
@@ -244,7 +245,7 @@ pub fn Conn(comptime Registry: type) type {
             for (self.cursor_slots.items) |slot| {
                 if (!slot.open) continue;
                 slot.open = false;
-                if (comptime debug) slot.batch_gen += 1;
+                if (comptime runtime_safety) slot.batch_gen += 1;
                 if (shim.pguana_portal_by_name(slot.name.ptr)) |portal| {
                     // ziglint-ignore: Z026 -- cleanup drops cursor close errors
                     _ = guard.call(shim.pguana_cursor_close, .{portal}) catch {};
@@ -391,7 +392,7 @@ pub fn Conn(comptime Registry: type) type {
             slot.* = .{
                 .name = try slot_gpa.dupeSentinel(u8, mem.span(raw_name), 0),
                 .open = true,
-                .batch_gen = if (comptime debug) 0 else {},
+                .batch_gen = if (comptime runtime_safety) 0 else {},
             };
             try self.cursor_slots.append(slot_gpa, slot);
             return .{
@@ -475,7 +476,7 @@ pub fn Cursor(comptime Registry: type) type {
         /// rows. The rows live until the next fetch or until the cursor closes.
         pub fn fetch(self: *Self, count: usize) Error!Rows(Registry) {
             assertConnLive(self.conn_id);
-            if (comptime debug) {
+            if (comptime runtime_safety) {
                 if (self.closed) @panic("pguana: cursor fetch after close");
                 if (!self.slot.open) @panic("pguana: cursor portal is closed");
                 self.slot.batch_gen += 1;
@@ -499,7 +500,7 @@ pub fn Cursor(comptime Registry: type) type {
                 .caller_context = self.caller_context,
                 .conn_id = self.conn_id,
                 .batch = captureBatch(self.slot),
-                .row_valid = if (comptime debug) false else {},
+                .row_valid = if (comptime runtime_safety) false else {},
             };
         }
 
@@ -507,7 +508,7 @@ pub fn Cursor(comptime Registry: type) type {
             if (self.closed) return;
             self.closed = true;
             self.slot.open = false;
-            if (comptime debug) self.slot.batch_gen += 1;
+            if (comptime runtime_safety) self.slot.batch_gen += 1;
             if (guard.isPoisoned() or guard.cancelPending()) return;
             if (self.last_table) |table| {
                 self.last_table = null;
@@ -611,7 +612,7 @@ pub fn Stmt(comptime Registry: type) type {
 
         fn run(self: *const Self, params: anytype, read_only: bool) Error!c_int {
             assertConnLive(self.conn_id);
-            if (comptime debug) {
+            if (comptime runtime_safety) {
                 if (self.freed) @panic("pguana: prepared statement used after free");
                 if (self.plan == null) @panic("pguana: prepared statement has no plan");
             }
@@ -693,22 +694,22 @@ pub fn Rows(comptime Registry: type) type {
         caller_context: c.MemoryContext,
         conn_id: ConnToken,
         batch: BatchToken,
-        row_valid: if (debug) bool else void,
+        row_valid: if (runtime_safety) bool else void,
 
         pub fn next(self: *Self) bool {
             assertBatchLive(self.conn_id, self.batch);
             if (self.index >= self.count) {
-                if (comptime debug) self.row_valid = false;
+                if (comptime runtime_safety) self.row_valid = false;
                 return false;
             }
             self.index += 1;
-            if (comptime debug) self.row_valid = true;
+            if (comptime runtime_safety) self.row_valid = true;
             return true;
         }
 
         pub fn row(self: *const Self) Row(Registry) {
             assertBatchLive(self.conn_id, self.batch);
-            if (comptime debug) {
+            if (comptime runtime_safety) {
                 if (!self.row_valid) @panic("pguana: row() called without a current row");
             }
             return .{
@@ -900,7 +901,7 @@ fn makeRows(
         .caller_context = caller_context,
         .conn_id = conn_id,
         .batch = batch,
-        .row_valid = if (comptime debug) false else {},
+        .row_valid = if (comptime runtime_safety) false else {},
     };
 }
 

@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const c_allocator = std.heap.c_allocator;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -14,20 +15,19 @@ const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const page_size: usize = @intCast(c.BLCKSZ);
 pub const Lsn = types.Lsn;
 pub const Xid = types.Xid;
 pub const Oid = types.Oid;
 
-const debug = std.debug.runtime_safety;
-const ReaderToken = if (debug) struct {
+const ReaderToken = if (runtime_safety) struct {
     id: u64,
     generation: u64,
 } else void;
 
-const DebugState = if (debug) struct {
-    const c_allocator = std.heap.c_allocator;
-
+const DebugState = if (runtime_safety) struct {
     var next_id: u64 = 0;
     var active: std.AutoHashMapUnmanaged(u64, u64) = .empty;
 
@@ -55,11 +55,11 @@ const DebugState = if (debug) struct {
 } else struct {};
 
 inline fn assertRecordLive(token: ReaderToken) void {
-    if (comptime debug) DebugState.assertToken(token);
+    if (comptime runtime_safety) DebugState.assertToken(token);
 }
 
 comptime {
-    if (!debug) assert(@sizeOf(ReaderToken) == 0);
+    if (!runtime_safety) assert(@sizeOf(ReaderToken) == 0);
 }
 
 pub const Fork = enum(u8) {
@@ -131,8 +131,8 @@ pub const Reader = struct {
     desc_context: palloc.MemoryContext,
     mode: Mode,
     at_end: bool,
-    reader_id: if (debug) u64 else void,
-    generation: if (debug) u64 else void,
+    reader_id: if (runtime_safety) u64 else void,
+    generation: if (runtime_safety) u64 else void,
 
     pub const Mode = enum {
         /// Return null at the end of WAL that is available now.
@@ -180,8 +180,8 @@ pub const Reader = struct {
             .desc_context = desc_context,
             .mode = options.mode,
             .at_end = false,
-            .reader_id = if (comptime debug) DebugState.newReader() else {},
-            .generation = if (comptime debug) 0 else {},
+            .reader_id = if (comptime runtime_safety) DebugState.newReader() else {},
+            .generation = if (comptime runtime_safety) 0 else {},
         };
         errdefer reader.deinit();
         const found = try guard.call(shim.pguana_wal_find_next, .{
@@ -195,7 +195,7 @@ pub const Reader = struct {
     }
 
     pub fn deinit(self: *Reader) void {
-        if (comptime debug) DebugState.removeReader(self.reader_id);
+        if (comptime runtime_safety) DebugState.removeReader(self.reader_id);
         // ziglint-ignore: Z026 -- cleanup drops XLogReaderFree status; it returns void
         _ = guard.call(shim.pguana_wal_reader_free, .{self.state}) catch {};
         palloc.deleteContext(self.context);
@@ -246,14 +246,16 @@ pub const Reader = struct {
     }
 
     inline fn bumpGeneration(self: *Reader) void {
-        if (comptime debug) {
+        if (comptime runtime_safety) {
             self.generation += 1;
             DebugState.setGeneration(self.reader_id, self.generation);
         }
     }
 
     inline fn token(self: *const Reader) ReaderToken {
-        if (comptime debug) return .{ .id = self.reader_id, .generation = self.generation };
+        if (comptime runtime_safety) {
+            return .{ .id = self.reader_id, .generation = self.generation };
+        }
         return {};
     }
 

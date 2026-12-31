@@ -1,4 +1,6 @@
 const std = @import("std");
+const Build = std.Build;
+const print = std.debug.print;
 
 const zon = @import("build.zig.zon");
 const Translator = @import("translate_c").Translator;
@@ -10,7 +12,7 @@ const test_entry_source = @embedFile("src/build/test_entry.zig");
 const schema_entry_source = @embedFile("src/build/schema_entry.zig");
 
 fn fail(comptime fmt: []const u8, args: anytype) noreturn {
-    std.debug.print("pguana: " ++ fmt ++ "\n", args);
+    print("pguana: " ++ fmt ++ "\n", args);
     std.process.exit(1);
 }
 
@@ -46,9 +48,9 @@ const ControlWriter = struct {
 };
 
 fn dependOnAll(
-    step: *std.Build.Step,
-    deps: []const *std.Build.Step,
-    extra: ?*std.Build.Step,
+    step: *Build.Step,
+    deps: []const *Build.Step,
+    extra: ?*Build.Step,
 ) void {
     for (deps) |dep| step.dependOn(dep);
     if (extra) |dep| step.dependOn(dep);
@@ -64,7 +66,7 @@ pub const PgConfig = struct {
     pkglibdir: []const u8,
     sharedir: []const u8,
 
-    pub fn discover(b: *std.Build, explicit: ?[]const u8) PgConfig {
+    pub fn discover(b: *Build, explicit: ?[]const u8) PgConfig {
         const program = explicit orelse
             b.graph.environ_map.get("PG_CONFIG") orelse "pg_config";
         const version = runProgram(b, &.{ program, "--version" }, program);
@@ -89,11 +91,11 @@ pub const PgConfig = struct {
     }
 };
 
-fn query(b: *std.Build, program: []const u8, flag: []const u8) []const u8 {
+fn query(b: *Build, program: []const u8, flag: []const u8) []const u8 {
     return runProgram(b, &.{ program, flag }, program);
 }
 
-fn runProgram(b: *std.Build, argv: []const []const u8, program: []const u8) []const u8 {
+fn runProgram(b: *Build, argv: []const []const u8, program: []const u8) []const u8 {
     switch (b.runFallible(argv, .{})) {
         .success => |stdout| return std.mem.trim(u8, stdout, " \t\r\n"),
         .spawn_failed => |err| switch (err) {
@@ -113,9 +115,9 @@ pub const ExtensionOptions = struct {
     name: []const u8,
     version: []const u8 = "0.1.0",
     comment: []const u8 = "",
-    root_source_file: std.Build.LazyPath,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    root_source_file: Build.LazyPath,
+    target: Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
     pg_config: ?[]const u8 = null,
     extra_headers: []const []const u8 = &.{},
     relocatable: bool = true,
@@ -129,11 +131,11 @@ pub const ExtensionOptions = struct {
 const c_import_name = "pguana_c";
 
 fn createCModule(
-    b: *std.Build,
-    pguana_b: *std.Build,
+    b: *Build,
+    pguana_b: *Build,
     pg: PgConfig,
     options: ExtensionOptions,
-) *std.Build.Module {
+) *Build.Module {
     const tc_dep = pguana_b.dependency("translate_c", .{});
     const header = blk: {
         if (options.extra_headers.len == 0) break :blk pguana_b.path("include/pguana.h");
@@ -164,12 +166,12 @@ fn createCModule(
 }
 
 fn createSchemaModule(
-    b: *std.Build,
-    user_mod: *std.Build.Module,
-    pguana_mod: *std.Build.Module,
+    b: *Build,
+    user_mod: *Build.Module,
+    pguana_mod: *Build.Module,
     emit_tests: bool,
     options: ExtensionOptions,
-) *std.Build.Module {
+) *Build.Module {
     const files = b.addWriteFiles();
     const entry = files.add("pguana_schema_entry.zig", schema_entry_source);
     const mod = b.createModule(.{
@@ -186,14 +188,14 @@ fn createSchemaModule(
 }
 
 fn createLibraryModule(
-    b: *std.Build,
-    pguana_b: *std.Build,
+    b: *Build,
+    pguana_b: *Build,
     pg: PgConfig,
-    user_mod: *std.Build.Module,
-    pguana_mod: *std.Build.Module,
+    user_mod: *Build.Module,
+    pguana_mod: *Build.Module,
     test_mode: bool,
     options: ExtensionOptions,
-) *std.Build.Module {
+) *Build.Module {
     const files = b.addWriteFiles();
     const entry = files.add(
         "pguana_entry.zig",
@@ -224,11 +226,11 @@ fn createLibraryModule(
 }
 
 fn createCliModule(
-    b: *std.Build,
-    pguana_b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-) *std.Build.Module {
+    b: *Build,
+    pguana_b: *Build,
+    target: Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+) *Build.Module {
     const cli_dep = pguana_b.dependency("cli", .{ .target = target, .optimize = optimize });
     const pg_dep = pguana_b.dependency("pg", .{ .target = target, .optimize = optimize });
     const stdx_dep = pguana_b.dependency("stdx", .{ .target = target, .optimize = optimize });
@@ -247,7 +249,7 @@ fn createCliModule(
     return mod;
 }
 
-pub fn build(b: *std.Build) !void {
+pub fn build(b: *Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     b.graph.poisonCache();
@@ -308,7 +310,7 @@ pub fn build(b: *std.Build) !void {
     test_step.dependOn(&run_cli_tests.step);
 }
 
-pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
+pub fn extension(b: *Build, options: ExtensionOptions) !void {
     if (options.name.len == 0) @panic("pguana: extension name is required");
     // pg_config and the server headers can change between invocations through
     // PG_CONFIG or PATH; the configure cache must not hide that.
@@ -354,7 +356,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const lib_file = b.fmt("{s}{s}", .{ options.name, dlsuffix });
     const sql_file = b.fmt("{s}--{s}.sql", .{ options.name, options.version });
     const control_file_name = b.fmt("{s}.control", .{options.name});
-    const extension_dir: std.Build.InstallDir = .{ .custom = "share/extension" };
+    const extension_dir: Build.InstallDir = .{ .custom = "share/extension" };
 
     // Generated SQL: production and test variants.
     const schema_exe = b.addExecutable(.{
@@ -397,7 +399,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const lib_install = b.addInstallFileWithDir(lib.getEmittedBin(), .lib, lib_file);
     const control_install = b.addInstallFileWithDir(control_file, extension_dir, control_file_name);
     const sql_install = b.addInstallFileWithDir(sql_path, extension_dir, sql_file);
-    const install_steps = [_]*std.Build.Step{
+    const install_steps = [_]*Build.Step{
         &lib_install.step,
         &control_install.step,
         &sql_install.step,
@@ -412,7 +414,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         b.fmt("{s}/sql", .{project_root}),
         .{},
     );
-    var upgrade_step: ?*std.Build.Step = null;
+    var upgrade_step: ?*Build.Step = null;
     if (sql_dir) |_| {
         const upgrade_install = b.addInstallDirectory(.{
             .source_dir = b.path("sql"),
@@ -451,7 +453,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         .{ .custom = "test/share" },
         "pguana_test.conf",
     );
-    const test_install_steps = [_]*std.Build.Step{
+    const test_install_steps = [_]*Build.Step{
         &test_lib_install.step,
         &test_sql_install.step,
         &test_control_install.step,

@@ -5,6 +5,8 @@ const testing = std.testing;
 
 const pguana = @import("pguana");
 
+const runtime_safety = @import("builtin").mode.runtimeSafety();
+
 pub const extension = pguana.extension(.{
     .functions = .{
         .wal_current_lsn = pguana.function(walCurrentLsn, .{}),
@@ -72,7 +74,7 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("debug rejects a stale WAL record", testStaleRecord, .{
-            .expect_error = if (std.debug.runtime_safety) .{
+            .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
                 .message_contains = "stale WAL record",
             } else null,
@@ -112,7 +114,7 @@ fn testBadStart() !void {
 }
 
 fn testStaleRecord() !void {
-    if (comptime !std.debug.runtime_safety) return;
+    if (comptime !runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     const start = pguana.wal.currentLsn();
