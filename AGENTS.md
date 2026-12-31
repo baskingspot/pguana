@@ -13,6 +13,7 @@ The API design proposal is `docs/slop/api.md`; read it before changing the publi
 - `src/root.zig` is the `pguana` runtime module extensions import: the manifest, types, errors, memory, SPI, tests.
 - `src/ext.zig` holds the manifest and comptime SQL generation; `src/types.zig`, `src/err.zig`, `src/guard.zig`, `src/mem.zig`, `src/spi.zig`, `src/tests.zig` are the pieces.
 - `include/pguana.h` is the umbrella header translate-c turns into `pguana_raw`; `src/shim.c` is the C shim for macros, varargs, and setjmp.
+- `translate_c` comes from `baskingspot/translate-c`, a copy of `ziglang/translate-c` (codeberg) whose `.aro` points at `baskingspot/arocc`. Upstream codeberg is unreliable from CI; do not point dependencies at third-party mirrors. Both forks carry `upstream` stage and an `UPSTREAM.md`.
 - `src/cli/` is the `pguana` command: cluster lifecycle, wire client over `baskingspot/pg`, test and regression runners, `run`, `install`. It uses `baskingspot/cli` for flags.
 - `src/build/` holds the entry sources the build helper embeds for the library root and the schema dumper.
 - `build.zig` exports `pguana.extension(b, options)`, which a consuming extension calls from its own `build.zig`. `examples/hello` is the reference consumer and the end-to-end test.

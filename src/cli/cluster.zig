@@ -303,8 +303,11 @@ pub fn configBlock(
     lib: []const u8,
 ) ![]u8 {
     const socket_escaped = try helpers.escapeConfigString(arena, socket_dir);
+    defer arena.free(socket_escaped);
     const share_escaped = try helpers.escapeConfigString(arena, share);
+    defer arena.free(share_escaped);
     const lib_escaped = try helpers.escapeConfigString(arena, lib);
+    defer arena.free(lib_escaped);
     return arena.print(
         conf_begin ++ "\n" ++
             "listen_addresses = ''\n" ++
