@@ -164,10 +164,10 @@ fn loadCases(ctx: *Context, ephemeral: *const cluster.Ephemeral) ![]const Case {
     return list.toOwnedSlice(ctx.arena);
 }
 
-fn nonEmptyCopy(allocator: Allocator, value: ?[]const u8) !?[]const u8 {
+fn nonEmptyCopy(gpa: Allocator, value: ?[]const u8) !?[]const u8 {
     const bytes = value orelse return null;
     if (bytes.len == 0) return null;
-    const copy = try allocator.dupe(u8, bytes);
+    const copy = try gpa.dupe(u8, bytes);
     return copy;
 }
 

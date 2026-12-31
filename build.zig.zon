@@ -30,13 +30,15 @@
             .url = "https://baskingspot.dev/stdx/v0.12.0.tar.gz",
             .hash = "stdx-0.12.0-CcWegndgGQDZk_VjaOmxKS6jw5rpVBkYNQLCpg3EDOV7",
         },
-        // translate-c for the PostgreSQL header bindings, from its
-        // authoritative codeberg repository. codeberg fetches are flaky on
-        // GitHub runners; if that becomes a problem, fork it into baskingspot
-        // rather than pointing at a mirror.
+        // translate-c for the PostgreSQL header bindings. This is
+        // baskingspot/translate-c, a copy of ziglang/translate-c cfac21f3
+        // whose aro dependency points at baskingspot/arocc. Upstream lives on
+        // codeberg.org, which is unreliable from CI; the fork keeps the
+        // authoritative tree reachable without pointing at a third-party
+        // mirror.
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
-            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+            .url = "git+https://github.com/baskingspot/translate-c#f07daa09ecbfb053292a55c8b232c4eb5055f826",
+            .hash = "translate_c-2.0.2-Q_BUWuNNBwDlviU5Xec3uvyKbqpGJh3jetcHWaaaoTng",
         },
     },
     .paths = .{

@@ -46,18 +46,18 @@ pub const Paths = struct {
 /// unresolved flag value (or bare `pg_config`); pgconfig.resolve runs it.
 pub fn resolvePaths(ctx: *Context, opts: Options, need_name: bool) !Paths {
     const io = ctx.io;
-    const alloc = ctx.arena;
-    const root: []const u8 = Dir.cwd().realPathFileAlloc(io, opts.root, alloc) catch |err| {
+    const arena = ctx.arena;
+    const root: []const u8 = Dir.cwd().realPathFileAlloc(io, opts.root, arena) catch |err| {
         try helpers.report(ctx, "cannot resolve root '{s}': {s}", .{ opts.root, @errorName(err) });
         return error.Reported;
     };
     const pg_config = opts.pg_config orelse envPgConfig(ctx) orelse "pg_config";
     const name = if (need_name) try resolveName(ctx, root, opts.name) else opts.name orelse "";
 
-    const share_default = try path.join(alloc, &.{ root, "zig-out", "share" });
-    const lib_default = try path.join(alloc, &.{ root, "zig-out", "lib" });
-    const test_share_default = try path.join(alloc, &.{ root, "zig-out", "test", "share" });
-    const test_lib_default = try path.join(alloc, &.{ root, "zig-out", "test", "lib" });
+    const share_default = try path.join(arena, &.{ root, "zig-out", "share" });
+    const lib_default = try path.join(arena, &.{ root, "zig-out", "lib" });
+    const test_share_default = try path.join(arena, &.{ root, "zig-out", "test", "share" });
+    const test_lib_default = try path.join(arena, &.{ root, "zig-out", "test", "lib" });
 
     return .{
         .root = root,

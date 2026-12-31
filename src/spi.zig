@@ -48,7 +48,7 @@ pub const Conn = struct {
     /// fields to result columns by name.
     pub fn queryAs(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error![]T {
         var rows = try self.query(sql, params);
-        const alloc = mem.allocator();
+        const gpa = mem.allocator();
         var list: std.ArrayList(T) = .empty;
         while (rows.next()) {
             const row = rows.row();
@@ -56,20 +56,20 @@ pub const Conn = struct {
             const info = @typeInfo(T).@"struct";
             inline for (info.field_names, info.field_types) |fname, ftype| {
                 const value = try row.getByName(ftype, fname);
-                @field(item, fname) = try copyValue(ftype, value, alloc);
+                @field(item, fname) = try copyValue(ftype, value, gpa);
             }
-            list.append(alloc, item) catch |e| return err.record(e);
+            list.append(gpa, item) catch |e| return err.record(e);
         }
-        return list.toOwnedSlice(alloc) catch |e| return err.record(e);
+        return list.toOwnedSlice(gpa) catch |e| return err.record(e);
     }
 };
 
-fn copyValue(comptime T: type, value: T, alloc: Allocator) Error!T {
-    if (T == []const u8) return alloc.dupe(u8, value) catch |e| return err.record(e);
+fn copyValue(comptime T: type, value: T, gpa: Allocator) Error!T {
+    if (T == []const u8) return gpa.dupe(u8, value) catch |e| return err.record(e);
     const info = @typeInfo(T);
     if (info == .optional) {
         if (value) |v| {
-            const copied = try copyValue(info.optional.child, v, alloc);
+            const copied = try copyValue(info.optional.child, v, gpa);
             return copied;
         }
         return null;
@@ -95,8 +95,8 @@ fn execute(sql: []const u8, params: anytype, read_only: bool) Error!c_int {
         type_oids[i] = types.oidFor(T);
     }
 
-    const alloc = mem.allocator();
-    const sql_z = alloc.dupeSentinel(u8, sql, 0) catch |e| return err.record(e);
+    const gpa = mem.allocator();
+    const sql_z = gpa.dupeSentinel(u8, sql, 0) catch |e| return err.record(e);
 
     return guard.call(raw.SPI_execute_with_args, .{
         sql_z.ptr,

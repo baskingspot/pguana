@@ -40,18 +40,18 @@ pub fn initDev(
     lib: []const u8,
     port: u16,
 ) !Dev {
-    const alloc = ctx.arena;
-    const dir = try path.join(alloc, &.{ root, ".pguana" });
+    const arena = ctx.arena;
+    const dir = try path.join(arena, &.{ root, ".pguana" });
     return .{
         .pg = pg,
         .share = share,
         .lib = lib,
         .dir = dir,
-        .data_dir = try path.join(alloc, &.{ dir, "data" }),
-        .socket_dir = try path.join(alloc, &.{ dir, "socket" }),
-        .log_path = try path.join(alloc, &.{ dir, "log" }),
+        .data_dir = try path.join(arena, &.{ dir, "data" }),
+        .socket_dir = try path.join(arena, &.{ dir, "socket" }),
+        .log_path = try path.join(arena, &.{ dir, "log" }),
         .port = port,
-        .pg_ctl = try path.join(alloc, &.{ pg.bindir, "pg_ctl" }),
+        .pg_ctl = try path.join(arena, &.{ pg.bindir, "pg_ctl" }),
     };
 }
 
@@ -132,9 +132,9 @@ pub const Ephemeral = struct {
         extra_conf: []const u8,
     ) !Ephemeral {
         const io = ctx.io;
-        const alloc = ctx.arena;
+        const arena = ctx.arena;
 
-        const parent_dir = try path.join(alloc, &.{ root, ".pguana" });
+        const parent_dir = try path.join(arena, &.{ root, ".pguana" });
         try helpers.makeDirPath(ctx, parent_dir);
 
         var random_bytes: [8]u8 = undefined;
@@ -142,22 +142,22 @@ pub const Ephemeral = struct {
         const tag = mem.readInt(u64, &random_bytes, .little);
         var name_buffer: [32]u8 = undefined;
         const base_name = try mem.print(&name_buffer, "ephemeral-{x}", .{tag});
-        const root_dir = try path.join(alloc, &.{ parent_dir, base_name });
-        const data_dir = try path.join(alloc, &.{ root_dir, "data" });
-        const socket_dir = try path.join(alloc, &.{ root_dir, "socket" });
-        const log_path = try path.join(alloc, &.{ root_dir, "log" });
-        const pg_ctl = try path.join(alloc, &.{ pg.bindir, "pg_ctl" });
-        const psql = try path.join(alloc, &.{ pg.bindir, "psql" });
+        const root_dir = try path.join(arena, &.{ parent_dir, base_name });
+        const data_dir = try path.join(arena, &.{ root_dir, "data" });
+        const socket_dir = try path.join(arena, &.{ root_dir, "socket" });
+        const log_path = try path.join(arena, &.{ root_dir, "log" });
+        const pg_ctl = try path.join(arena, &.{ pg.bindir, "pg_ctl" });
+        const psql = try path.join(arena, &.{ pg.bindir, "psql" });
 
         try helpers.makeDirPath(ctx, socket_dir);
         try runInitdb(ctx, pg.bindir, data_dir);
 
         const port = try pickFreePort(ctx);
-        const block = try configBlock(alloc, socket_dir, port, share, lib);
-        const conf_file = try path.join(alloc, &.{ data_dir, "postgresql.conf" });
+        const block = try configBlock(arena, socket_dir, port, share, lib);
+        const conf_file = try path.join(arena, &.{ data_dir, "postgresql.conf" });
         try refreshConfig(ctx, conf_file, block, extra_conf);
 
-        const postgres = try path.join(alloc, &.{ pg.bindir, "postgres" });
+        const postgres = try path.join(arena, &.{ pg.bindir, "postgres" });
         const log_file = try Dir.createFileAbsolute(io, log_path, .{ .truncate = true });
         const argv = [_][]const u8{ postgres, "-D", data_dir };
         const child = helpers.spawnWithFile(io, &argv, null, .inherit, log_file) catch |err| {
@@ -296,19 +296,16 @@ fn pickFreePort(ctx: *Context) !u16 {
 
 /// The marked block written to postgresql.conf for a cluster.
 pub fn configBlock(
-    allocator: Allocator,
+    arena: Allocator,
     socket_dir: []const u8,
     port: u16,
     share: []const u8,
     lib: []const u8,
 ) ![]u8 {
-    const socket_escaped = try helpers.escapeConfigString(allocator, socket_dir);
-    defer allocator.free(socket_escaped);
-    const share_escaped = try helpers.escapeConfigString(allocator, share);
-    defer allocator.free(share_escaped);
-    const lib_escaped = try helpers.escapeConfigString(allocator, lib);
-    defer allocator.free(lib_escaped);
-    return allocator.print(
+    const socket_escaped = try helpers.escapeConfigString(arena, socket_dir);
+    const share_escaped = try helpers.escapeConfigString(arena, share);
+    const lib_escaped = try helpers.escapeConfigString(arena, lib);
+    return arena.print(
         conf_begin ++ "\n" ++
             "listen_addresses = ''\n" ++
             "unix_socket_directories = '{s}'\n" ++
@@ -329,44 +326,44 @@ pub fn refreshConfig(
     block: []const u8,
     extra: []const u8,
 ) !void {
-    const alloc = ctx.arena;
-    const existing = (try helpers.readFileIfExists(alloc, ctx.io, conf_file, 1 << 20)) orelse "";
-    const kept = try removeBlock(alloc, existing);
+    const arena = ctx.arena;
+    const existing = (try helpers.readFileIfExists(arena, ctx.io, conf_file, 1 << 20)) orelse "";
+    const kept = try removeBlock(arena, existing);
 
     var out: std.ArrayList(u8) = .empty;
     if (kept.len > 0) {
-        try out.appendSlice(alloc, kept);
-        if (kept[kept.len - 1] != '\n') try out.append(alloc, '\n');
+        try out.appendSlice(arena, kept);
+        if (kept[kept.len - 1] != '\n') try out.append(arena, '\n');
     }
-    try out.appendSlice(alloc, block);
-    if (block.len > 0 and block[block.len - 1] != '\n') try out.append(alloc, '\n');
-    try appendConfLines(alloc, &out, extra);
+    try out.appendSlice(arena, block);
+    if (block.len > 0 and block[block.len - 1] != '\n') try out.append(arena, '\n');
+    try appendConfLines(arena, &out, extra);
     try helpers.writeFileAbsolute(ctx.io, conf_file, out.items);
 }
 
-fn removeBlock(allocator: Allocator, content: []const u8) ![]const u8 {
-    const begin = mem.find(u8, content, conf_begin) orelse return allocator.dupe(u8, content);
+fn removeBlock(gpa: Allocator, content: []const u8) ![]const u8 {
+    const begin = mem.find(u8, content, conf_begin) orelse return gpa.dupe(u8, content);
     const after_begin = begin + conf_begin.len;
     var out: std.ArrayList(u8) = .empty;
     if (mem.find(u8, content[after_begin..], conf_end)) |offset| {
         var end = after_begin + offset + conf_end.len;
         if (end < content.len and content[end] == '\r') end += 1;
         if (end < content.len and content[end] == '\n') end += 1;
-        try out.appendSlice(allocator, content[0..begin]);
-        try out.appendSlice(allocator, content[end..]);
+        try out.appendSlice(gpa, content[0..begin]);
+        try out.appendSlice(gpa, content[end..]);
     } else {
-        try out.appendSlice(allocator, content[0..begin]);
+        try out.appendSlice(gpa, content[0..begin]);
     }
-    return out.toOwnedSlice(allocator);
+    return out.toOwnedSlice(gpa);
 }
 
-fn appendConfLines(allocator: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+fn appendConfLines(gpa: Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         const trimmed = mem.trim(u8, line, " \t\r");
         if (trimmed.len == 0) continue;
-        try out.appendSlice(allocator, trimmed);
-        try out.append(allocator, '\n');
+        try out.appendSlice(gpa, trimmed);
+        try out.append(gpa, '\n');
     }
 }
 

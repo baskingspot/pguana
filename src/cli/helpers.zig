@@ -123,12 +123,12 @@ pub fn fileExists(io: Io, file_path: []const u8) bool {
 
 /// Read a file, or null when it does not exist.
 pub fn readFileIfExists(
-    allocator: Allocator,
+    gpa: Allocator,
     io: Io,
     file_path: []const u8,
     limit: usize,
 ) !?[]u8 {
-    return Dir.cwd().readFileAlloc(io, file_path, allocator, .limited(limit)) catch |err| {
+    return Dir.cwd().readFileAlloc(io, file_path, gpa, .limited(limit)) catch |err| {
         return switch (err) {
             error.FileNotFound => null,
             else => err,
@@ -149,37 +149,37 @@ pub fn makeDirPath(ctx: *Context, dir_path: []const u8) !void {
     };
 }
 
-pub fn resolveAbsolute(allocator: Allocator, io: Io, value: []const u8) ![]const u8 {
+pub fn resolveAbsolute(gpa: Allocator, io: Io, value: []const u8) ![]const u8 {
     if (path.isAbsolute(value)) return value;
-    const cwd: []const u8 = try process.currentPathAlloc(io, allocator);
-    return path.resolveAlloc(allocator, &.{ cwd, value });
+    const cwd: []const u8 = try process.currentPathAlloc(io, gpa);
+    return path.resolveAlloc(gpa, &.{ cwd, value });
 }
 
 /// A SQL identifier, always double-quoted with embedded quotes doubled.
-pub fn quoteIdent(allocator: Allocator, name: []const u8) ![]u8 {
+pub fn quoteIdent(gpa: Allocator, name: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
-    try out.append(allocator, '"');
+    try out.append(gpa, '"');
     for (name) |byte| {
-        if (byte == '"') try out.append(allocator, '"');
-        try out.append(allocator, byte);
+        if (byte == '"') try out.append(gpa, '"');
+        try out.append(gpa, byte);
     }
-    try out.append(allocator, '"');
-    return out.toOwnedSlice(allocator);
+    try out.append(gpa, '"');
+    return out.toOwnedSlice(gpa);
 }
 
 /// A single-quoted postgresql.conf string with embedded apostrophes doubled.
-pub fn escapeConfigString(allocator: Allocator, value: []const u8) ![]u8 {
+pub fn escapeConfigString(gpa: Allocator, value: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     for (value) |byte| {
-        if (byte == '\'') try out.append(allocator, '\'');
-        try out.append(allocator, byte);
+        if (byte == '\'') try out.append(gpa, '\'');
+        try out.append(gpa, byte);
     }
-    return out.toOwnedSlice(allocator);
+    return out.toOwnedSlice(gpa);
 }
 
 /// Prefix an absolute install target with a DESTDIR, if one was given.
 pub fn applyDestdir(
-    allocator: Allocator,
+    gpa: Allocator,
     destdir: ?[]const u8,
     target: []const u8,
 ) ![]const u8 {
@@ -189,9 +189,9 @@ pub fn applyDestdir(
     const trimmed = prefix[0..end];
     if (trimmed.len == 0) return target;
     if (target.len > 0 and target[0] == '/') {
-        return allocator.print("{s}{s}", .{ trimmed, target });
+        return gpa.print("{s}{s}", .{ trimmed, target });
     }
-    return allocator.print("{s}/{s}", .{ trimmed, target });
+    return gpa.print("{s}/{s}", .{ trimmed, target });
 }
 
 /// Let a child write to one file from stdout and stderr in arrival order.
