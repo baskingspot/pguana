@@ -95,6 +95,13 @@ void pguana_set_isnull(FunctionCallInfo fcinfo, bool isnull) {
 
 /* --- text and bytea varlena access ------------------------------------- */
 
+int pguana_text_bytes_inline(Datum d, const char **out) {
+    struct varlena *v = (struct varlena *) DatumGetPointer(d);
+    if (VARATT_IS_EXTERNAL(v) || VARATT_IS_COMPRESSED(v)) return -1;
+    *out = VARDATA_ANY(v);
+    return VARSIZE_ANY_EXHDR(v);
+}
+
 int pguana_text_bytes(Datum d, const char **out) {
     struct varlena *v = pg_detoast_datum_packed((struct varlena *) DatumGetPointer(d));
     *out = VARDATA_ANY(v);
@@ -102,7 +109,16 @@ int pguana_text_bytes(Datum d, const char **out) {
 }
 
 Datum pguana_make_text(const char *data, int len) {
-    return PointerGetDatum(cstring_to_text_with_len(data, len));
+    Size size = VARHDRSZ + (Size) len;
+    struct varlena *t = (struct varlena *) MemoryContextAllocExtended(
+        CurrentMemoryContext,
+        size,
+        MCXT_ALLOC_NO_OOM
+    );
+    if (t == NULL) return (Datum) 0;
+    SET_VARSIZE(t, size);
+    if (len > 0) memcpy(VARDATA(t), data, (Size) len);
+    return PointerGetDatum(t);
 }
 
 int pguana_bytea_bytes(Datum d, const char **out) {
@@ -618,6 +634,15 @@ void pguana_boundary_leave(bool clear_own) {
         pguana_slot_store_n(0, NULL, 0, NULL, 0, NULL, 0);
         pguana_slot.sqlstate[0] = '\0';
     }
+}
+
+bool pguana_boundary_finish(void) {
+    if (pguana_poisoned || pguana_cancel_pending) {
+        pguana_boundary_leave(false);
+        return true;
+    }
+    pguana_boundary_leave(true);
+    return false;
 }
 
 /* Raise the slot as a PostgreSQL ERROR. Does not return. */

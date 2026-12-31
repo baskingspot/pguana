@@ -13,6 +13,7 @@ pub extern fn pguana_arg_isnull(fcinfo: c.FunctionCallInfo, i: c_int) bool;
 pub extern fn pguana_set_isnull(fcinfo: c.FunctionCallInfo, isnull: bool) void;
 
 pub extern fn pguana_text_bytes(d: c.Datum, out: *[*]const u8) c_int;
+pub extern fn pguana_text_bytes_inline(d: c.Datum, out: *[*]const u8) c_int;
 pub extern fn pguana_make_text(data: [*]const u8, len: c_int) c.Datum;
 pub extern fn pguana_bytea_bytes(d: c.Datum, out: *[*]const u8) c_int;
 pub extern fn pguana_make_bytea(data: [*]const u8, len: c_int) c.Datum;
@@ -127,6 +128,7 @@ pub extern fn pguana_outer_error_propagating() bool;
 pub extern fn pguana_slot_is_outer() bool;
 pub extern fn pguana_boundary_enter() void;
 pub extern fn pguana_boundary_leave(clear_own: bool) void;
+pub extern fn pguana_boundary_finish() bool;
 
 pub extern fn pguana_now_ns() i64;
 

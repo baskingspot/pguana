@@ -112,6 +112,7 @@ fn bytesParam(comptime kind: ParamKind, oid: c.Oid, value: anytype) Error!Param 
         .bytea => try guard.call(shim.pguana_make_bytea, .{ ptr, len }),
         else => unreachable,
     };
+    if (datum == 0) return error.OutOfMemory;
     return .{ .datum = datum, .isnull = false, .oid = oid };
 }
 

@@ -122,11 +122,7 @@ pub const Boundary = struct {
     pub fn check(self: *Boundary) void {
         if (!self.active) return;
         self.active = false;
-        if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) {
-            shim.pguana_boundary_leave(false);
-            rethrow(error.PgError);
-        }
-        shim.pguana_boundary_leave(true);
+        if (shim.pguana_boundary_finish()) rethrow(error.PgError);
     }
 
     pub fn finish(self: *Boundary, comptime T: type, result: Error!T) T {

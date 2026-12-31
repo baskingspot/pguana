@@ -770,18 +770,47 @@ fn typeMismatch(comptime T: type, actual: c.Oid) err.Error {
     );
 }
 
+fn needsGuardDecode(comptime T: type, comptime Registry: type) bool {
+    if (comptime Registry.has(T)) return true;
+    if (comptime isArrayType(T) or isArrayView(T)) return true;
+    return false;
+}
+
+fn needsGuardEncode(comptime T: type, comptime Registry: type) bool {
+    if (comptime Registry.has(T)) return true;
+    if (comptime isArrayType(T)) return true;
+    return T == Uuid or T == TimeTz or T == Interval or T == Name;
+}
+
+fn textBytes(d: c.Datum) err.Error![]const u8 {
+    var ptr: [*]const u8 = undefined;
+    const len = shim.pguana_text_bytes_inline(d, &ptr);
+    if (len >= 0) return ptr[0..@intCast(len)];
+    const Thunk = struct {
+        fn run(datum: c.Datum) err.Error![]const u8 {
+            var p: [*]const u8 = undefined;
+            const n = shim.pguana_text_bytes(datum, &p);
+            return p[0..@intCast(n)];
+        }
+    };
+    return guard.callCatch(Thunk.run, .{d});
+}
+
 pub fn decodeDatumWith(
     comptime T: type,
     d: c.Datum,
     oid: c.Oid,
     comptime Registry: type,
 ) err.Error!T {
-    const Thunk = struct {
-        fn run(datum: c.Datum, typoid: c.Oid) err.Error!T {
-            return decodeDatumInner(T, datum, typoid, Registry);
-        }
-    };
-    return guard.callCatch(Thunk.run, .{ d, oid });
+    if (comptime needsGuardDecode(T, Registry)) {
+        const Thunk = struct {
+            fn run(datum: c.Datum, typoid: c.Oid) err.Error!T {
+                return decodeDatumInner(T, datum, typoid, Registry);
+            }
+        };
+        return guard.callCatch(Thunk.run, .{ d, oid });
+    }
+    return decodeDatumInner(T, d, oid, Registry);
 }
 
 fn decodeDatumInner(
@@ -834,9 +863,7 @@ fn decodeDatumInner(
     if (T == Lsn) return .{ .value = shim.pguana_lsn_get(d) };
     if (T == Xid) return .{ .value = shim.pguana_xid_get(d) };
     if (T == []const u8 or T == []u8) {
-        var ptr: [*]const u8 = undefined;
-        const len = shim.pguana_text_bytes(d, &ptr);
-        const slice = ptr[0..@intCast(len)];
+        const slice = try textBytes(d);
         if (T == []u8) {
             const copy = try palloc.allocator.alloc(u8, slice.len);
             @memcpy(copy, slice);
@@ -866,12 +893,15 @@ pub fn encodeDatumWith(
     oid: c.Oid,
     comptime Registry: type,
 ) err.Error!c.Datum {
-    const Thunk = struct {
-        fn run(val: T, typoid: c.Oid) err.Error!c.Datum {
-            return encodeDatumInner(T, val, typoid, Registry);
-        }
-    };
-    return guard.callCatch(Thunk.run, .{ value, oid });
+    if (comptime needsGuardEncode(T, Registry)) {
+        const Thunk = struct {
+            fn run(val: T, typoid: c.Oid) err.Error!c.Datum {
+                return encodeDatumInner(T, val, typoid, Registry);
+            }
+        };
+        return guard.callCatch(Thunk.run, .{ value, oid });
+    }
+    return encodeDatumInner(T, value, oid, Registry);
 }
 
 fn encodeDatumInner(
@@ -922,7 +952,9 @@ fn encodeDatumInner(
     if (T == Xid) return shim.pguana_xid_make(value.value);
     if (T == []const u8 or T == []u8) {
         const ptr: [*]const u8 = if (value.len == 0) "" else value.ptr;
-        return shim.pguana_make_text(ptr, @intCast(value.len));
+        const datum = shim.pguana_make_text(ptr, @intCast(value.len));
+        if (datum == 0) return error.OutOfMemory;
+        return datum;
     }
     if (T == Text) return value.datum;
     if (T == Bytea) return value.datum;
