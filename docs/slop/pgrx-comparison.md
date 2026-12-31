@@ -21,7 +21,7 @@ config benchmark uses `EXPLAIN (ANALYZE, TIMING OFF)` over
 Each number is nanoseconds per call, minimum of five runs after a warm-up. All
 three extensions were built in release mode: C with `gcc -O3`, pgrx with its
 `release` profile (`opt-level = 3`, fat LTO), pguana with
-`zig build -Doptimize=ReleaseFast`. Everything ran in separate, identical
+`zig build -Doptimize=fast`. Everything ran in separate, identical
 PostgreSQL 18.7 clusters with `shared_preload_libraries` loading `pg_strict`.
 
 | Benchmark | C (ns) | pgrx (ns) | pguana (ns) | pguana / C | pguana / pgrx |
