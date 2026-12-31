@@ -10,6 +10,8 @@
 | Shell | |
 | Checkout | `<path> @ <commit/ref>` |
 | Docs allowed | |
+| Reader and prior Zig experience | |
+| README answers and missing evidence | |
 | Extension task | |
 | Dependency form used | `path` / `git` / `release` |
 | Zig version / path | |
@@ -24,6 +26,10 @@
 
 | Metric | Value | Breakdown / notes |
 |--------|-------|-------------------|
+| First correct starter SELECT | `N s` | query, expected and actual result, cold or warm |
+| First starter backend pass | `N s` | from the same start, or reason absent |
+| Before first result | | manual edits, failed commands, docs detours, resolved commit |
+| Signature change | | prediction, generated SQL, observed result |
 | Time to first generated schema | `N s` | project setup `N s` + first `zig build schema` `N s` |
 | Time to first in-backend test pass | `N s` | implement `N s` + `zig build test` `N s` |
 | Time to package | `N s` | `zig build package` `N s` + inspect `N s` |
@@ -31,7 +37,7 @@
 | Retries / extra attempts | | |
 | Cache / network state | | e.g. shared Zig global cache, dependencies fetched on demand |
 
-Metric definitions:
+Use separate tables for cold and warm runs. Measure both starter times from the first setup action. Include downloads and retries. The implementation test below covers the custom extension.
 
 - **Time to first generated schema:** wall-clock from creating the project
   directory through the first successful `zig build schema` that prints the
@@ -110,6 +116,10 @@ Root-cause classification: `product` / `docs` / `environment`.
 
 | Metric / finding | Baseline | Rerun | Delta / status |
 |------------------|----------|-------|----------------|
+| First correct starter SELECT | `N s` | query, expected and actual result, cold or warm |
+| First starter backend pass | `N s` | from the same start, or reason absent |
+| Before first result | | manual edits, failed commands, docs detours, resolved commit |
+| Signature change | | prediction, generated SQL, observed result |
 | Time to first generated schema | | | |
 | Time to first in-backend test pass | | | |
 | Time to package | | | |

@@ -34,7 +34,7 @@ guess silently.
 | Network constraints | Online/offline, allowed hosts, whether dependency fetching may happen, and whether Zig caches may be shared or must be cold. |
 | Time budget | Wall-clock cap and behavior at the cap (stop and report partial results). |
 | Report output path | Absolute path for the final report; keep it outside the checkout. |
-| Toolchain facts | Zig version and `pg_config` / PostgreSQL 18 availability, or explicit permission to test missing-tool error paths. |
+| Toolchain facts | Zig version and `pg_config` / PostgreSQL 18 or 19 availability, or explicit permission to test missing-tool error paths. |
 
 ### Copy-paste handoff prompt
 
@@ -47,6 +47,7 @@ the checkout, docs, or code.
 
 - Checkout/docs: <absolute path> at <commit/ref>
 - Allowed docs (read in order): <paths>
+- Reader: Postgres author new to Zig / pgrx author / Zig programmer
 - Extension task: <name, features, required SQL behavior, at least one test>
 - Fresh workdir: <absolute empty dir outside checkout, or "create with mktemp -d">
 - Network: <online/offline, allowed hosts, cache policy>
@@ -100,7 +101,7 @@ Record metadata and environment first:
 
 - Date/time UTC, OS/arch, shell, checkout path + commit/ref, allowed docs.
 - `zig version`, `command -v zig`, `pg_config --version`,
-  `command -v pg_config`, and PostgreSQL 18 availability; compare with the
+  `command -v pg_config`, and PostgreSQL 18 or 19 availability; compare with the
   requirements stated in the allowed docs.
 - Workdir path, network policy, time budget, report path.
 - Baseline `git -C <checkout> status --porcelain` and log paths.
@@ -111,16 +112,31 @@ modified.
 
 ### 1. Project setup and dependency on pguana
 
-From the fresh workdir, create the extension project following the allowed
-docs: `build.zig`, `build.zig.zon` with a dependency on pguana, and
-`src/root.zig` with a minimal `pguana.extension`. Run the documented build or
-schema command.
+Default to a Postgres author new to Zig. Read the README first if allowed.
+Before you open the guide, answer these questions from that page alone.
+Cite the line or mark the answer missing.
 
-Record how the docs told you to depend on pguana (path, git, or release),
-whether that worked verbatim, and whether dependency fetching occurred. If the
-docs do not describe a new project, record a `blocker` or `docs` finding and
-use the least invasive documented starting point (for example a named starter
-example); mark the deviation.
+- What does Zig buy this extension? What does the author still own at the C boundary?
+- What must you install? Where will the first SQL command run?
+- If the page claims a speed advantage, which operation did the benchmark time?
+  Can you find a workload where that advantage disappears via the evidence link?
+
+Start the clock before the first setup action in an empty directory. Follow the
+shortest published path to a correct SQL result. Use the starter unchanged if
+the docs provide one. Do not insert a schema build or test to warm the cache.
+Record the first query, expected value, actual value and elapsed time. Count
+manual file edits, failed commands and trips outside the README. Include fetch
+time and retries. A psql prompt or a successful exit alone does not count.
+
+Run the starter tests if present. Record time from the same start to the first
+backend pass. Record the resolved dependency revision. Keep starter results
+separate from the custom extension below. If the handoff requests a warm run,
+repeat the same commands in another empty directory with only the named caches
+retained. Stop the first cluster before the repeat. Never clear shared caches.
+
+If the docs provide no starter, record that gap. Use the first documented
+example. Mark any undocumented repair as a deviation even if it works.
+Then inspect the generated SQL.
 
 **Checkpoint S1:** project directory created; pguana dependency resolves;
 `zig build schema` (or the documented equivalent) exits 0 and prints generated
@@ -128,7 +144,10 @@ SQL with the expected `CREATE FUNCTION`; elapsed time recorded.
 
 ### 2. Implement the extension
 
-Implement the requested extension task in `src/root.zig`:
+Predict the effect of one signature change on SQL before you build. For
+example, make an argument nullable and check `STRICT` and a call with `NULL`.
+Record the prediction, generated declaration and result. Restore the original
+signature before you implement the requested task in `src/root.zig`:
 
 - Declare functions in the comptime manifest with argument names, types, and
   options the task needs.
@@ -153,7 +172,7 @@ test SQL callers of Zig functions, what `.setup` and `.postgresql_conf` are
 for, and how to read failures. Record case counts and times.
 
 **Checkpoint B1:** `zig build test` exits 0; host and in-backend tests run in a
-real PostgreSQL 18 cluster; documented regression path works if used; total
+real PostgreSQL cluster on the selected major; documented regression path works if used; total
 time recorded.
 
 ### 4. Dev cluster and manual SQL
@@ -265,7 +284,7 @@ these sections if the template is unavailable:
    layer under test (docs, checkout commit, or dependency source). Use a fresh
    workdir and equivalent network/cache assumptions.
 2. Re-run each fixed finding's minimal repro first, then the full walkthrough
-   in the same order; compare time-to-schema, time-to-first-test, step results,
+   in the same order; compare time to first correct SQL result, time-to-schema, time-to-first-test, step results,
    and new friction against the baseline report.
 3. Mark each finding `fixed`, `still present`, or `changed` with before/after
    evidence. Close only when the repro no longer reproduces and the docs and
