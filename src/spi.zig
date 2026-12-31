@@ -110,8 +110,8 @@ fn bytesParam(comptime kind: ParamKind, oid: c.Oid, value: anytype) Error!Param 
     const ptr: [*]const u8 = if (bytes.len == 0) "" else bytes.ptr;
     const len: c_int = @intCast(bytes.len);
     const datum = switch (kind) {
-        .text => try guard.call(shim.pguana_make_text, .{ ptr, len }),
-        .bytea => try guard.call(shim.pguana_make_bytea, .{ ptr, len }),
+        .text => shim.pguana_make_text(ptr, len),
+        .bytea => shim.pguana_make_bytea(ptr, len),
         else => unreachable,
     };
     if (datum == 0) return error.OutOfMemory;
@@ -277,8 +277,9 @@ pub fn Conn(comptime Registry: type) type {
             var type_oids: [n]c.Oid = undefined;
             var nulls: [n]u8 = undefined;
             try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
-            const gpa = palloc.allocator;
-            const sql_z = try gpa.dupeSentinel(u8, sql, 0);
+            var sql_buf: [sql_stack_len]u8 = undefined;
+            const sql_z = try sqlZ(sql, &sql_buf);
+            defer releaseSqlZ(sql, sql_z);
             const portal = try guard.call(c.SPI_cursor_open_with_args, .{
                 null,
                 sql_z.ptr,
@@ -336,18 +337,28 @@ pub fn Conn(comptime Registry: type) type {
                     );
                 }
             }
-            const gpa = palloc.allocator;
-            const sql_z = try gpa.dupeSentinel(u8, sql, 0);
+            var sql_buf: [sql_stack_len]u8 = undefined;
+            const sql_z = try sqlZ(sql, &sql_buf);
+            defer releaseSqlZ(sql, sql_z);
             const plan = try guard.call(c.SPI_prepare, .{
                 sql_z.ptr,
                 @intCast(n),
                 if (n == 0) null else oids[0..].ptr,
             });
             if (plan == null) return spiStatusError("SPI_prepare", c.SPI_result);
+            const arg_oids = palloc.contextAllocator(self.caller_context).dupe(
+                c.Oid,
+                oids[0..n],
+            ) catch |e| {
+                // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
+                _ = guard.call(c.SPI_freeplan, .{plan}) catch {};
+                return e;
+            };
             return .{
                 .plan = plan,
                 .freed = false,
                 .nargs = n,
+                .arg_oids = arg_oids,
                 .caller_context = self.caller_context,
             };
         }
@@ -415,13 +426,15 @@ pub fn Stmt(comptime Registry: type) type {
         plan: c.SPIPlanPtr,
         freed: bool,
         nargs: usize,
+        arg_oids: []c.Oid,
         caller_context: c.MemoryContext,
 
         pub fn free(self: *Self) void {
             if (self.freed) return;
             self.freed = true;
-            if (self.plan == null) return;
             if (guard.isPoisoned() or guard.cancelPending()) return;
+            palloc.contextAllocator(self.caller_context).free(self.arg_oids);
+            if (self.plan == null) return;
             // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
             _ = guard.call(c.SPI_freeplan, .{self.plan}) catch {};
         }
@@ -492,19 +505,14 @@ pub fn Stmt(comptime Registry: type) type {
             var type_oids: [n]c.Oid = undefined;
             var nulls: [n]u8 = undefined;
             try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
-            if (n > 0) {
-                inline for (0..n) |i| {
-                    const expected = try guard.call(c.SPI_getargtypeid, .{
-                        self.plan,
-                        @intCast(i),
-                    });
-                    if (expected != type_oids[i]) {
-                        return err.raiseFmt(
-                            .datatype_mismatch,
-                            "prepared statement parameter {d} has type OID {d}, got OID {d}",
-                            .{ i + 1, expected, type_oids[i] },
-                        );
-                    }
+            inline for (0..n) |i| {
+                const expected = self.arg_oids[i];
+                if (expected != type_oids[i]) {
+                    return err.raiseFmt(
+                        .datatype_mismatch,
+                        "prepared statement parameter {d} has type OID {d}, got OID {d}",
+                        .{ i + 1, expected, type_oids[i] },
+                    );
                 }
             }
             return guard.call(c.SPI_execute_plan, .{
@@ -708,6 +716,9 @@ fn decodeCopied(
         return err.raise(.null_value_not_allowed, "column is NULL", .{});
     }
     try types.checkOidWith(T, oid, Registry);
+    if (comptime !needsDatumCopy(T) and T != []u8) {
+        return types.decodeDatumWith(T, datum, oid, Registry);
+    }
     const prev = palloc.switchTo(caller_context);
     defer _ = palloc.switchTo(prev);
     const copied = if (comptime needsDatumCopy(T))
@@ -774,6 +785,24 @@ fn collectRows(
     return out;
 }
 
+const sql_stack_len = 256;
+
+fn sqlZ(sql: []const u8, buf: *[sql_stack_len]u8) Error![:0]u8 {
+    if (cstr.print(buf, sql)) |z| {
+        return z;
+    } else |_| {}
+    const gpa = palloc.allocator;
+    const z = try gpa.allocSentinel(u8, sql.len, 0);
+    @memcpy(z, sql);
+    return z;
+}
+
+fn releaseSqlZ(sql: []const u8, z: [:0]u8) void {
+    if (sql.len < sql_stack_len) return;
+    if (guard.isPoisoned() or guard.cancelPending()) return;
+    palloc.allocator.free(z);
+}
+
 fn encodeArgs(
     comptime Registry: type,
     params: anytype,
@@ -812,10 +841,20 @@ fn encodeArg(
         null_out.* = if (encoded[1] != 0) 'n' else ' ';
         return;
     }
-    const encoded = try types.encodeParamWith(T, value, Registry);
-    value_out.* = encoded[0];
-    oid_out.* = try types.oidForWith(T, Registry);
-    null_out.* = if (encoded[1] != 0) 'n' else ' ';
+    const oid = try types.oidForWith(T, Registry);
+    oid_out.* = oid;
+    if (comptime @typeInfo(T) == .optional) {
+        if (value) |v| {
+            value_out.* = try types.encodeDatumWith(@typeInfo(T).optional.child, v, oid, Registry);
+            null_out.* = ' ';
+        } else {
+            value_out.* = 0;
+            null_out.* = 'n';
+        }
+        return;
+    }
+    value_out.* = try types.encodeDatumWith(T, value, oid, Registry);
+    null_out.* = ' ';
 }
 
 fn isStringLiteral(comptime T: type) bool {
@@ -838,8 +877,9 @@ fn execute(comptime Registry: type, sql: []const u8, params: anytype, read_only:
     var nulls: [n]u8 = undefined;
     try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
 
-    const gpa = palloc.allocator;
-    const sql_z = try gpa.dupeSentinel(u8, sql, 0);
+    var sql_buf: [sql_stack_len]u8 = undefined;
+    const sql_z = try sqlZ(sql, &sql_buf);
+    defer releaseSqlZ(sql, sql_z);
 
     return guard.call(c.SPI_execute_with_args, .{
         sql_z.ptr,

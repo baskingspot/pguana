@@ -48,9 +48,6 @@ void pguana_logical_append(LogicalDecodingContext *ctx, const char *data, int le
 uint32 pguana_xid_get(Datum d);
 const Pg_magic_struct *pguana_magic(void);
 const Pg_finfo_record *pguana_finfo(void);
-Datum pguana_arg_value(FunctionCallInfo fcinfo, int i);
-bool pguana_arg_isnull(FunctionCallInfo fcinfo, int i);
-void pguana_set_isnull(FunctionCallInfo fcinfo, bool isnull);
 int pguana_text_bytes_inline(Datum d, const char **out);
 int pguana_text_bytes(Datum d, const char **out);
 Datum pguana_make_text(const char *data, int len);

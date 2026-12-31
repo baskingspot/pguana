@@ -90,8 +90,13 @@ fn vtableFree(
 
 /// A child memory context in CurrentMemoryContext's parent chain.
 pub fn createContext(name: [*:0]const u8) MemoryContext {
+    return createChildContext(c.CurrentMemoryContext, name);
+}
+
+/// A child memory context under `parent`.
+pub fn createChildContext(parent: MemoryContext, name: [*:0]const u8) MemoryContext {
     return c.AllocSetContextCreateInternal(
-        c.CurrentMemoryContext,
+        parent,
         name,
         @intCast(c.ALLOCSET_DEFAULT_MINSIZE),
         @intCast(c.ALLOCSET_DEFAULT_INITSIZE),

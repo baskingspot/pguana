@@ -149,7 +149,7 @@ pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
             }
             boundary.check();
             const end = shim.pguana_now_ns();
-            shim.pguana_set_isnull(fcinfo, false);
+            shim.setIsNull(fcinfo, false);
             return c.Float8GetDatum(@floatFromInt(end - start));
         }
 

@@ -84,6 +84,7 @@ pub fn replayLsn() Lsn {
 pub const Reader = struct {
     state: *c.XLogReaderState,
     context: palloc.MemoryContext,
+    desc_context: palloc.MemoryContext,
     mode: Mode,
     at_end: bool,
 
@@ -126,9 +127,11 @@ pub const Reader = struct {
             palloc.deleteContext(context);
             return err.raise(.out_of_memory, "cannot allocate a WAL reader", .{});
         };
+        const desc_context = palloc.createChildContext(context, "pguana wal description");
         var reader: Reader = .{
             .state = state,
             .context = context,
+            .desc_context = desc_context,
             .mode = options.mode,
             .at_end = false,
         };
@@ -203,6 +206,7 @@ pub const Reader = struct {
             &.{};
         return .{
             .state = state,
+            .desc_context = self.desc_context,
             .lsn = .{ .value = shim.pguana_wal_record_lsn(state) },
             .end_lsn = .{ .value = shim.pguana_wal_record_end_lsn(state) },
             .prev_lsn = .{ .value = shim.pguana_wal_record_prev_lsn(state) },
@@ -219,6 +223,7 @@ pub const Reader = struct {
 
 pub const Record = struct {
     state: *c.XLogReaderState,
+    desc_context: palloc.MemoryContext,
     lsn: Lsn,
     end_lsn: Lsn,
     prev_lsn: Lsn,
@@ -277,18 +282,19 @@ pub const Record = struct {
     /// Returns an empty slice when the resource manager has no describer.
     pub fn description(self: Record, allocator: Allocator) err.Error![]const u8 {
         const previous_context = palloc.currentContext();
-        const scratch = palloc.createContext("pguana wal description");
-        defer {
-            _ = palloc.switchTo(previous_context);
-            palloc.deleteContext(scratch);
-        }
+        const scratch = self.desc_context;
+        palloc.resetContext(scratch);
+        defer palloc.resetContext(scratch);
         _ = palloc.switchTo(scratch);
         var len: c_int = 0;
-        const desc = try guard.call(shim.pguana_rmgr_desc, .{
+        const desc = guard.call(shim.pguana_rmgr_desc, .{
             self.state,
             @intCast(self.rmid),
             &len,
-        });
+        }) catch |e| {
+            _ = palloc.switchTo(previous_context);
+            return e;
+        };
         const bytes: []const u8 = if (desc) |p|
             if (len > 0) p[0..@intCast(len)] else &.{}
         else

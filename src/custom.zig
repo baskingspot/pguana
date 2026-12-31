@@ -405,7 +405,9 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             _ = oid;
             const bytes = try Self.callEncode(value);
             const ptr: [*]const u8 = if (bytes.len == 0) "" else bytes.ptr;
-            return shim.pguana_make_bytea(ptr, @intCast(bytes.len));
+            const datum = shim.pguana_make_bytea(ptr, @intCast(bytes.len));
+            if (datum == 0) return error.OutOfMemory;
+            return datum;
         }
 
         fn inImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
@@ -414,11 +416,13 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             const value = try Self.callTextIn(ptr[0..@intCast(len)]);
             const payload = try Self.callEncode(value);
             const p: [*]const u8 = if (payload.len == 0) "" else payload.ptr;
-            return shim.pguana_make_bytea(p, @intCast(payload.len));
+            const datum = shim.pguana_make_bytea(p, @intCast(payload.len));
+            if (datum == 0) return error.OutOfMemory;
+            return datum;
         }
 
         fn outImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
-            const d = shim.pguana_arg_value(fcinfo, 0);
+            const d = shim.argValue(fcinfo, 0);
             const value = try Self.decode(Empty, d, 0);
             const text = try Self.callTextOut(value);
             const ptr: [*]const u8 = if (text.len == 0) "" else text.ptr;
@@ -431,14 +435,18 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             const value = try Self.callDecode(ptr[0..@intCast(len)]);
             const payload = try Self.callEncode(value);
             const p: [*]const u8 = if (payload.len == 0) "" else payload.ptr;
-            return shim.pguana_make_bytea(p, @intCast(payload.len));
+            const datum = shim.pguana_make_bytea(p, @intCast(payload.len));
+            if (datum == 0) return error.OutOfMemory;
+            return datum;
         }
 
         fn sendImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
-            const d = shim.pguana_arg_value(fcinfo, 0);
+            const d = shim.argValue(fcinfo, 0);
             var ptr: [*]const u8 = undefined;
             const len = shim.pguana_bytea_bytes(d, &ptr);
-            return shim.pguana_make_bytea(ptr, len);
+            const datum = shim.pguana_make_bytea(ptr, len);
+            if (datum == 0) return error.OutOfMemory;
+            return datum;
         }
 
         pub fn exportSymbols(comptime key: []const u8) void {

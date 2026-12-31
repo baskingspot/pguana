@@ -104,13 +104,12 @@ pub const Context = struct {
     }
 
     pub fn appendFmt(self: *Context, comptime fmt: []const u8, args: anytype) err.Error!void {
-        const needed = std.fmt.count(fmt, args);
-        if (needed <= 512) {
-            var buf: [512]u8 = undefined;
-            const text = mem.print(&buf, fmt, args) catch unreachable;
+        var stack_buf: [512]u8 = undefined;
+        if (mem.print(&stack_buf, fmt, args)) |text| {
             try self.append(text);
             return;
-        }
+        } else |_| {}
+        const needed = std.fmt.count(fmt, args);
         const buf = try palloc.allocator.alloc(u8, needed);
         defer palloc.allocator.free(buf);
         const text = mem.print(buf, fmt, args) catch unreachable;
@@ -642,17 +641,18 @@ fn requireChange(raw: c_change_t) *c.ReorderBufferChange {
     return @ptrCast(raw);
 }
 
-fn beginCallbackContext() palloc.MemoryContext {
-    return palloc.createContext("pguana logical callback");
-}
-
-fn callCallback(comptime R: type, comptime f: anytype, args: anytype) R {
+fn callCallback(
+    scratch: palloc.MemoryContext,
+    comptime R: type,
+    comptime f: anytype,
+    args: anytype,
+) R {
     var boundary = err.beginBoundary();
-    const scratch = beginCallbackContext();
+    palloc.resetContext(scratch);
     const previous = palloc.switchTo(scratch);
     const result = @call(.auto, f, args);
     _ = palloc.switchTo(previous);
-    palloc.deleteContext(scratch);
+    palloc.resetContext(scratch);
     if (@typeInfo(@TypeOf(result)) == .error_union) {
         const value = result catch |e| boundary.fail(e);
         boundary.check();
@@ -662,12 +662,12 @@ fn callCallback(comptime R: type, comptime f: anytype, args: anytype) R {
     return result;
 }
 
-fn callVoid(comptime f: anytype, args: anytype) void {
-    return callCallback(void, f, args);
+fn callVoid(scratch: palloc.MemoryContext, comptime f: anytype, args: anytype) void {
+    return callCallback(scratch, void, f, args);
 }
 
-fn callBool(comptime f: anytype, args: anytype) bool {
-    return callCallback(bool, f, args);
+fn callBool(scratch: palloc.MemoryContext, comptime f: anytype, args: anytype) bool {
+    return callCallback(scratch, bool, f, args);
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.logical.outputPlugin, see docs/slop/api.md
@@ -763,6 +763,11 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
         }
     }
 
+    const PluginState = struct {
+        state: State,
+        scratch: palloc.MemoryContext,
+    };
+
     return struct {
         const Self = @This();
 
@@ -814,8 +819,11 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             };
             boundary.check();
             const allocator = palloc.contextAllocator(raw.context);
-            const pointer = allocator.create(State) catch |e| err.rethrow(e);
-            pointer.* = state;
+            const pointer = allocator.create(PluginState) catch |e| err.rethrow(e);
+            pointer.* = .{
+                .state = state,
+                .scratch = palloc.createChildContext(raw.context, "pguana logical scratch"),
+            };
             raw.output_plugin_private = pointer;
             if (c_options != null) {
                 const raw_opts: *c.OutputPluginOptions = @ptrCast(c_options);
@@ -831,10 +839,11 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             raw_ctx: c_context_t,
             c_txn: c_txn_t,
         ) callconv(.c) void {
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
-            callVoid(begin_fn, .{ state, &ctx, txn });
+            callVoid(plugin.scratch, begin_fn, .{ state, &ctx, txn });
         }
 
         fn changeTrampoline(
@@ -843,7 +852,8 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             raw_relation: c.Relation,
             c_change: c_change_t,
         ) callconv(.c) void {
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
             const relation = requireRelation(raw_relation);
@@ -851,7 +861,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
                 .raw = requireChange(c_change),
                 .relation = relation,
             };
-            callVoid(change_fn, .{ state, &ctx, txn, relation, change });
+            callVoid(plugin.scratch, change_fn, .{ state, &ctx, txn, relation, change });
         }
 
         fn truncateTrampoline(
@@ -862,7 +872,8 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             c_change: c_change_t,
         ) callconv(.c) void {
             if (comptime !has_truncate) return;
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
             const count: usize = if (nrelations > 0) @intCast(nrelations) else 0;
@@ -872,7 +883,13 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
                 @as([*]const Relation, @ptrCast(relations))[0..count];
             const change = requireChange(c_change);
             const truncate_info: TruncateInfo = .{ .raw = change };
-            callVoid(config.truncate, .{ state, &ctx, txn, rel_slice, truncate_info });
+            callVoid(plugin.scratch, config.truncate, .{
+                state,
+                &ctx,
+                txn,
+                rel_slice,
+                truncate_info,
+            });
         }
 
         fn commitTrampoline(
@@ -880,10 +897,16 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             c_txn: c_txn_t,
             commit_lsn: c.XLogRecPtr,
         ) callconv(.c) void {
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
-            callVoid(commit_fn, .{ state, &ctx, txn, Lsn{ .value = @intCast(commit_lsn) } });
+            callVoid(plugin.scratch, commit_fn, .{
+                state,
+                &ctx,
+                txn,
+                Lsn{ .value = @intCast(commit_lsn) },
+            });
         }
 
         fn messageTrampoline(
@@ -896,7 +919,8 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             message: c_chars_t,
         ) callconv(.c) void {
             if (comptime !has_message) return;
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const prefix_slice: []const u8 = if (prefix == null)
                 ""
@@ -913,7 +937,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
                 .payload = payload,
                 .txn = optionalTxn(c_txn),
             };
-            callVoid(config.message, .{ state, &ctx, value });
+            callVoid(plugin.scratch, config.message, .{ state, &ctx, value });
         }
 
         fn filterByOriginTrampoline(
@@ -921,17 +945,19 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             origin_id: c_origin_t,
         ) callconv(.c) bool {
             if (comptime !has_skip_origin) return false;
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const origin: u32 = @intCast(origin_id);
-            return callBool(config.skip_origin, .{ state, &ctx, origin });
+            return callBool(plugin.scratch, config.skip_origin, .{ state, &ctx, origin });
         }
 
         fn shutdownTrampoline(raw_ctx: c_context_t) callconv(.c) void {
             if (comptime !has_shutdown) return;
-            const state = requireState(State, raw_ctx);
+            const plugin = requireState(PluginState, raw_ctx);
+            const state = &plugin.state;
             var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
-            callVoid(config.shutdown, .{ state, &ctx });
+            callVoid(plugin.scratch, config.shutdown, .{ state, &ctx });
         }
     };
 }

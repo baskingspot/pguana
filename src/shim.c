@@ -85,18 +85,6 @@ const Pg_finfo_record *pguana_finfo(void) {
 
 /* --- argument access --------------------------------------------------- */
 
-Datum pguana_arg_value(FunctionCallInfo fcinfo, int i) {
-    return fcinfo->args[i].value;
-}
-
-bool pguana_arg_isnull(FunctionCallInfo fcinfo, int i) {
-    return fcinfo->args[i].isnull;
-}
-
-void pguana_set_isnull(FunctionCallInfo fcinfo, bool isnull) {
-    fcinfo->isnull = isnull;
-}
-
 /* --- text and bytea varlena access ------------------------------------- */
 
 int pguana_text_bytes_inline(Datum d, const char **out) {
@@ -129,8 +117,10 @@ int pguana_bytea_bytes(Datum d, const char **out) {
 }
 
 Datum pguana_make_bytea(const char *data, int len) {
-    bytea *b = (bytea *)palloc((Size)len + VARHDRSZ);
-    SET_VARSIZE(b, (Size)len + VARHDRSZ);
+    Size size = (Size)len + VARHDRSZ;
+    bytea *b = (bytea *)MemoryContextAllocExtended(CurrentMemoryContext, size, MCXT_ALLOC_NO_OOM);
+    if (b == NULL) return (Datum)0;
+    SET_VARSIZE(b, size);
     if (len > 0) {
         memcpy(VARDATA(b), data, (Size)len);
     }
@@ -167,7 +157,8 @@ void pguana_uuid_get(Datum d, uint8_t *out) {
 }
 
 Datum pguana_uuid_make(const uint8_t *bytes) {
-    uint8_t *p = (uint8_t *)palloc(16);
+    uint8_t *p = (uint8_t *)MemoryContextAllocExtended(CurrentMemoryContext, 16, MCXT_ALLOC_NO_OOM);
+    if (p == NULL) return (Datum)0;
     memcpy(p, bytes, 16);
     return PointerGetDatum(p);
 }
@@ -180,7 +171,9 @@ void pguana_interval_get(Datum d, int64 *time, int32 *day, int32 *month) {
 }
 
 Datum pguana_interval_make(int64 time, int32 day, int32 month) {
-    Interval *v = (Interval *)palloc(sizeof(Interval));
+    Interval *v = (Interval *)MemoryContextAllocExtended(CurrentMemoryContext, sizeof(Interval),
+                                                         MCXT_ALLOC_NO_OOM);
+    if (v == NULL) return (Datum)0;
     v->time = time;
     v->day = day;
     v->month = month;
@@ -194,7 +187,9 @@ void pguana_timetz_get(Datum d, int64 *time, int32 *zone) {
 }
 
 Datum pguana_timetz_make(int64 time, int32 zone) {
-    TimeTzADT *v = (TimeTzADT *)palloc(sizeof(TimeTzADT));
+    TimeTzADT *v = (TimeTzADT *)MemoryContextAllocExtended(CurrentMemoryContext, sizeof(TimeTzADT),
+                                                           MCXT_ALLOC_NO_OOM);
+    if (v == NULL) return (Datum)0;
     v->time = time;
     v->zone = zone;
     return PointerGetDatum(v);
@@ -206,7 +201,8 @@ void pguana_name_get(Datum d, char *out) {
 }
 
 Datum pguana_name_make(const char *data) {
-    Name n = (Name)palloc0(NAMEDATALEN);
+    Name n = (Name)MemoryContextAllocExtended(CurrentMemoryContext, NAMEDATALEN, MCXT_ALLOC_NO_OOM);
+    if (n == NULL) return (Datum)0;
     memcpy(NameStr(*n), data, NAMEDATALEN);
     return NameGetDatum(n);
 }
@@ -664,9 +660,7 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
 
     bool had_pending =
         (bool)((pguana_slot_live && pguana_slot_propagating) || pguana_cancel_pending);
-    ErrorData *probe = CopyErrorData();
-    bool is_cancel = probe->sqlerrcode == ERRCODE_QUERY_CANCELED;
-    FreeErrorData(probe);
+    bool is_cancel = geterrcode() == ERRCODE_QUERY_CANCELED;
     if (had_pending && !is_cancel) {
         FlushErrorState();
         pguana_poisoned = true;

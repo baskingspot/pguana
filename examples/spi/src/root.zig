@@ -274,6 +274,7 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("decodes toasted text through the slow path", testToastedText, .{}),
+        pguana.case("copies mutable text after finish", testMutableTextCopied, .{}),
     },
 });
 
@@ -319,6 +320,20 @@ fn testPoisonSurvives() !void {
         error.PgError => {},
         error.OutOfMemory => return e,
     };
+}
+
+fn testMutableTextCopied() !void {
+    var text: []u8 = &.{};
+    {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        var rows = try conn.query("SELECT 'hello'::text", .{});
+        try testing.expect(rows.next());
+        text = try rows.row().get([]u8, 0);
+    }
+    try testing.expectEqualStrings("hello", text);
+    text[0] = 'H';
+    try testing.expectEqualStrings("Hello", text);
 }
 
 fn testToastedText() !void {

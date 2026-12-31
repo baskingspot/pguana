@@ -20,9 +20,7 @@ pub const Text = struct {
     datum: c.Datum,
 
     pub fn bytes(self: Text) err.Error![]const u8 {
-        var ptr: [*]const u8 = undefined;
-        const len = try guard.call(shim.pguana_text_bytes, .{ self.datum, &ptr });
-        return ptr[0..@intCast(len)];
+        return textBytes(self.datum);
     }
 };
 
@@ -31,9 +29,7 @@ pub const Bytea = struct {
     datum: c.Datum,
 
     pub fn bytes(self: Bytea) err.Error![]const u8 {
-        var ptr: [*]const u8 = undefined;
-        const len = try guard.call(shim.pguana_bytea_bytes, .{ self.datum, &ptr });
-        return ptr[0..@intCast(len)];
+        return textBytes(self.datum);
     }
 };
 
@@ -631,11 +627,11 @@ pub fn decodeArgWith(
     if (T == FnCall) return .{ .raw = fcinfo };
     const info = @typeInfo(T);
     if (info == .optional) {
-        if (shim.pguana_arg_isnull(fcinfo, idx)) return null;
+        if (shim.argIsNull(fcinfo, idx)) return null;
         const value = try decodeArgWith(info.optional.child, fcinfo, idx, Registry);
         return value;
     }
-    if (shim.pguana_arg_isnull(fcinfo, idx)) {
+    if (shim.argIsNull(fcinfo, idx)) {
         return err.raiseFmt(.null_value_not_allowed, "argument {d} is NULL", .{idx + 1});
     }
     const oid: c.Oid = if (comptime needsOid(T, Registry))
@@ -652,7 +648,7 @@ pub fn decodeArgWith(
         }
         try checkOidWith(T, oid, Registry);
     }
-    return decodeDatumWith(T, shim.pguana_arg_value(fcinfo, idx), oid, Registry);
+    return decodeDatumWith(T, shim.argValue(fcinfo, idx), oid, Registry);
 }
 
 pub fn decodeArg(comptime T: type, fcinfo: c.FunctionCallInfo, idx: c_int) err.Error!T {
@@ -766,7 +762,7 @@ fn needsGuardDecode(comptime T: type, comptime Registry: type) bool {
 fn needsGuardEncode(comptime T: type, comptime Registry: type) bool {
     if (comptime Registry.has(T)) return true;
     if (comptime isArrayType(T)) return true;
-    return T == Uuid or T == TimeTz or T == Interval or T == Name;
+    return false;
 }
 
 fn textBytes(d: c.Datum) err.Error![]const u8 {
@@ -944,15 +940,31 @@ fn encodeDatumInner(
     if (T == i64) return c.Int64GetDatum(value);
     if (T == f32) return c.Float4GetDatum(value);
     if (T == f64) return c.Float8GetDatum(value);
-    if (T == Uuid) return shim.pguana_uuid_make(&value.bytes);
+    if (T == Uuid) {
+        const datum = shim.pguana_uuid_make(&value.bytes);
+        if (datum == 0) return error.OutOfMemory;
+        return datum;
+    }
     if (T == Date) return c.Int32GetDatum(value.days);
     if (T == Time) return c.Int64GetDatum(value.micros);
-    if (T == TimeTz) return shim.pguana_timetz_make(value.time, value.zone);
+    if (T == TimeTz) {
+        const datum = shim.pguana_timetz_make(value.time, value.zone);
+        if (datum == 0) return error.OutOfMemory;
+        return datum;
+    }
     if (T == Timestamp) return c.Int64GetDatum(value.micros);
     if (T == TimestampTz) return c.Int64GetDatum(value.micros);
-    if (T == Interval) return shim.pguana_interval_make(value.time, value.day, value.month);
+    if (T == Interval) {
+        const datum = shim.pguana_interval_make(value.time, value.day, value.month);
+        if (datum == 0) return error.OutOfMemory;
+        return datum;
+    }
     if (T == Oid) return c.ObjectIdGetDatum(@intCast(value.value));
-    if (T == Name) return shim.pguana_name_make(&value.data);
+    if (T == Name) {
+        const datum = shim.pguana_name_make(&value.data);
+        if (datum == 0) return error.OutOfMemory;
+        return datum;
+    }
     if (T == Char) return c.CharGetDatum(@bitCast(value.value));
     if (T == Json or T == Jsonb or T == Numeric) return value.datum;
     if (T == Lsn) return shim.pguana_lsn_make(value.value);
@@ -1084,6 +1096,23 @@ pub fn encodeMaybeWith(
     return .{ .d = try encodeDatumWith(T, value, oid, Registry), .isnull = false };
 }
 
+fn pureScalar(comptime T: type) bool {
+    if (comptime @typeInfo(T) == .optional) return pureScalar(@typeInfo(T).optional.child);
+    return T == bool or T == i16 or T == i32 or T == i64 or T == f32 or T == f64 or
+        T == Date or T == Time or T == Timestamp or T == TimestampTz or
+        T == Oid or T == Char or T == Lsn or T == Xid;
+}
+
+fn srfNeedsScratch(kind: anytype, comptime Row: type, comptime expands: bool) bool {
+    if (comptime kind == .table or expands) {
+        inline for (@typeInfo(Row).@"struct".field_types) |ftype| {
+            if (!pureScalar(ftype)) return true;
+        }
+        return false;
+    }
+    return !pureScalar(Row);
+}
+
 fn encodeSrfWith(
     comptime T: type,
     fcinfo: c.FunctionCallInfo,
@@ -1115,27 +1144,41 @@ fn encodeSrfWith(
             .{},
         );
     }
-    const scratch = palloc.createContext("pguana srf row");
-    defer palloc.deleteContext(scratch);
+    var col_oids: [ncols]c.Oid = undefined;
+    for (0..ncols) |i| {
+        col_oids[i] = shim.pguana_srf_column_type(desc_p, @intCast(i));
+    }
+    const needs_scratch = comptime srfNeedsScratch(kind, row_type, expands_composite);
     const previous = palloc.currentContext();
-    defer _ = palloc.switchTo(previous);
+    const scratch: ?palloc.MemoryContext = if (needs_scratch)
+        palloc.createContext("pguana srf row")
+    else
+        null;
+    defer if (scratch) |ctx| palloc.deleteContext(ctx);
     var rows = value;
     defer rows.deinit();
     while (try rows.next()) |row| {
-        _ = palloc.switchTo(scratch);
+        if (needs_scratch) _ = palloc.switchTo(scratch.?);
+        defer if (needs_scratch) {
+            _ = palloc.switchTo(previous);
+            palloc.resetContext(scratch.?);
+        };
         var datums: [ncols]c.Datum = undefined;
         var nulls: [ncols]bool = undefined;
         if (comptime kind == .table or expands_composite) {
             const info = @typeInfo(row_type).@"struct";
             inline for (info.field_names, info.field_types, 0..) |fname, ftype, i| {
-                const col_oid = shim.pguana_srf_column_type(desc_p, @intCast(i));
-                const encoded = try encodeMaybeWith(ftype, @field(row, fname), col_oid, Registry);
+                const encoded = try encodeMaybeWith(
+                    ftype,
+                    @field(row, fname),
+                    col_oids[i],
+                    Registry,
+                );
                 datums[i] = encoded.d;
                 nulls[i] = encoded.isnull;
             }
         } else {
-            const col_oid = shim.pguana_srf_column_type(desc_p, 0);
-            const encoded = try encodeMaybeWith(row_type, row, col_oid, Registry);
+            const encoded = try encodeMaybeWith(row_type, row, col_oids[0], Registry);
             datums[0] = encoded.d;
             nulls[0] = encoded.isnull;
         }
@@ -1145,12 +1188,9 @@ fn encodeSrfWith(
             datums[0..],
             nulls[0..],
         });
-        _ = palloc.switchTo(previous);
-        palloc.resetContext(scratch);
     }
     return 0;
 }
-
 pub fn encodeReturnWith(
     comptime T: type,
     fcinfo: c.FunctionCallInfo,
@@ -1162,7 +1202,7 @@ pub fn encodeReturnWith(
     const info = @typeInfo(T);
     if (info == .optional) {
         if (value) |v| return encodeReturnWith(info.optional.child, fcinfo, v, Registry);
-        shim.pguana_set_isnull(fcinfo, true);
+        shim.setIsNull(fcinfo, true);
         return 0;
     }
     if (comptime needsOid(T, Registry)) {
@@ -1187,26 +1227,6 @@ pub fn encodeParam(comptime T: type, value: T) err.Error!struct { c.Datum, u8 } 
         return .{ 0, 1 };
     }
     return .{ try encodeDatum(T, value), 0 };
-}
-
-/// Encode a bind parameter with a manifest type registry, so custom types and
-/// arrays of them resolve their OIDs and codecs.
-pub fn encodeParamWith(
-    comptime T: type,
-    value: T,
-    comptime Registry: type,
-) err.Error!struct { c.Datum, u8 } {
-    const info = @typeInfo(T);
-    if (info == .optional) {
-        if (value) |v| {
-            const oid = try oidForWith(info.optional.child, Registry);
-            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
-            return .{ d, 0 };
-        }
-        return .{ 0, 1 };
-    }
-    const oid = try oidForWith(T, Registry);
-    return .{ try encodeDatumWith(T, value, oid, Registry), 0 };
 }
 
 test "Lsn formats" {

@@ -8,9 +8,17 @@ pub const Thunk = *const fn (*anyopaque) callconv(.c) c_int;
 pub extern fn pguana_magic() *const c.Pg_magic_struct;
 pub extern fn pguana_finfo() *const c.Pg_finfo_record;
 
-pub extern fn pguana_arg_value(fcinfo: c.FunctionCallInfo, i: c_int) c.Datum;
-pub extern fn pguana_arg_isnull(fcinfo: c.FunctionCallInfo, i: c_int) bool;
-pub extern fn pguana_set_isnull(fcinfo: c.FunctionCallInfo, isnull: bool) void;
+pub inline fn argValue(fcinfo: c.FunctionCallInfo, i: c_int) c.Datum {
+    return fcinfo[0].pguana_fcinfo_args()[@intCast(i)].value;
+}
+
+pub inline fn argIsNull(fcinfo: c.FunctionCallInfo, i: c_int) bool {
+    return fcinfo[0].pguana_fcinfo_args()[@intCast(i)].isnull;
+}
+
+pub inline fn setIsNull(fcinfo: c.FunctionCallInfo, isnull: bool) void {
+    fcinfo[0].isnull = isnull;
+}
 
 pub extern fn pguana_text_bytes(d: c.Datum, out: *[*]const u8) c_int;
 pub extern fn pguana_text_bytes_inline(d: c.Datum, out: *[*]const u8) c_int;
