@@ -30,7 +30,7 @@ fn init() void {
 }
 
 fn fail(message: []const u8) noreturn {
-    pguana.err.rethrow(pguana.err.raise(.raise_exception, message, .{}));
+    pguana.err.fail(.raise_exception, message, .{});
 }
 
 fn processUtilityHook(args: pguana.hooks.process_utility.Args) void {

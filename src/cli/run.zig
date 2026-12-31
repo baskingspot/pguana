@@ -165,18 +165,27 @@ pub fn ensureDevDatabase(
     const db_ident = try helpers.quoteIdent(ctx.arena, db_name);
     var client = try connectTo(ctx, dev, port, "postgres");
     defer client.deinit();
+    {
+        var existing = try client.query(ctx.gpa, "SELECT datname FROM pg_database");
+        defer existing.deinit();
+        if (existing.error_info) |*err| {
+            try wire.printError(ctx.stderr, "cannot list databases", err);
+            return error.Reported;
+        }
+        for (existing.rows) |row| {
+            if (row.len > 0) {
+                if (row[0]) |value| {
+                    if (mem.eql(u8, value, db_name)) return;
+                }
+            }
+        }
+    }
     const sql = try ctx.arena.print("CREATE DATABASE {s}", .{db_ident});
     var outcome = try client.query(ctx.gpa, sql);
     defer outcome.deinit();
     if (outcome.error_info) |*err| {
-        const duplicate = if (err.sqlstate) |state|
-            state == .duplicate_database
-        else
-            false;
-        if (!duplicate) {
-            try wire.printError(ctx.stderr, "CREATE DATABASE failed", err);
-            return error.Reported;
-        }
+        try wire.printError(ctx.stderr, "CREATE DATABASE failed", err);
+        return error.Reported;
     }
 }
 

@@ -70,6 +70,17 @@ fn recordIntoSlot(e: anyerror) void {
     shim.pguana_slot_set(@backingInt(SqlState.internal_error), z, null, null);
 }
 
+/// Record an error and raise it immediately. Use this in callbacks that return
+/// nothing, such as hooks and background worker mains.
+pub fn fail(code: SqlState, message: []const u8, options: RaiseOptions) noreturn {
+    rethrow(raise(code, message, options));
+}
+
+/// Format and raise a PostgreSQL error immediately; `code` is comptime.
+pub fn failFmt(comptime code: SqlState, comptime fmt: []const u8, args: anytype) noreturn {
+    rethrow(raiseFmt(code, fmt, args));
+}
+
 /// Re-raise the pending slot as a PostgreSQL ERROR. Does not return.
 pub fn rethrow(e: anyerror) noreturn {
     recordIntoSlot(e);

@@ -20,6 +20,7 @@ pub const conf_begin = "# >>> pguana >>>";
 pub const conf_end = "# <<< pguana <<<";
 
 pub const Dev = struct {
+    root: []const u8,
     pg: Pg,
     share: []const u8,
     lib: []const u8,
@@ -43,6 +44,7 @@ pub fn initDev(
     const arena = ctx.arena;
     const dir = try path.join(arena, &.{ root, ".pguana" });
     return .{
+        .root = root,
         .pg = pg,
         .share = share,
         .lib = lib,
@@ -75,7 +77,14 @@ pub fn devStart(ctx: *Context, dev: *const Dev) !void {
 
     const block = try configBlock(ctx.arena, dev.socket_dir, dev.port, dev.share, dev.lib);
     const conf_file = try path.join(ctx.arena, &.{ dev.data_dir, "postgresql.conf" });
-    try refreshConfig(ctx, conf_file, block, "");
+    const project_conf_path = try path.join(ctx.arena, &.{ dev.root, "postgresql.conf" });
+    const extra_conf = (try helpers.readFileIfExists(
+        ctx.arena,
+        ctx.io,
+        project_conf_path,
+        1 << 20,
+    )) orelse "";
+    try refreshConfig(ctx, conf_file, block, extra_conf);
 
     const argv = [_][]const u8{
         dev.pg_ctl, "-D", dev.data_dir, "-l", dev.log_path, "-w", "start",

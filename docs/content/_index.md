@@ -106,7 +106,7 @@ zig build run      # dev cluster in .pguana, refresh the extension, open psql
 zig build package  # stage dist/<name>-<version>/ and a tarball
 ```
 
-`zig build test` runs ordinary Zig `test` blocks and in-backend cases. `zig build run` starts a dev cluster on port 55432 with its socket under `.pguana/socket`, creates the `<name>_dev` database, and drops and recreates the extension unless `-Dkeep=true` is passed (`zig build run -Dkeep=true -- -c "SELECT greet('Zig')"`). The cluster stays running after psql exits; connect with
+`zig build test` runs ordinary Zig `test` blocks and in-backend cases. `zig build run` starts a dev cluster on port 55432 with its socket under `.pguana/socket`, creates the `<name>_dev` database, and drops and recreates the extension unless `-Dkeep=true` is passed (`zig build run -Dkeep=true -- -c "SELECT greet('Zig')"`). To add server settings to the dev cluster, put them in `postgresql.conf` at the project root; pguana appends those lines to the cluster's configuration on each start (stop and start the cluster after changing them). For example, `shared_preload_libraries = 'myext'` preloads an extension that registers a background worker or hook. The cluster stays running after psql exits; connect with
 
 ```sh
 psql -h "$PWD/.pguana/socket" -p 55432 -U postgres -d <name>_dev
@@ -226,7 +226,7 @@ if (value < 0) {
 }
 ```
 
-`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. In a callback that returns nothing, such as a hook or background worker main, use `pguana.err.fail(code, message, options)` or `pguana.err.failFmt(code, fmt, args)` instead of returning the error. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
 
 For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 
@@ -278,7 +278,13 @@ pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
 };
 ```
 
-`pguana.txn.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.txn.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began; call `snapshot.end()` to pop it.
+`pguana.txn.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.txn.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
+
+```zig
+var snapshot = pguana.txn.freshSnapshot();
+defer snapshot.end();
+const count = try conn.execRowsOne(i64, "SELECT count(*) FROM t", .{});
+```
 
 # Triggers
 
@@ -342,7 +348,7 @@ fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
 
 `process_utility.Args` exposes the hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and helpers `isTruncate`, `isSuperuser`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `isDelete`, `hasWhereClause`, and `next`. Call `.remove()` to restore the previous hook.
 
-For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. To raise a PostgreSQL error from a hook, call `pguana.err.raise` and `pguana.err.rethrow`. Fixed-size C string buffers use `pguana.print(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
+For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.err.fail(.raise_exception, "message", .{})` (or `pguana.err.rethrow(pguana.err.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a `std.mem.printSentinel(..., 0)` shorthand.
 
 # Background workers
 
@@ -382,7 +388,7 @@ fn tick() !void {
 
 `pguana.bgworker.register` takes an options struct with `name`, `worker_type` (defaults to the name), `library_name`, `function_name`, `start_time` (`.recovery_finished` or `.consistent_state`), `restart_time`, `main_arg`, `shared_memory`, `database_connection`, and `notify_pid`. The exported entry point is `pguana.bgworker.main(fn)`; the function takes no parameters or one `i32` (the `main_arg`), and returns `void` or `!void`. `pguana.bgworker.connect` unblocks signals and opens the database connection. `pguana.bgworker.wait(timeout_ms)` waits on the worker latch, handles configuration reload and pending interrupts, and resets the latch when it fires. `pguana.bgworker.sleep(microseconds)` sleeps in worker and test loops.
 
-For tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting. If a worker needs a direct PostgreSQL facility with no wrapper, `pguana.c` and `pguana.guard.call` remain available.
+The worker connects to the database named in `pguana.bgworker.connect`. In-backend test clusters use the `postgres` database; the dev cluster's extension database is `<name>_dev`, so point the worker at that database when its table lives there. For tests, `.postgresql_conf = &.{"shared_preload_libraries = 'myext'"}` supplies the cluster setting; for the dev cluster, put the same line in the project-root `postgresql.conf`. If a worker needs a direct PostgreSQL facility with no wrapper, `pguana.c` and `pguana.guard.call` remain available.
 
 # Tests and benchmarks
 
@@ -422,6 +428,20 @@ fn testGreet() !void {
 }
 ```
 
+A case transaction is rolled back, so a separate background worker cannot see rows a case inserts. Seed rows that a worker must process in `.setup` (its writes commit), then poll in the case with `freshSnapshot` and read-write helpers:
+
+```zig
+var attempts: usize = 0;
+while (attempts < 100) : (attempts += 1) {
+    var snapshot = pguana.txn.freshSnapshot();
+    defer snapshot.end();
+    const state = (try conn.execRowsOne([]const u8, "SELECT state FROM jobs WHERE id = $1", .{id})) orelse "";
+    if (std.mem.eql(u8, state, "done")) return;
+    pguana.bgworker.sleep(50_000);
+}
+return error.WorkerNeverRan;
+```
+
 A case that writes and then reads in the same transaction must use the read-write helpers, because a read-only query keeps the statement's snapshot:
 
 ```zig
@@ -431,7 +451,7 @@ const body = (try conn.execRowsOne([]const u8, "SELECT body FROM notes WHERE id 
 
 `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; Zig prints the host test summary first, then the in-backend cases print the `pguana:` summary.
 
-Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests and exits 0, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. Error output records the relative `sql/<name>.sql` path and line number from psql, so moving or renaming an error test requires refreshing its expected file. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
+Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. To add server settings for the regression cluster (for example `shared_preload_libraries = 'myext'`), create `tests/regress/postgresql.conf`; pguana appends its lines to the ephemeral cluster's configuration. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests and exits 0, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. Error output records the relative `sql/<name>.sql` path and line number from psql, so moving or renaming an error test requires refreshing its expected file. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
 
 Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
 

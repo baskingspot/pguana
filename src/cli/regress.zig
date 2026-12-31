@@ -84,17 +84,24 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const paths = try options.resolvePaths(ctx, opts, true);
     const pg = try pgconfig.resolve(ctx, paths.pg_config);
 
+    const regress_dir = try path.join(ctx.arena, &.{ paths.root, "tests", "regress" });
+    const project_conf = try path.join(ctx.arena, &.{ regress_dir, "postgresql.conf" });
+    const extra_conf = (try helpers.readFileIfExists(
+        ctx.arena,
+        ctx.io,
+        project_conf,
+        1 << 20,
+    )) orelse "";
+
     var ephemeral: cluster.Ephemeral = try .start(
         ctx,
         paths.root,
         pg,
         paths.share,
         paths.lib,
-        "",
+        extra_conf,
     );
     defer ephemeral.deinit(ctx);
-
-    const regress_dir = try path.join(ctx.arena, &.{ paths.root, "tests", "regress" });
     const sql_dir = try path.join(ctx.arena, &.{ regress_dir, "sql" });
     const expected_dir = try path.join(ctx.arena, &.{ regress_dir, "expected" });
     const setup_path = try path.join(ctx.arena, &.{ regress_dir, "setup.sql" });
