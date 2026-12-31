@@ -848,8 +848,9 @@ from the proposal above:
   `pguana.txn.subtransaction`; SPI (`prepare`, `execRows`, `borrow`,
   `pguana.param`); `pguana.raw`, `pguana.guard.call`, the allocator,
   `pguana.err`, in-backend tests, generated SQL, and the `pguana` command.
-  Aggregates, operators, casts, background workers, cursors, migrations, and
-  packaging are still the target.
+  Operators, casts, and aggregates are written in `.sql` blocks over the
+  generated functions. Background workers, cursors, migrations, and packaging
+  are still the target.
 
 ## Open questions for Matt
 

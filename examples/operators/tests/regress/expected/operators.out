@@ -1,0 +1,36 @@
+SELECT (5::bigint)::counter = (5::bigint)::counter;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT (5::bigint)::counter = (6::bigint)::counter;
+ ?column? 
+----------
+ f
+(1 row)
+
+SELECT (3::bigint)::counter < (5::bigint)::counter;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT counter_value(42::bigint::counter);
+ counter_value 
+---------------
+            42
+(1 row)
+
+SELECT counter_value((42::bigint)::counter);
+ counter_value 
+---------------
+            42
+(1 row)
+
+SELECT my_sum(x) FROM (VALUES (1::bigint), (2), (3)) AS t(x);
+ my_sum 
+--------
+      6
+(1 row)
+

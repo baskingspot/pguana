@@ -47,8 +47,10 @@ This project is incubating. It is a proof of concept: the API will change.
   through baskingspot/pg. The build helper wires it to the steps `zig build
   test`, `run`, `regress`, `start`, `stop`, `status`, and `install-pg`.
 
-Not implemented yet: aggregates, operators, casts, background workers,
-cursors, migrations, and packaging.
+Operators, casts, and aggregates are declared in `.sql` blocks over generated
+functions and custom types.
+
+Not implemented yet: background workers, cursors, migrations, and packaging.
 
 ## Requirements
 
@@ -70,9 +72,9 @@ zig build regress      # SQL regression tests from tests/regress
 Examples are the end-to-end tests: `hello` (scalars, SPI, errors),
 `strings` and `srf` (text, arrays, set-returning functions), `arrays`,
 `errors` (details, hints, panics), `custom_types` (enum, composite, base,
-alias, scalars), `spi` (queries, parameters, prepared statements,
-subtransactions), `triggers`, `hooks` (`_PG_init` hooks), and `audit` (a
-trigger plus SPI audit log).
+alias, scalars), `operators` (operator, cast, aggregate), `spi` (queries,
+parameters, prepared statements, subtransactions), `triggers`, `hooks`
+(`_PG_init` hooks), and `audit` (a trigger plus SPI audit log).
 
 ## Work on it
 
