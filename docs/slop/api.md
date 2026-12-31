@@ -41,7 +41,7 @@ Runtime:
 
 - `pguana.allocator()`, `pguana.currentContext()`, `pguana.contextAllocator(ctx)`, `pguana.MemoryContext`
 - `pguana.spi.connect()`, `pguana.spi.Error`, `pguana.param(code, value)`; a connection has `query`, `queryAs`, `exec`, `prepare`, `finish`; rows have `next`, `row`; a row has `get`, `getByName`, `borrow`, `borrowByName`
-- `pguana.err.raise()`, `pguana.err.raiseFmt()`, `pguana.err.current()`, `pguana.err.clear()`, `pguana.err.Code`, `pguana.Error`
+- `pguana.err.raise()`, `pguana.err.raiseFmt()`, `pguana.err.current()`, `pguana.err.clear()`, `pguana.Error` (SQLSTATE codes are `pg.sqlstate.SqlState`)
 - `pguana.txn.subtransaction(fn)`
 - `pguana.guard.call(f, args)`, `pguana.raw`, `pguana.pg_version` (comptime integer, `PG_VERSION_NUM`)
 - `pguana.Text.bytes()`, `pguana.Bytea.bytes()`, `pguana.encoding.isUtf8()` (true when the database encoding is UTF8)
@@ -438,10 +438,9 @@ pub fn parsePort(text: []const u8) pguana.Error!i32 {
 `pguana.err.raise` records a report (SQLSTATE, message, detail, hint) in the
 pending-error slot and returns `error.PgError`. It does not jump, so the
 function's own defers run. `pguana.err.raiseFmt` formats into the slot.
-SQLSTATE codes are `pg.sqlstate.SqlState` (`pguana.err.Code` is an alias): the
-baskingspot/pg table of every condition name, packed as five ASCII bytes.
-`.invalid_text_representation` is the enum value; `.code()` returns its five
-bytes.
+SQLSTATE codes are `pg.sqlstate.SqlState`: the baskingspot/pg table of every
+condition name, packed as five ASCII bytes. `.invalid_text_representation` is
+the enum value; `.code()` returns its five bytes.
 `pguana.Error` is `error{ PgError, OutOfMemory }`; user functions may return any
 error set. At the generated boundary:
 
