@@ -41,13 +41,13 @@ fn bgworkerLoaded() bool {
 fn init() !void {
     pguana.bgworker.requirePreload("bgworker");
     var worker: raw.BackgroundWorker = std.mem.zeroes(raw.BackgroundWorker);
-    _ = try std.mem.printSentinel(&worker.bgw_name, "{s}", .{"pguana background worker"}, 0);
-    _ = try std.mem.printSentinel(&worker.bgw_type, "{s}", .{"pguana background worker"}, 0);
+    _ = try pguana.printCString(&worker.bgw_name, "pguana background worker");
+    _ = try pguana.printCString(&worker.bgw_type, "pguana background worker");
     worker.bgw_flags = raw.BGWORKER_SHMEM_ACCESS | raw.BGWORKER_BACKEND_DATABASE_CONNECTION;
     worker.bgw_start_time = @intCast(raw.BgWorkerStart_RecoveryFinished);
     worker.bgw_restart_time = 1;
-    _ = try std.mem.printSentinel(&worker.bgw_library_name, "{s}", .{"bgworker"}, 0);
-    _ = try std.mem.printSentinel(&worker.bgw_function_name, "{s}", .{"background_worker_main"}, 0);
+    _ = try pguana.printCString(&worker.bgw_library_name, "bgworker");
+    _ = try pguana.printCString(&worker.bgw_function_name, "background_worker_main");
     worker.bgw_main_arg = raw.Int32GetDatum(42);
     worker.bgw_notify_pid = 0;
     raw.RegisterBackgroundWorker(&worker);

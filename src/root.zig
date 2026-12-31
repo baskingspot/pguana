@@ -25,6 +25,7 @@ pub const sql = ext.sql;
 pub const sqlDefault = ext.sqlDefault;
 pub const symbol = ext.symbol;
 pub const hookFn = @import("hook.zig").hookFn;
+pub const printCString = @import("cstr.zig").printCString;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;
 pub const Volatility = ext.Volatility;
@@ -94,5 +95,6 @@ test {
     _ = types;
     _ = custom;
     _ = err;
+    _ = @import("cstr.zig");
     _ = @import("sqlgen.zig");
 }
