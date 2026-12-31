@@ -395,7 +395,7 @@ pub const tests = pguana.tests(.{
 });
 ```
 
-A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL 18 cluster for the test run, creates the extension, calls `.setup` once when present, and runs each case in its own transaction. A case calls the extension through SQL with SPI:
+A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL 18 cluster for the test run, creates the extension, calls `.setup` once when present, and runs each case in its own transaction that is rolled back at the end. Cases do not see each other's writes; `.setup` runs in its own autocommit statement, so its writes persist for every case. A case calls the extension through SQL with SPI:
 
 ```zig
 fn setupOnce() !void {
@@ -422,7 +422,7 @@ const body = (try conn.execRowsOne([]const u8, "SELECT body FROM notes WHERE id 
 
 `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; Zig prints the host test summary first, then the in-backend cases print the `pguana:` summary.
 
-Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests and exits 0, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
+Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests and exits 0, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. Error output records the relative `sql/<name>.sql` path and line number from psql, so moving or renaming an error test requires refreshing its expected file. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
 
 Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
 
@@ -457,7 +457,7 @@ Upgrade scripts are ordinary PostgreSQL scripts in `sql/`, named `<name>--<old>-
 zig build install-pg -- --destdir /tmp/greeting-install
 ```
 
-`--destdir` prepends that directory to the full `pg_config` paths, so the library lands under `DIR` + `pg_config --pkglibdir` and the extension files under `DIR` + `pg_config --sharedir` + `/extension`. When the destination cannot be created or written, the command names the paths it tried and suggests `--destdir` or a writable `PG_CONFIG`.
+`--destdir` prepends that directory to the full `pg_config` paths, so the library lands under `DIR` + `pg_config --pkglibdir` and the extension files under `DIR` + `pg_config --sharedir` + `/extension`. `--destdir` may be absolute or relative to the current directory. When the destination cannot be created or written, the command names the paths it tried and suggests `--destdir` or a writable `PG_CONFIG`.
 
 # Limits
 

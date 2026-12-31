@@ -83,8 +83,12 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         return error.Reported;
     }
 
-    const pkglibdir = try helpers.applyDestdir(arena, opts.destdir, pg.pkglibdir);
-    const sharedir = try helpers.applyDestdir(arena, opts.destdir, pg.sharedir);
+    const destdir = if (opts.destdir) |value|
+        try helpers.resolveAbsolute(arena, io, value)
+    else
+        null;
+    const pkglibdir = try helpers.applyDestdir(arena, destdir, pg.pkglibdir);
+    const sharedir = try helpers.applyDestdir(arena, destdir, pg.sharedir);
     const ext_dest_dir = try path.join(arena, &.{ sharedir, "extension" });
     try ensureDir(ctx, pkglibdir);
     try ensureDir(ctx, ext_dest_dir);
