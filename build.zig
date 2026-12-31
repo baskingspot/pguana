@@ -191,6 +191,7 @@ pub fn build(b: *std.Build) !void {
     const optimize = b.standardOptimizeOption(.{});
 
     const stdx_dep = b.dependency("stdx", .{ .target = target, .optimize = optimize });
+    const pg_dep = b.dependency("pg", .{ .target = target, .optimize = optimize });
 
     // The runtime module extension code imports.
     const pguana_mod = b.addModule("pguana", .{
@@ -200,6 +201,7 @@ pub fn build(b: *std.Build) !void {
         .link_libc = true,
     });
     pguana_mod.addImport("stdx", stdx_dep.module("stdx"));
+    pguana_mod.addImport("pg", pg_dep.module("pg"));
 
     // The root package has no dependency to set up its raw bindings, so do it
     // here from the development shell's pg_config.

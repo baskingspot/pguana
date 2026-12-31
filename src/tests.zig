@@ -36,7 +36,7 @@ pub fn testCase(
         pub const call = func;
 
         pub const expect_sqlstate: ?[]const u8 = if (expect) |e|
-            (if (e.sqlstate) |s| s.sqlstate()[0..5] else null)
+            (if (e.sqlstate) |s| sqlState(s) else null)
         else
             null;
         pub const expect_message: ?[]const u8 = if (expect) |e| e.message_contains else null;
@@ -73,6 +73,12 @@ pub fn testCase(
             }
         }
     };
+}
+
+fn sqlState(comptime code: err.Code) []const u8 {
+    const wire = code.code();
+    const frozen = wire;
+    return &frozen;
 }
 
 fn Wrapper(comptime f: anytype) type {

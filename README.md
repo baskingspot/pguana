@@ -21,7 +21,8 @@ This project is incubating. It is a proof of concept: the API will change.
 - `pguana.allocator()`: a `std.mem.Allocator` over `CurrentMemoryContext`,
   using the NO_OOM palloc paths.
 - `pguana.err.raise` and `raiseFmt`: SQLSTATE, message, detail, and hint
-  carried through a Zig error return and re-raised at the boundary.
+  carried through a Zig error return and re-raised at the boundary. The code
+  type is `pg.sqlstate.SqlState` (`pguana.err.Code`).
 - `pguana.spi`: guarded connect and finish, typed bind parameters, `query`,
   `exec`, `queryAs`, `row.get`, and `row.getByName`.
 - `pguana.tests` and `pguana.case`: in-backend tests, one transaction per

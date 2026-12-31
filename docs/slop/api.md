@@ -438,10 +438,10 @@ pub fn parsePort(text: []const u8) pguana.Error!i32 {
 `pguana.err.raise` records a report (SQLSTATE, message, detail, hint) in the
 pending-error slot and returns `error.PgError`. It does not jump, so the
 function's own defers run. `pguana.err.raiseFmt` formats into the slot.
-SQLSTATE codes are a comptime enum generated from PostgreSQL's `errcodes.txt`
-and shipped by pguana for the supported majors (`pguana.err.Code`);
-`.invalid_text_representation` carries both the five-character code and the
-PostgreSQL symbol.
+SQLSTATE codes are `pg.sqlstate.SqlState` (`pguana.err.Code` is an alias): the
+baskingspot/pg table of every condition name, packed as five ASCII bytes.
+`.invalid_text_representation` is the enum value; `.code()` returns its five
+bytes.
 `pguana.Error` is `error{ PgError, OutOfMemory }`; user functions may return any
 error set. At the generated boundary:
 
