@@ -67,6 +67,12 @@ pub const tests = pguana.tests(.{
         }),
         pguana.case("allows UPDATE with WHERE", testUpdateWithWhere, .{}),
         pguana.case("allows TRUNCATE as superuser", testTruncate, .{}),
+        pguana.case("hook errors keep the boundary depth", testHookDepth, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "final error",
+            },
+        }),
     },
 });
 
@@ -104,6 +110,28 @@ fn testUpdateWithWhere() !void {
         .{},
     )).?;
     try testing.expectEqualStrings("c", value);
+}
+
+const DivZero = struct {
+    pub fn call(_: DivZero) !void {
+        return pguana.err.raise(.division_by_zero, "division by zero", .{});
+    }
+};
+
+const MissingTruncate = struct {
+    pub fn call(_: MissingTruncate) !void {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        _ = try conn.exec("TRUNCATE no_such_table_here", .{});
+    }
+};
+
+fn testHookDepth() !void {
+    try testing.expectError(error.PgError, pguana.txn.subtransaction(DivZero{}));
+    pguana.err.clear();
+    try testing.expectError(error.PgError, pguana.txn.subtransaction(MissingTruncate{}));
+    pguana.err.clear();
+    return pguana.err.raise(.raise_exception, "final error", .{});
 }
 
 fn testTruncate() !void {

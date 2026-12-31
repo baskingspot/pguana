@@ -33,6 +33,9 @@ pub const extension = pguana.extension(.{
         .wrap_current = pguana.function(wrapCurrent, .{
             .args = .{},
         }),
+        .recover_nested = pguana.function(recoverNested, .{
+            .args = .{},
+        }),
     },
 });
 
@@ -60,6 +63,31 @@ fn checkRange(value: i32) !i32 {
 
 fn causePanic() i32 {
     @panic("boom from Zig");
+}
+
+const FailNested = struct {
+    pub fn call(_: FailNested) !void {
+        return pguana.err.raise(.raise_exception, "nested subtransaction failure", .{});
+    }
+};
+
+fn recoverNested() !bool {
+    pguana.txn.subtransaction(FailNested{}) catch |e| {
+        if (e == error.OutOfMemory) return e;
+        pguana.err.clear();
+    };
+    return false;
+}
+
+fn nestedSubCleanup() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.execRowsOne(bool, "SELECT recover_nested()", .{}) catch false;
+}
+
+fn testNestedSub() !void {
+    defer nestedSubCleanup();
+    return pguana.err.raise(.raise_exception, "original survives nested subtransaction", .{});
 }
 
 fn wrapCurrent() !i32 {
@@ -137,6 +165,24 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("wraps the current error without aliasing", testWrapCurrentDetail, .{}),
+        pguana.case("original survives a nested recovered error", testNestedRecover, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "original survives nested recovery",
+            },
+        }),
+        pguana.case("original survives a nested panic", testNestedPanic, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "original survives nested panic",
+            },
+        }),
+        pguana.case("original survives a nested subtransaction clear", testNestedSub, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "original survives nested subtransaction",
+            },
+        }),
     },
 });
 
@@ -187,6 +233,28 @@ fn testNestedSuccess() !void {
 fn testNestedRaise() !void {
     defer nestedRaiseCleanup();
     return pguana.err.raise(.raise_exception, "original survives nested raise", .{});
+}
+
+fn nestedRecoverCleanup() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.execRowsOne(bool, "SELECT parse_ok('not sql')", .{}) catch false;
+}
+
+fn nestedPanicCleanup() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.execRowsOne(i32, "SELECT cause_panic()", .{}) catch 0;
+}
+
+fn testNestedRecover() !void {
+    defer nestedRecoverCleanup();
+    return pguana.err.raise(.raise_exception, "original survives nested recovery", .{});
+}
+
+fn testNestedPanic() !void {
+    defer nestedPanicCleanup();
+    return pguana.err.raise(.raise_exception, "original survives nested panic", .{});
 }
 
 fn testWrapCurrentDetail() !void {

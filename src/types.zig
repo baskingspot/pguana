@@ -950,7 +950,13 @@ fn decodeArrayWith(
     const E = @typeInfo(T).pointer.child;
     const optional_elem = comptime @typeInfo(E) == .optional;
     const Elem = if (optional_elem) @typeInfo(E).optional.child else E;
-    const elm_oid = if (comptime Registry.has(Elem))
+    const actual_elm_oid = if (array_oid != 0)
+        shim.pguana_array_element_type(array_oid)
+    else
+        0;
+    const elm_oid = if (actual_elm_oid != 0)
+        actual_elm_oid
+    else if (comptime Registry.has(Elem))
         shim.pguana_array_element_type(array_oid)
     else
         oidFor(Elem);

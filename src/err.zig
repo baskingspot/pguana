@@ -109,6 +109,7 @@ pub fn current() Report {
 
 pub fn clear() void {
     if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) return;
+    if (shim.pguana_slot_is_outer()) return;
     shim.pguana_slot_clear();
 }
 

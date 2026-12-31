@@ -587,16 +587,23 @@ void pguana_set_poisoned(bool value) { pguana_poisoned = value; }
 void pguana_clear_all_flags(void) {
     pguana_poisoned = false;
     pguana_cancel_pending = false;
-    pguana_slot_propagating = false;
+    if (!pguana_slot_live || pguana_slot_owner_depth == pguana_boundary_depth) {
+        pguana_slot_propagating = false;
+    }
 }
 
 void pguana_mark_handled(void) {
-    pguana_slot_propagating = false;
+    if (pguana_slot_owner_depth == pguana_boundary_depth) {
+        pguana_slot_propagating = false;
+    }
+}
+
+bool pguana_slot_is_outer(void) {
+    return pguana_slot_live && pguana_slot_owner_depth < pguana_boundary_depth;
 }
 
 bool pguana_outer_error_propagating(void) {
-    return pguana_slot_live && pguana_slot_propagating &&
-        pguana_slot_owner_depth < pguana_boundary_depth;
+    return pguana_slot_is_outer() && pguana_slot_propagating;
 }
 
 void pguana_boundary_enter(void) {
@@ -658,6 +665,7 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     sigjmp_buf *prev_stack = PG_exception_stack;
     ErrorContextCallback *prev_context = error_context_stack;
     MemoryContext prev_mc = CurrentMemoryContext;
+    uint64_t prev_boundary_depth = pguana_boundary_depth;
     sigjmp_buf local;
 
     if (sigsetjmp(local, 0) == 0) {
@@ -666,12 +674,14 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
         PG_exception_stack = prev_stack;
         error_context_stack = prev_context;
         CurrentMemoryContext = prev_mc;
+        pguana_boundary_depth = prev_boundary_depth;
         return status;
     }
 
     PG_exception_stack = prev_stack;
     error_context_stack = prev_context;
     MemoryContextSwitchTo(prev_mc);
+    pguana_boundary_depth = prev_boundary_depth;
 
     bool had_pending = (pguana_slot_live && pguana_slot_propagating) ||
         pguana_cancel_pending;
@@ -704,6 +714,9 @@ bool pguana_can_raise(void) {
 
 void pguana_panic(const char *message) {
     if (pguana_can_raise()) {
+        if (pguana_outer_error_propagating()) {
+            pguana_raise_slot();
+        }
         pguana_free_saved_error();
         pguana_slot_store(
             MAKE_SQLSTATE('X', 'X', '0', '0', '0'),
