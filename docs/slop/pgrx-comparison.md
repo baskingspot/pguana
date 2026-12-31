@@ -1,39 +1,39 @@
 # pg_strict: C, pgrx, and pguana comparison
 
-Date: 2026-12-31. Target: `spa5k/pg_strict` 1.1.0 at commit `190145c`
-(pgrx 0.20.1), ported to pguana (at `7f305ca`) on PostgreSQL 18.7, aarch64
-Linux (ARM Neoverse-V3, 8 cores). The C baseline is a clean implementation of
-the same SQL surface, hook, and GUCs in 550 lines (plus 93 lines of handwritten
-SQL). The pgrx tree is unmodified upstream (`src/*.rs` is 482 lines excluding
-`src/tests/`); the pguana port is 387 lines including its in-backend tests (~290
-lines of implementation).
+Date: 2026-12-31. Target: `spa5k/pg_strict` 1.1.0 at commit
+`190145cc8d3c06a6b57fd625ae452eb1861cffc4` (pgrx 0.20.1), ported to pguana (at
+`7f305ca`) on PostgreSQL 18.7, aarch64 Linux (ARM Neoverse-V3, 8 cores). The C
+baseline implements the same SQL surface, hook, and GUCs in 550 lines (plus 93
+lines of handwritten SQL). The pgrx tree is unmodified upstream (`src/*.rs` is
+482 lines excluding `src/tests/`); the pguana port is 387 lines including its
+in-backend tests (~290 lines of implementation).
+
+Runnable harness, C and pguana ports, pinned upstream fetch script, and raw
+evidence are preserved in `docs/research/pg-strict/`.
 
 ## Method
 
-`bench_driver.so` is a small C extension loaded beside each implementation. It
-resolves `fmgr_info` once per query, switches into a child `AllocSetContext`
-that resets every 256 (`bench_call0`) or 64 (`bench_call1_text`,
-`bench_call2_text`) iterations so allocations stay in L1/L2 cache instead of
-growing unboundedly, and calls `FunctionCallInvoke` in a tight loop timed with
-`CLOCK_THREAD_CPUTIME_ID` (excluding OS scheduler preemption).
+`bench_driver.so` resolves `fmgr_info` once per query, switches into a child
+`AllocSetContext` that resets every 256 (`bench_call0`) or 64
+(`bench_call1_text`, `bench_call2_text`) iterations, and calls
+`FunctionCallInvoke` in a tight loop timed with `CLOCK_THREAD_CPUTIME_ID`.
 `bench_spi_query` runs `SPI_execute` + `SPI_freetuptable` in a loop under two
 cases: `SELECT 1` with GUCs at default (`off`) and `UPDATE pg_strict_bench SET
 a = 1 WHERE id = 1` (0 matching rows) with `pg_strict.require_where_on_update =
 'on'`, alongside a no-extension cluster (`none`) so PostgreSQL's own SPI cost is
-visible. The config benchmark uses `EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON)`
-over `generate_series(1, 50000) g, LATERAL pg_strict_config()`.
+visible.
 
-All clusters start under `setarch aarch64 -R` (ASLR disabled) to avoid
-per-postmaster branch-predictor/layout swings observed on Neoverse-V3. Every
-benchmark warms up before timing, then runs 10 interleaved rounds rotating
-implementation order (`none`, `c`, `pgrx`, `pguana`) each round. All three
-extensions are built in release mode: C with `gcc -O3`, pgrx with its `release`
-profile (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`), and pguana with
+All clusters start under `setarch aarch64 -R` (ASLR disabled) to remove
+per-postmaster layout swings observed on Neoverse-V3. Every benchmark warms up
+before timing, then runs 10 interleaved rounds rotating implementation order
+(`none`, `c`, `pgrx`, `pguana`) each round. All three extensions are built in
+release mode: C with `gcc -O3`, pgrx with its upstream `release` profile
+(`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`), and pguana with
 `zig build -Doptimize=ReleaseFast` (which strips non-debug libraries
 automatically).
 
 Values are medians (with interquartile range) in nanoseconds per call across 10
-interleaved rounds:
+interleaved rounds (from `docs/research/pg-strict/results/results-2026-12-31.json`):
 
 | Benchmark | No ext (ns) | C (ns) | pgrx (ns) | pguana (ns) | pguana / C | pguana / pgrx |
 |---|---:|---:|---:|---:|---:|---:|
@@ -42,7 +42,6 @@ interleaved rounds:
 | `pg_strict_check_where_clause(text, text)` | — | 446.1 (IQR 0.52) | 543.1 (IQR 1.28) | 458.9 (IQR 0.43) | 1.03 | 0.84 |
 | `bench_spi_query("SELECT 1")` (hook off) | 1657.6 (IQR 10.5) | 1659.4 (IQR 8.5) | 1671.4 (IQR 7.0) | 1660.4 (IQR 11.4) | 1.00 | 0.99 |
 | `bench_spi_query("UPDATE ... WHERE")` (hook on) | 6853.1 (IQR 46.5) | 6848.2 (IQR 52.8) | 6871.3 (IQR 42.5) | 6891.1 (IQR 43.6) | 1.01 | 1.00 |
-| `pg_strict_config()` SRF (`LATERAL`, 50k calls) | — | 159.8 (IQR 3.4) | 159.7 (IQR 11.1) | 158.9 (IQR 2.7) | 0.99 | 0.99 |
 
 The SQL-level checks match across all three implementations:
 `pg_strict_version()` returns `1.1.0`, and `pg_strict_check_where_clause`
@@ -50,31 +49,41 @@ returns `f`, `t`, `f` for missing WHERE, valid WHERE, and invalid SQL. Both C
 and pguana perform the same zero-allocation ASCII-trimmed case-insensitive
 `stmt_type` check and embedded-NUL scan on `query`.
 
-### Interpreting the numbers
+### Dropped SRF row (`LATERAL pg_strict_config()`)
 
-- **0-argument wrapper (`pg_strict_version()`):** pguana sits 0.66 ns above C
-  (6.48 ns vs 5.82 ns) and is 2.7x faster than pgrx (17.76 ns). The gap against
-  pgrx is architectural: pgrx's `#[pg_guard]` wraps every `#[pg_extern]` entry
-  in `sigsetjmp` plus `std::panic::catch_unwind`, whereas pguana catches Zig
-  panics through a custom panic handler and skips `sigsetjmp` on infallible
-  datum conversions.
-- **Parse-heavy functions (`validate_update`, `check_where_clause`):** pguana
-  is within 2–3% of C (+8.6 ns and +12.8 ns) and 14–16% faster than unmodified
-  upstream pgrx. Part of pgrx's +80–97 ns gap over C comes from `#[pg_guard]`,
-  and part comes from upstream `spa5k/pg_strict`'s Rust idioms rather than pgrx
-  itself: `&str` runs UTF-8 validation on every `text` argument, `QueryAnalyzer`
-  allocates a `CString` and a `Vec<ParsedStmt>` on the Rust heap per call, and
-  `parse_operation` allocates a lowercased `String` for `stmt_type`.
-- **Hooks under SPI (`SELECT 1` hook off, `UPDATE ... WHERE` hook on):** With
-  the hook off, C (+1.8 ns) and pguana (+2.8 ns) are within noise of the
-  no-extension baseline while pgrx adds ~14 ns (consistent with `#[pg_guard]`
-  on the hook entry). With the hook enabled on an `UPDATE ... WHERE`, all three
-  sit within the ~45 ns (~0.7%) IQR of PostgreSQL's own statement cost.
-- **SRF (`pg_strict_config()`):** All three land at ~159–160 ns because
-  `LATERAL` execution is dominated by PostgreSQL's `generate_series`, nested
-  loop, and tuplestore overhead. Note that upstream pgrx allocates 6 `String`s
-  and a `Vec` per call instead of returning `(&'static str, ...)`, while pguana
-  creates and deletes a per-call scratch `AllocSetContext` for non-scalar rows.
+An earlier version of this comparison included
+`SELECT count(*) FROM generate_series(1, 50000) g, LATERAL pg_strict_config()`.
+Checking `EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON)` showed that PostgreSQL
+reversed the join order on all three implementations because
+`pg_strict_config()` has no reference to `g`:
+
+```text
+-> Function Scan on pg_strict_config  (actual rows=2.00 loops=1)
+-> Function Scan on generate_series g (actual rows=50000.00 loops=2)
+```
+
+`pg_strict_config()` executed once per query rather than 50,000 times, so that
+row measured `generate_series` and aggregation rather than SRF throughput. It
+is dropped from the table; the three captured plans are preserved in
+`docs/research/pg-strict/results/lateral-explain-2026-12-31.txt`.
+
+### Observed source differences (unprofiled attribution)
+
+The timings above compare unmodified upstream `spa5k/pg_strict` against clean
+C and pguana implementations of the same SQL surface. They do not isolate
+framework overhead from upstream implementation choices; no per-instruction
+profile of the pgrx binary was collected to attribute the delta between pgrx
+and C/pguana. Observable source differences include:
+
+- Upstream `spa5k/pg_strict` uses `#[pg_extern]` and `#[pg_guard]` with
+  `&str` parameters, `CString::new`, a `Vec<ParsedStmt>` in `QueryAnalyzer`,
+  and `stmt_type.trim().to_ascii_lowercase()` on `check_where_clause`.
+- Both the C baseline and pguana port walk the `pg_parse_query` list directly
+  without an intermediate vector, borrow `text` bytes without UTF-8 validation,
+  and compare `stmt_type` in place.
+- In `bench_spi_query("UPDATE ... WHERE")` with the hook enabled, all three
+  implementations sit within the ~45 ns (~0.7%) IQR of the no-extension
+  PostgreSQL baseline.
 
 ## Build, size, and ergonomics
 
@@ -91,18 +100,18 @@ and pguana perform the same zero-allocation ASCII-trimmed case-insensitive
 | Tests | external SQL | pgrx test framework | in-backend `pguana.tests` + regress |
 
 pguana's cold build from an empty Zig global cache compiles `translate-c` and
-`arocc` once (~92 s, comparable to pgrx's cold compile of `pgrx-bindgen`,
-`serde`, and `pgrx`). Once the toolchain/dependency cache is warm, editing
+`arocc` once (~92.3 s, comparable to pgrx's cold compile of `pgrx-bindgen`,
+`serde`, and `pgrx`). Once the toolchain and dependency cache is warm, editing
 extension source and rebuilding in release mode takes 15.1 s for pguana versus
 89.8 s for pgrx (whose upstream `Cargo.toml` enables `lto = "fat"` and
 `codegen-units = 1`). Non-debug pguana libraries are stripped automatically by
 `build.zig`, producing a 61.7 KB `.so`.
 
-## Profiling pass history
+## Profiling pass history (pguana)
 
 An earlier pguana build ran `pg_strict_version()` at ~16.6 ns due to five shim
 calls plus a `sigsetjmp` frame per call. Two optimization passes brought it to
-0.66 ns above C:
+6.48 ns (0.66 ns above C's 5.82 ns):
 
 1. Pure datum conversions skip the guard; only custom registry codecs, arrays,
    and TOASTed/compressed text take a `guard.callCatch` frame. Inline text
@@ -119,11 +128,3 @@ flags cleared for libclang. pguana needs Zig and `pg_config`, with no separate
 toolchain state. The pguana port added `guard.callRecoverable` (in
 `src/guard.zig`, covered by `examples/errors`) so `pg_strict_check_where_clause`
 can catch parse errors without poisoning the transaction.
-
-## Reproduction artifacts
-
-The comparison workspace is outside the repository at
-`/tmp/pguana-compare/`: `c-baseline/`, `pgrx-pg_strict/`,
-`pg_strict-pguana/`, and `bench/run.py`. Raw 10-round samples and quantiles are
-in `bench/results.json`. The workspace is disposable; the SQL surface and method
-above are sufficient to recreate it.

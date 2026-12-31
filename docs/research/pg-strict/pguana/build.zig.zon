@@ -1,0 +1,16 @@
+.{
+    .name = .pg_strict,
+    .version = "1.1.0",
+    .fingerprint = 0x775cb1ec106541b,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .pguana = .{
+            .path = "../../../..",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

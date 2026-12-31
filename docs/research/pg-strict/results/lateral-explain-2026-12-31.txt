@@ -1,0 +1,40 @@
+Query:
+  EXPLAIN (ANALYZE, TIMING OFF, SUMMARY ON)
+  SELECT count(*) FROM generate_series(1, 50000) g, LATERAL pg_strict_config();
+
+Captured on 2026-12-31 on PostgreSQL 18.7 against all three extensions.
+Because pg_strict_config() has no correlation reference to g, the planner
+reversed the join order and executed pg_strict_config() once (loops=1) while
+scanning generate_series(1, 50000) twice (loops=2). The `config_srf` row in
+results-2026-12-31.json therefore does not measure 50,000 SRF calls and is
+excluded from reported comparisons.
+
+=== c ===
+Aggregate  (cost=1125010.01..1125010.02 rows=1 width=8) (actual rows=1.00 loops=1)
+  ->  Nested Loop  (cost=0.01..1000010.01 rows=50000000 width=0) (actual rows=100000.00 loops=1)
+        ->  Function Scan on pg_strict_config  (cost=0.00..10.00 rows=1000 width=0) (actual rows=2.00 loops=1)
+        ->  Function Scan on generate_series g  (cost=0.00..500.00 rows=50000 width=0) (actual rows=50000.00 loops=2)
+Planning:
+  Buffers: shared hit=3
+Planning Time: 0.069 ms
+Execution Time: 8.293 ms
+
+=== pgrx ===
+Aggregate  (cost=1125010.01..1125010.02 rows=1 width=8) (actual rows=1.00 loops=1)
+  ->  Nested Loop  (cost=0.01..1000010.01 rows=50000000 width=0) (actual rows=100000.00 loops=1)
+        ->  Function Scan on pg_strict_config  (cost=0.00..10.00 rows=1000 width=0) (actual rows=2.00 loops=1)
+        ->  Function Scan on generate_series g  (cost=0.00..500.00 rows=50000 width=0) (actual rows=50000.00 loops=2)
+Planning:
+  Buffers: shared hit=3
+Planning Time: 0.077 ms
+Execution Time: 8.242 ms
+
+=== pguana ===
+Aggregate  (cost=1125010.01..1125010.02 rows=1 width=8) (actual rows=1.00 loops=1)
+  ->  Nested Loop  (cost=0.01..1000010.01 rows=50000000 width=0) (actual rows=100000.00 loops=1)
+        ->  Function Scan on pg_strict_config  (cost=0.00..10.00 rows=1000 width=0) (actual rows=2.00 loops=1)
+        ->  Function Scan on generate_series g  (cost=0.00..500.00 rows=50000 width=0) (actual rows=50000.00 loops=2)
+Planning:
+  Buffers: shared hit=3
+Planning Time: 0.067 ms
+Execution Time: 7.980 ms

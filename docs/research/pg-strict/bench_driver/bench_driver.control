@@ -1,0 +1,6 @@
+comment = 'C benchmark driver extension for pg_strict comparison'
+default_version = '0.1.0'
+module_pathname = '$libdir/bench_driver'
+relocatable = false
+superuser = true
+trusted = false

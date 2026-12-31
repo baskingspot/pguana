@@ -1,0 +1,48 @@
+Date: 2026-12-31
+Host: Linux launchpad 7.3.10 #1-NixOS SMP PREEMPT Sat Dec 19 12:51:56 UTC 2026 aarch64 GNU/Linux
+CPU: ARM Neoverse-V3, 8 cores (1 socket, 1 thread/core; L1d 512 KiB, L1i 512 KiB, L2 16 MiB, L3 48 MiB)
+
+Revisions:
+  pguana:          7f305ca (core: use const pointer receivers for non-mutating methods)
+  spa5k/pg_strict: 190145cc8d3c06a6b57fd625ae452eb1861cffc4 (v1.1.0, pgrx 0.20.1)
+
+Toolchains:
+  PostgreSQL:  18.7 (compiled by clang 23.1.7, 64-bit)
+  Zig:         0.17.1
+  GCC:         16.2.0
+  rustc:       1.99.1 (58cf8f9c3 2026-10-13)
+  cargo:       1.99.0 (5f94df478 2026-08-27)
+  cargo-pgrx:  0.20.1
+  clang:       21.1.8 (for pgrx-c-macros / libclang)
+
+Build flags:
+  C:       gcc -O3 -fPIC -shared -Wall -Wextra -Wno-unused-parameter -I$(pg_config --includedir-server)
+  pgrx:    cargo pgrx package --pg-config "$PG_CONFIG" --no-default-features --features pg18
+           (upstream Cargo.toml release profile: opt-level = 3, lto = "fat", codegen-units = 1, panic = "unwind")
+  pguana:  zig build -Doptimize=ReleaseFast (build.zig sets .strip = options.optimize != .debug)
+
+Artifact sizes (bytes):
+  C pg_strict.so:      73368 unstripped, 67768 stripped (.text 14792, .data 872, .bss 32)
+  pguana pg_strict.so: 61656 stripped by default (.text 55693, .data 3256, .bss 3584)
+  pgrx pg_strict.so:   3667272 unstripped, 2233576 stripped (.text 2114874, .data 55656, .bss 432)
+
+Build timings (seconds, same host):
+  Cold compile (warm package cache, empty build cache):
+    C (pg_strict.c only):                     0.31 s
+    pguana (incl. translate-c + arocc):       92.26 s
+    pgrx (clean target/, fat LTO):            105-108 s (two runs: 105 s, 108 s)
+  Source-edit release rebuild (edit 1 string literal, warm deps/toolchain cache):
+    C (pg_strict.c only):                     0.31 s
+    pguana (-Doptimize=ReleaseFast):          15.09 s
+    pgrx (fat LTO):                           89.77 s
+
+Harness settings for results-2026-12-31.json:
+  ASLR:   disabled via `setarch aarch64 -R` on pg_ctl start
+  Clock:  CLOCK_THREAD_CPUTIME_ID inside bench_driver.c
+  Memory: bench_driver.c uses a child AllocSetContext reset every 256 (bench_call0)
+          or 64 (bench_call1_text, bench_call2_text) iterations; bench_spi_query
+          calls SPI_freetuptable(SPI_tuptable) on each iteration.
+  Rounds: 10 interleaved rounds rotating cluster order each round after warm-up.
+  Note:   results-2026-12-31.json still contains a `config_srf` key from the run,
+          which is excluded from reported tables because EXPLAIN (ANALYZE) showed
+          pg_strict_config() executed with loops=1 (see lateral-explain-2026-12-31.txt).
