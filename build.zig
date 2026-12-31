@@ -315,8 +315,15 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     b.getInstallStep().dependOn(&sql_install.step);
 
     // Upgrade scripts: every file in sql/ is installed beside the control
-    // file, where PostgreSQL looks for <name>--<old>--<new>.sql.
-    const sql_dir = std.Io.Dir.cwd().access(b.graph.io, "sql", .{});
+    // file, where PostgreSQL looks for <name>--<old>--<new>.sql. The access
+    // check resolves against the project root, not the caller's cwd.
+    const project_root = b.root.root_dir.path orelse ".";
+    const sql_dir = std.Io.Dir.cwd().access(
+        b.graph.io,
+        b.fmt("{s}/sql", .{project_root}),
+        .{},
+    );
+    var upgrade_step: ?*std.Build.Step = null;
     if (sql_dir) |_| {
         const upgrade_install = b.addInstallDirectory(.{
             .source_dir = b.path("sql"),
@@ -324,6 +331,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
             .install_subdir = "",
         });
         b.getInstallStep().dependOn(&upgrade_install.step);
+        upgrade_step = &upgrade_install.step;
     } else |_| {}
 
     // Test build: separate library and SQL under zig-out/test.
@@ -438,6 +446,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     run_cmd.step.dependOn(&lib_install.step);
     run_cmd.step.dependOn(&control_install.step);
     run_cmd.step.dependOn(&sql_install.step);
+    if (upgrade_step) |step| run_cmd.step.dependOn(step);
     run_step.dependOn(&run_cmd.step);
 
     {
@@ -489,6 +498,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     regress_cmd.step.dependOn(&lib_install.step);
     regress_cmd.step.dependOn(&control_install.step);
     regress_cmd.step.dependOn(&sql_install.step);
+    if (upgrade_step) |step| regress_cmd.step.dependOn(step);
     regress_step.dependOn(&regress_cmd.step);
 
     const package_step = b.step("package", "Stage dist/<name>-<version> and a tarball of it");
@@ -505,6 +515,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     package_cmd.step.dependOn(&lib_install.step);
     package_cmd.step.dependOn(&control_install.step);
     package_cmd.step.dependOn(&sql_install.step);
+    if (upgrade_step) |step| package_cmd.step.dependOn(step);
     package_step.dependOn(&package_cmd.step);
 
     const install_pg_step = b.step("install-pg", "Copy the extension into the pg_config install");
@@ -521,5 +532,6 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     install_cmd.step.dependOn(&lib_install.step);
     install_cmd.step.dependOn(&control_install.step);
     install_cmd.step.dependOn(&sql_install.step);
+    if (upgrade_step) |step| install_cmd.step.dependOn(step);
     install_pg_step.dependOn(&install_cmd.step);
 }
