@@ -309,6 +309,16 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
     };
 }
 
+// ziglint-ignore: Z005 -- the public API name is pguana.symbol, see docs/slop/api.md
+/// Declare an extra C symbol exported from the extension library, for
+/// callbacks PostgreSQL looks up by name (a background worker main, a hook).
+/// The function is only analyzed when the library is built.
+pub fn symbol(comptime impl: anytype) type {
+    return struct {
+        pub const call = impl;
+    };
+}
+
 fn magicFunc() callconv(.c) *const raw.Pg_magic_struct {
     return shim.pguana_magic();
 }
@@ -407,6 +417,14 @@ pub fn extension(comptime manifest: anytype) type {
                     for (info.field_names) |key| {
                         const Desc = @field(funcs, key);
                         Desc.exportSymbolsWith(key, Registry);
+                    }
+                }
+                if (@hasField(@TypeOf(manifest), "exports")) {
+                    const ex = manifest.exports;
+                    const info = @typeInfo(@TypeOf(ex)).@"struct";
+                    for (info.field_names) |sym| {
+                        const Sym = @field(ex, sym);
+                        @export(&Sym.call, .{ .name = sym });
                     }
                 }
                 if (@hasField(@TypeOf(manifest), "init")) {
