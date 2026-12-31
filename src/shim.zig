@@ -54,6 +54,8 @@ pub extern fn pguana_type_input_text(
     len: c_int,
 ) c.Datum;
 
+pub extern fn pguana_type_oid(name: [*]const u8, len: c_int) c.Oid;
+
 pub extern fn pguana_fn_arg_type(fcinfo: c.FunctionCallInfo, argnum: c_int) c.Oid;
 pub extern fn pguana_fn_ret_type(fcinfo: c.FunctionCallInfo) c.Oid;
 pub extern fn pguana_array_element_type(array_oid: c.Oid) c.Oid;

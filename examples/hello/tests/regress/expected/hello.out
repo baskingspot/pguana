@@ -28,6 +28,18 @@ SELECT spi_count('banana', 'a');
          3
 (1 row)
 
+SELECT maybe_greet(NULL);
+  maybe_greet   
+----------------
+ Hello, nobody!
+(1 row)
+
+SELECT maybe_greet('Zig');
+ maybe_greet 
+-------------
+ Hello, Zig!
+(1 row)
+
 ALTER EXTENSION hello UPDATE TO '0.1.1';
 SELECT hello_upgraded();
  hello_upgraded 

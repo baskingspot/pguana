@@ -20,6 +20,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
+#include "parser/parse_type.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -211,6 +212,18 @@ Oid pguana_fn_ret_type(FunctionCallInfo fcinfo) {
 
 Oid pguana_array_element_type(Oid array_oid) {
     return get_element_type(array_oid);
+}
+
+/* Resolve a SQL type name (possibly schema-qualified) to its OID. */
+Oid pguana_type_oid(const char *name, int len) {
+    char *buf = (char *) palloc((size_t) len + 1);
+    memcpy(buf, name, (size_t) len);
+    buf[len] = '\0';
+    Oid oid = InvalidOid;
+    int32 typmod = -1;
+    parseTypeString(buf, &oid, &typmod, NULL);
+    pfree(buf);
+    return oid;
 }
 
 /* --- composite datums -------------------------------------------------- */

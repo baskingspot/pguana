@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 
 const c = @import("pguana_c");
 
+const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const mem = @import("mem.zig");
@@ -141,362 +142,420 @@ fn oidForKind(kind: ParamKind) c.Oid {
     });
 }
 
-pub const Conn = struct {
-    finished: bool,
-    caller_context: c.MemoryContext,
+pub fn Conn(comptime Registry: type) type {
+    return struct {
+        const Self = @This();
 
-    pub fn finish(self: *Conn) void {
-        if (self.finished) return;
-        self.finished = true;
-        // ziglint-ignore: Z026 -- cleanup drops SPI_finish errors; the caller error wins
-        _ = guard.call(c.SPI_finish, .{}) catch {};
-    }
+        finished: bool,
+        caller_context: c.MemoryContext,
 
-    /// Execute a read-write statement that returns no rows (DML, DDL,
-    /// utility) and return the number of rows affected.
-    pub fn exec(self: *Conn, sql: []const u8, params: anytype) Error!u64 {
-        _ = self;
-        const status = try execute(sql, params, false);
-        try checkStatus("SPI exec", status);
-        return c.SPI_processed;
-    }
-
-    /// Execute a read-write statement and return a cursor over its result
-    /// rows. Use this for `INSERT ... RETURNING` and locking selects.
-    pub fn execRows(self: *Conn, sql: []const u8, params: anytype) Error!Rows {
-        const status = try execute(sql, params, false);
-        return makeRows("SPI execRows", status, self.caller_context);
-    }
-
-    /// Execute a read-only query and return a cursor over the result.
-    pub fn query(self: *Conn, sql: []const u8, params: anytype) Error!Rows {
-        const status = try execute(sql, params, true);
-        return makeRows("SPI query", status, self.caller_context);
-    }
-
-    /// Run a read-only query and return the first column of its first row,
-    /// copied into the memory context that was current before `connect`.
-    /// Returns null when the query returns no rows; a NULL column raises
-    /// unless `T` is optional.
-    pub fn queryOne(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error!One(T) {
-        var rows = try self.query(sql, params);
-        return firstValue(T, &rows);
-    }
-
-    /// Run a read-write query and return the first column of its first row,
-    /// copied into the memory context that was current before `connect`.
-    /// Use this instead of `queryOne` when the query must see rows written
-    /// earlier in the same backend call.
-    pub fn execRowsOne(
-        self: *Conn,
-        comptime T: type,
-        sql: []const u8,
-        params: anytype,
-    ) Error!One(T) {
-        var rows = try self.execRows(sql, params);
-        return firstValue(T, &rows);
-    }
-
-    /// Run a read-only query and copy its rows into a slice of `T`, matching
-    /// struct fields to result columns by name. The rows live in the memory
-    /// context that was current before `connect`.
-    pub fn queryAs(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error![]T {
-        var rows = try self.query(sql, params);
-        return collectRows(T, &rows, mem.contextAllocator(self.caller_context));
-    }
-
-    /// Run a read-write query and copy its rows into a slice of `T`, matching
-    /// struct fields to result columns by name. Use this instead of `queryAs`
-    /// when the query must see rows written earlier in the same backend call.
-    pub fn execRowsAs(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error![]T {
-        var rows = try self.execRows(sql, params);
-        return collectRows(T, &rows, mem.contextAllocator(self.caller_context));
-    }
-
-    /// Open a read-only cursor over a query. Fetch rows in batches with
-    /// `Cursor.fetch`, and release the portal with `Cursor.close` or by
-    /// finishing the connection.
-    pub fn openCursor(self: *Conn, sql: []const u8, params: anytype) Error!Cursor {
-        const info = @typeInfo(@TypeOf(params));
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("pguana: SPI parameters must be a tuple");
+        pub fn finish(self: *Self) void {
+            if (self.finished) return;
+            self.finished = true;
+            // ziglint-ignore: Z026 -- cleanup drops SPI_finish errors; the caller error wins
+            _ = guard.call(c.SPI_finish, .{}) catch {};
         }
-        const n = info.@"struct".field_names.len;
-        var values: [n]c.Datum = undefined;
-        var type_oids: [n]c.Oid = undefined;
-        var nulls: [n]u8 = undefined;
-        try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
-        const gpa = mem.allocator;
-        const sql_z = try gpa.dupeSentinel(u8, sql, 0);
-        const portal = try guard.call(c.SPI_cursor_open_with_args, .{
-            null,
-            sql_z.ptr,
-            @intCast(n),
-            if (n == 0) null else type_oids[0..].ptr,
-            if (n == 0) null else values[0..].ptr,
-            if (n == 0) null else nulls[0..].ptr,
-            true,
-            0,
-        });
-        if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
-        return .{
-            .portal = portal,
-            .closed = false,
-            .caller_context = self.caller_context,
-        };
-    }
 
-    /// Prepare a reusable plan. `arg_types` is a tuple of Zig types or
-    /// `ParamKind` values, for example `.{ []const u8, i64 }` or `.{ .text }`.
-    /// The plan lives in the SPI connection and is freed by `finish` or by
-    /// `Stmt.free`.
-    pub fn prepare(self: *Conn, sql: []const u8, comptime arg_types: anytype) Error!Stmt {
-        const info = @typeInfo(@TypeOf(arg_types));
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("pguana: prepare argument types must be a tuple");
+        /// Execute a read-write statement that returns no rows (DML, DDL,
+        /// utility) and return the number of rows affected.
+        pub fn exec(self: *Self, sql: []const u8, params: anytype) Error!u64 {
+            _ = self;
+            const status = try execute(Registry, sql, params, false);
+            try checkStatus("SPI exec", status);
+            return c.SPI_processed;
         }
-        const n = info.@"struct".field_names.len;
-        var oids: [n]c.Oid = undefined;
-        inline for (info.@"struct".field_names, 0..) |fname, i| {
-            const item = @field(arg_types, fname);
-            if (@TypeOf(item) == type) {
-                oids[i] = types.oidFor(item);
-            } else if (@TypeOf(item) == ParamKind) {
-                oids[i] = oidForKind(item);
-            } else {
-                @compileError(
-                    "pguana: prepare argument types must be Zig types " ++
-                        "or pguana.spi.ParamKind values",
-                );
+
+        /// Execute a read-write statement and return a cursor over its result
+        /// rows. Use this for `INSERT ... RETURNING` and locking selects.
+        pub fn execRows(
+            self: *Self,
+            sql: []const u8,
+            params: anytype,
+        ) Error!Self {
+            const status = try execute(Registry, sql, params, false);
+            return makeRows(Registry, "SPI execRows", status, self.caller_context);
+        }
+
+        /// Execute a read-only query and return a cursor over the result.
+        pub fn query(
+            self: *Self,
+            sql: []const u8,
+            params: anytype,
+        ) Error!Self {
+            const status = try execute(Registry, sql, params, true);
+            return makeRows(Registry, "SPI query", status, self.caller_context);
+        }
+
+        /// Run a read-only query and return the first column of its first row,
+        /// copied into the memory context that was current before `connect`.
+        /// Returns null when the query returns no rows; a NULL column raises
+        /// unless `T` is optional.
+        pub fn queryOne(
+            self: *Self,
+            comptime T: type,
+            sql: []const u8,
+            params: anytype,
+        ) Error!One(T) {
+            var rows = try self.query(sql, params);
+            return firstValue(Registry, T, &rows);
+        }
+
+        /// Run a read-write query and return the first column of its first row,
+        /// copied into the memory context that was current before `connect`.
+        /// Use this instead of `queryOne` when the query must see rows written
+        /// earlier in the same backend call.
+        pub fn execRowsOne(
+            self: *Self,
+            comptime T: type,
+            sql: []const u8,
+            params: anytype,
+        ) Error!One(T) {
+            var rows = try self.execRows(sql, params);
+            return firstValue(Registry, T, &rows);
+        }
+
+        /// Run a read-only query and copy its rows into a slice of `T`, matching
+        /// struct fields to result columns by name. The rows live in the memory
+        /// context that was current before `connect`.
+        pub fn queryAs(
+            self: *Self,
+            comptime T: type,
+            sql: []const u8,
+            params: anytype,
+        ) Error![]T {
+            var rows = try self.query(sql, params);
+            return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
+        }
+
+        /// Run a read-write query and copy its rows into a slice of `T`, matching
+        /// struct fields to result columns by name. Use this instead of `queryAs`
+        /// when the query must see rows written earlier in the same backend call.
+        pub fn execRowsAs(
+            self: *Self,
+            comptime T: type,
+            sql: []const u8,
+            params: anytype,
+        ) Error![]T {
+            var rows = try self.execRows(sql, params);
+            return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
+        }
+
+        /// Open a read-only cursor over a query. Fetch rows in batches with
+        /// `Cursor.fetch`, and release the portal with `Cursor.close` or by
+        /// finishing the connection.
+        pub fn openCursor(
+            self: *Self,
+            sql: []const u8,
+            params: anytype,
+        ) Error!Cursor(Registry) {
+            const info = @typeInfo(@TypeOf(params));
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("pguana: SPI parameters must be a tuple");
             }
+            const n = info.@"struct".field_names.len;
+            var values: [n]c.Datum = undefined;
+            var type_oids: [n]c.Oid = undefined;
+            var nulls: [n]u8 = undefined;
+            try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
+            const gpa = mem.allocator;
+            const sql_z = try gpa.dupeSentinel(u8, sql, 0);
+            const portal = try guard.call(c.SPI_cursor_open_with_args, .{
+                null,
+                sql_z.ptr,
+                @intCast(n),
+                if (n == 0) null else type_oids[0..].ptr,
+                if (n == 0) null else values[0..].ptr,
+                if (n == 0) null else nulls[0..].ptr,
+                true,
+                0,
+            });
+            if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
+            return .{
+                .portal = portal,
+                .closed = false,
+                .caller_context = self.caller_context,
+            };
         }
-        const gpa = mem.allocator;
-        const sql_z = try gpa.dupeSentinel(u8, sql, 0);
-        const plan = try guard.call(c.SPI_prepare, .{
-            sql_z.ptr,
-            @intCast(n),
-            if (n == 0) null else oids[0..].ptr,
-        });
-        if (plan == null) return spiStatusError("SPI_prepare", c.SPI_result);
-        return .{
-            .plan = plan,
-            .freed = false,
-            .nargs = n,
-            .caller_context = self.caller_context,
-        };
-    }
-};
 
-/// A cursor over a query result opened with `Conn.openCursor`.
-pub const Cursor = struct {
-    portal: c.Portal,
-    closed: bool,
-    caller_context: c.MemoryContext,
-
-    /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
-    /// rows. The rows live until the next fetch or until the cursor closes.
-    pub fn fetch(self: *Cursor, count: usize) Error!Rows {
-        try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
-        return .{
-            .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
-            .count = @intCast(c.SPI_processed),
-            .index = 0,
-            .caller_context = self.caller_context,
-        };
-    }
-
-    pub fn close(self: *Cursor) void {
-        if (self.closed) return;
-        self.closed = true;
-        // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
-        _ = guard.call(c.SPI_cursor_close, .{self.portal}) catch {};
-    }
-};
-
-/// A prepared SPI plan. Execute it with `query`, `queryAs`, or `exec`; free
-/// it with `free`, or let the owning connection's `finish` drop it.
-pub const Stmt = struct {
-    plan: c.SPIPlanPtr,
-    freed: bool,
-    nargs: usize,
-    caller_context: c.MemoryContext,
-
-    pub fn free(self: *Stmt) void {
-        if (self.freed) return;
-        self.freed = true;
-        if (self.plan == null) return;
-        // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
-        _ = guard.call(c.SPI_freeplan, .{self.plan}) catch {};
-    }
-
-    /// Execute the plan read-write and return the number of rows affected.
-    pub fn exec(self: *Stmt, params: anytype) Error!u64 {
-        const status = try self.run(params, false);
-        try checkStatus("SPI statement exec", status);
-        return c.SPI_processed;
-    }
-
-    /// Execute the plan read-write and return a cursor over its result rows.
-    pub fn query(self: *Stmt, params: anytype) Error!Rows {
-        const status = try self.run(params, false);
-        return makeRows("SPI statement query", status, self.caller_context);
-    }
-
-    /// Execute the plan read-write and return the first column of its first
-    /// row, copied into the memory context that was current before `connect`.
-    /// Returns null when the plan returns no rows; a NULL column raises unless
-    /// `T` is optional.
-    pub fn queryOne(self: *Stmt, comptime T: type, params: anytype) Error!One(T) {
-        var rows = try self.query(params);
-        return firstValue(T, &rows);
-    }
-
-    /// Execute the plan read-write and collect the rows into a slice of `T`,
-    /// matching struct fields to columns by name.
-    pub fn queryAs(self: *Stmt, comptime T: type, params: anytype) Error![]T {
-        var rows = try self.query(params);
-        return collectRows(T, &rows, mem.contextAllocator(self.caller_context));
-    }
-
-    fn run(self: *Stmt, params: anytype, read_only: bool) Error!c_int {
-        const info = @typeInfo(@TypeOf(params));
-        if (info != .@"struct" or !info.@"struct".is_tuple) {
-            @compileError("pguana: SPI parameters must be a tuple");
-        }
-        const n = info.@"struct".field_names.len;
-        if (n != self.nargs) {
-            return err.raiseFmt(
-                .invalid_parameter_value,
-                "prepared statement expects {d} parameter(s), got {d}",
-                .{ self.nargs, n },
-            );
-        }
-        var values: [n]c.Datum = undefined;
-        var type_oids: [n]c.Oid = undefined;
-        var nulls: [n]u8 = undefined;
-        try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
-        if (n > 0) {
-            inline for (0..n) |i| {
-                const expected = try guard.call(c.SPI_getargtypeid, .{ self.plan, @intCast(i) });
-                if (expected != type_oids[i]) {
-                    return err.raiseFmt(
-                        .datatype_mismatch,
-                        "prepared statement parameter {d} has type OID {d}, got OID {d}",
-                        .{ i + 1, expected, type_oids[i] },
+        /// Prepare a reusable plan. `arg_types` is a tuple of Zig types or
+        /// `ParamKind` values, for example `.{ []const u8, i64 }` or `.{ .text }`.
+        /// The plan lives in the SPI connection and is freed by `finish` or by
+        /// `Stmt.free`.
+        pub fn prepare(
+            self: *Self,
+            sql: []const u8,
+            comptime arg_types: anytype,
+        ) Error!Stmt(Registry) {
+            const info = @typeInfo(@TypeOf(arg_types));
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("pguana: prepare argument types must be a tuple");
+            }
+            const n = info.@"struct".field_names.len;
+            var oids: [n]c.Oid = undefined;
+            inline for (info.@"struct".field_names, 0..) |fname, i| {
+                const item = @field(arg_types, fname);
+                if (@TypeOf(item) == type) {
+                    oids[i] = try types.oidForWith(item, Registry);
+                } else if (@TypeOf(item) == ParamKind) {
+                    oids[i] = oidForKind(item);
+                } else {
+                    @compileError(
+                        "pguana: prepare argument types must be Zig types " ++
+                            "or pguana.spi.ParamKind values",
                     );
                 }
             }
+            const gpa = mem.allocator;
+            const sql_z = try gpa.dupeSentinel(u8, sql, 0);
+            const plan = try guard.call(c.SPI_prepare, .{
+                sql_z.ptr,
+                @intCast(n),
+                if (n == 0) null else oids[0..].ptr,
+            });
+            if (plan == null) return spiStatusError("SPI_prepare", c.SPI_result);
+            return .{
+                .plan = plan,
+                .freed = false,
+                .nargs = n,
+                .caller_context = self.caller_context,
+            };
         }
-        return guard.call(c.SPI_execute_plan, .{
-            self.plan,
-            if (n == 0) null else values[0..].ptr,
-            if (n == 0) null else nulls[0..].ptr,
-            read_only,
-            0,
-        });
-    }
-};
+    };
+}
+
+/// A cursor over a query result opened with `Conn.openCursor`.
+pub fn Cursor(comptime Registry: type) type {
+    return struct {
+        portal: c.Portal,
+        closed: bool,
+        caller_context: c.MemoryContext,
+
+        /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
+        /// rows. The rows live until the next fetch or until the cursor closes.
+        pub fn fetch(self: *Cursor(Registry), count: usize) Error!Self {
+            try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
+            return .{
+                .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
+                .count = @intCast(c.SPI_processed),
+                .index = 0,
+                .caller_context = self.caller_context,
+            };
+        }
+
+        pub fn close(self: *Cursor(Registry)) void {
+            if (self.closed) return;
+            self.closed = true;
+            // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
+            _ = guard.call(c.SPI_cursor_close, .{self.portal}) catch {};
+        }
+    };
+}
+
+/// A prepared SPI plan. Execute it with `query`, `queryAs`, or `exec`; free
+/// it with `free`, or let the owning connection's `finish` drop it.
+pub fn Stmt(comptime Registry: type) type {
+    return struct {
+        plan: c.SPIPlanPtr,
+        freed: bool,
+        nargs: usize,
+        caller_context: c.MemoryContext,
+
+        pub fn free(self: *Stmt(Registry)) void {
+            if (self.freed) return;
+            self.freed = true;
+            if (self.plan == null) return;
+            // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
+            _ = guard.call(c.SPI_freeplan, .{self.plan}) catch {};
+        }
+
+        /// Execute the plan read-write and return the number of rows affected.
+        pub fn exec(self: *Stmt(Registry), params: anytype) Error!u64 {
+            const status = try self.run(params, false);
+            try checkStatus("SPI statement exec", status);
+            return c.SPI_processed;
+        }
+
+        /// Execute the plan read-write and return a cursor over its result rows.
+        pub fn query(self: *Stmt(Registry), params: anytype) Error!Self {
+            const status = try self.run(params, false);
+            return makeRows(Registry, "SPI statement query", status, self.caller_context);
+        }
+
+        /// Execute the plan read-write and return the first column of its first
+        /// row, copied into the memory context that was current before `connect`.
+        /// Returns null when the plan returns no rows; a NULL column raises unless
+        /// `T` is optional.
+        pub fn queryOne(self: *Stmt(Registry), comptime T: type, params: anytype) Error!One(T) {
+            var rows = try self.query(params);
+            return firstValue(Registry, T, &rows);
+        }
+
+        /// Execute the plan read-write and collect the rows into a slice of `T`,
+        /// matching struct fields to columns by name.
+        pub fn queryAs(self: *Stmt(Registry), comptime T: type, params: anytype) Error![]T {
+            var rows = try self.query(params);
+            return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
+        }
+
+        fn run(self: *Stmt(Registry), params: anytype, read_only: bool) Error!c_int {
+            const info = @typeInfo(@TypeOf(params));
+            if (info != .@"struct" or !info.@"struct".is_tuple) {
+                @compileError("pguana: SPI parameters must be a tuple");
+            }
+            const n = info.@"struct".field_names.len;
+            if (n != self.nargs) {
+                return err.raiseFmt(
+                    .invalid_parameter_value,
+                    "prepared statement expects {d} parameter(s), got {d}",
+                    .{ self.nargs, n },
+                );
+            }
+            var values: [n]c.Datum = undefined;
+            var type_oids: [n]c.Oid = undefined;
+            var nulls: [n]u8 = undefined;
+            try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
+            if (n > 0) {
+                inline for (0..n) |i| {
+                    const expected = try guard.call(c.SPI_getargtypeid, .{
+                        self.plan,
+                        @intCast(i),
+                    });
+                    if (expected != type_oids[i]) {
+                        return err.raiseFmt(
+                            .datatype_mismatch,
+                            "prepared statement parameter {d} has type OID {d}, got OID {d}",
+                            .{ i + 1, expected, type_oids[i] },
+                        );
+                    }
+                }
+            }
+            return guard.call(c.SPI_execute_plan, .{
+                self.plan,
+                if (n == 0) null else values[0..].ptr,
+                if (n == 0) null else nulls[0..].ptr,
+                read_only,
+                0,
+            });
+        }
+    };
+}
 
 fn One(comptime T: type) type {
     return if (@typeInfo(T) == .optional) T else ?T;
 }
 
-fn firstValue(comptime T: type, rows: *Rows) Error!One(T) {
+fn firstValue(comptime Registry: type, comptime T: type, rows: *Rows(Registry)) Error!One(T) {
     if (!rows.next()) return null;
     const value = try rows.row().get(T, 0);
     return value;
 }
 
-pub fn connect() Error!Conn {
+pub fn connect() Error!Conn(custom.Empty) {
+    return connectWith(custom.Empty);
+}
+
+/// Start SPI with a manifest type registry, for custom types, arrays of them,
+/// and rows that decode custom types. Use `connect()` when only built-in types
+/// are involved.
+pub fn connectWith(comptime Registry: type) Error!Conn(Registry) {
     const saved_context = c.CurrentMemoryContext;
     const status = try guard.call(c.SPI_connect, .{});
     if (status != c.SPI_OK_CONNECT) return spiStatusError("SPI_connect", status);
     return .{ .finished = false, .caller_context = saved_context };
 }
 
-pub const Rows = struct {
-    table: ?*c.SPITupleTable,
-    count: usize,
-    index: usize,
-    caller_context: c.MemoryContext,
+pub fn Rows(comptime Registry: type) type {
+    return struct {
+        const Self = @This();
 
-    pub fn next(self: *Rows) bool {
-        if (self.index >= self.count) return false;
-        self.index += 1;
-        return true;
-    }
+        table: ?*c.SPITupleTable,
+        count: usize,
+        index: usize,
+        caller_context: c.MemoryContext,
 
-    pub fn row(self: *Rows) Row {
-        return .{
-            .table = self.table,
-            .index = self.index - 1,
-            .caller_context = self.caller_context,
-        };
-    }
-};
-
-pub const Row = struct {
-    table: ?*c.SPITupleTable,
-    index: usize,
-    caller_context: c.MemoryContext,
-
-    /// Copy a 0-based column. Scalar values are returned by value; text,
-    /// bytea, arrays, and `Text`/`Bytea` values are copied into the memory
-    /// context that was current before `connect`, so they outlive the
-    /// connection. A NULL column raises unless `T` is optional.
-    pub fn get(self: Row, comptime T: type, col: usize) Error!T {
-        const borrowed = try self.borrow(T, col);
-        const gpa = mem.contextAllocator(self.caller_context);
-        return copyInto(T, borrowed, self.caller_context, gpa);
-    }
-
-    /// Copy a column by name into the memory context that was current before
-    /// `connect`.
-    pub fn getByName(self: Row, comptime T: type, name: []const u8) Error!T {
-        return self.get(T, try self.findColumn(name));
-    }
-
-    /// Read a 0-based column without copying. A slice points into SPI memory
-    /// and is valid only until the next SPI execution on the connection or
-    /// `finish`; copy it with `get` to keep it longer.
-    pub fn borrow(self: Row, comptime T: type, col: usize) Error!T {
-        const table = self.table orelse {
-            return err.raise(.internal_error, "row has no SPI result table", .{});
-        };
-        const tuple = table.vals[self.index];
-        const desc = table.tupdesc;
-        var isnull = false;
-        const datum = try guard.call(c.SPI_getbinval, .{
-            tuple,
-            desc,
-            @intCast(col + 1),
-            &isnull,
-        });
-        return decodeColumn(T, datum, isnull);
-    }
-
-    /// Borrow a column by name; same lifetime as `borrow`.
-    pub fn borrowByName(self: Row, comptime T: type, name: []const u8) Error!T {
-        return self.borrow(T, try self.findColumn(name));
-    }
-
-    fn findColumn(self: Row, name: []const u8) Error!usize {
-        const table = self.table orelse {
-            return err.raise(.internal_error, "row has no SPI result table", .{});
-        };
-        const desc = table.tupdesc;
-        const natts: usize = @intCast(desc[0].natts);
-        var i: usize = 0;
-        while (i < natts) : (i += 1) {
-            const fname = try guard.call(c.SPI_fname, .{ desc, @intCast(i + 1) });
-            if (fname == null) continue;
-            if (std.mem.eql(u8, std.mem.span(fname), name)) return i;
+        pub fn next(self: *Self) bool {
+            if (self.index >= self.count) return false;
+            self.index += 1;
+            return true;
         }
-        var buf: [128]u8 = undefined;
-        const message = std.mem.print(&buf, "no column named {s}", .{name}) catch "no such column";
-        return err.raise(.undefined_column, message, .{});
-    }
-};
+
+        pub fn row(self: *Self) Row(Registry) {
+            return .{
+                .table = self.table,
+                .index = self.index - 1,
+                .caller_context = self.caller_context,
+            };
+        }
+    };
+}
+
+pub fn Row(comptime Registry: type) type {
+    return struct {
+        table: ?*c.SPITupleTable,
+        index: usize,
+        caller_context: c.MemoryContext,
+
+        /// Copy a 0-based column. Scalar values are returned by value; text,
+        /// bytea, arrays, and `Text`/`Bytea` values are copied into the memory
+        /// context that was current before `connect`, so they outlive the
+        /// connection. A NULL column raises unless `T` is optional.
+        pub fn get(self: Row(Registry), comptime T: type, col: usize) Error!T {
+            const borrowed = try self.borrow(T, col);
+            const gpa = mem.contextAllocator(self.caller_context);
+            return copyInto(T, borrowed, self.caller_context, gpa);
+        }
+
+        /// Copy a column by name into the memory context that was current before
+        /// `connect`.
+        pub fn getByName(self: Row(Registry), comptime T: type, name: []const u8) Error!T {
+            return self.get(T, try self.findColumn(name));
+        }
+
+        /// Read a 0-based column without copying. A slice points into SPI memory
+        /// and is valid only until the next SPI execution on the connection or
+        /// `finish`; copy it with `get` to keep it longer.
+        pub fn borrow(self: Row(Registry), comptime T: type, col: usize) Error!T {
+            const table = self.table orelse {
+                return err.raise(.internal_error, "row has no SPI result table", .{});
+            };
+            const tuple = table.vals[self.index];
+            const desc = table.tupdesc;
+            var isnull = false;
+            const datum = try guard.call(c.SPI_getbinval, .{
+                tuple,
+                desc,
+                @intCast(col + 1),
+                &isnull,
+            });
+            const attr = c.TupleDescAttr(desc, @intCast(col));
+            const column_oid: c.Oid = if (attr == null) 0 else attr.*.atttypid;
+            return decodeColumn(Registry, T, datum, isnull, column_oid);
+        }
+
+        /// Borrow a column by name; same lifetime as `borrow`.
+        pub fn borrowByName(self: Row(Registry), comptime T: type, name: []const u8) Error!T {
+            return self.borrow(T, try self.findColumn(name));
+        }
+
+        fn findColumn(self: Row(Registry), name: []const u8) Error!usize {
+            const table = self.table orelse {
+                return err.raise(.internal_error, "row has no SPI result table", .{});
+            };
+            const desc = table.tupdesc;
+            const natts: usize = @intCast(desc[0].natts);
+            var i: usize = 0;
+            while (i < natts) : (i += 1) {
+                const fname = try guard.call(c.SPI_fname, .{ desc, @intCast(i + 1) });
+                if (fname == null) continue;
+                if (std.mem.eql(u8, std.mem.span(fname), name)) return i;
+            }
+            var buf: [128]u8 = undefined;
+            const message = std.mem.print(&buf, "no column named {s}", .{name}) catch
+                "no such column";
+            return err.raise(.undefined_column, message, .{});
+        }
+    };
+}
 
 fn copyInto(
     comptime T: type,
@@ -549,24 +608,31 @@ fn copyBytes(
     return datum;
 }
 
-fn decodeColumn(comptime T: type, datum: c.Datum, isnull: bool) Error!T {
+fn decodeColumn(
+    comptime Registry: type,
+    comptime T: type,
+    datum: c.Datum,
+    isnull: bool,
+    oid: c.Oid,
+) Error!T {
     const info = @typeInfo(T);
     if (info == .optional) {
         if (isnull) return null;
-        const value = try decodeColumn(info.optional.child, datum, false);
+        const value = try decodeColumn(Registry, info.optional.child, datum, false, oid);
         return value;
     }
     if (isnull) {
         return err.raise(.null_value_not_allowed, "column is NULL", .{});
     }
-    return types.decodeDatum(T, datum);
+    return types.decodeDatumWith(T, datum, oid, Registry);
 }
 
 fn makeRows(
+    comptime Registry: type,
     comptime what: []const u8,
     status: c_int,
     caller_context: c.MemoryContext,
-) Error!Rows {
+) Error!Self {
     try checkStatus(what, status);
     return .{
         .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
@@ -576,7 +642,12 @@ fn makeRows(
     };
 }
 
-fn collectRows(comptime T: type, rows: *Rows, gpa: Allocator) Error![]T {
+fn collectRows(
+    comptime Registry: type,
+    comptime T: type,
+    rows: *Self,
+    gpa: Allocator,
+) Error![]T {
     const info = @typeInfo(T);
     if (info != .@"struct") @compileError("pguana: queryAs expects a struct row type");
     var list: std.ArrayList(T) = .empty;
@@ -593,6 +664,7 @@ fn collectRows(comptime T: type, rows: *Rows, gpa: Allocator) Error![]T {
 }
 
 fn encodeArgs(
+    comptime Registry: type,
     params: anytype,
     values: []c.Datum,
     type_oids: []c.Oid,
@@ -603,11 +675,17 @@ fn encodeArgs(
         @compileError("pguana: SPI parameters must be a tuple");
     }
     inline for (info.@"struct".field_names, 0..) |fname, i| {
-        try encodeArg(@field(params, fname), &values[i], &type_oids[i], &nulls[i]);
+        try encodeArg(Registry, @field(params, fname), &values[i], &type_oids[i], &nulls[i]);
     }
 }
 
-fn encodeArg(value: anytype, value_out: *c.Datum, oid_out: *c.Oid, null_out: *u8) Error!void {
+fn encodeArg(
+    comptime Registry: type,
+    value: anytype,
+    value_out: *c.Datum,
+    oid_out: *c.Oid,
+    null_out: *u8,
+) Error!void {
     const T = @TypeOf(value);
     if (T == Param) {
         value_out.* = value.datum;
@@ -623,9 +701,9 @@ fn encodeArg(value: anytype, value_out: *c.Datum, oid_out: *c.Oid, null_out: *u8
         null_out.* = if (encoded[1] != 0) 'n' else ' ';
         return;
     }
-    const encoded = try types.encodeParam(T, value);
+    const encoded = try types.encodeParamWith(T, value, Registry);
     value_out.* = encoded[0];
-    oid_out.* = types.oidFor(T);
+    oid_out.* = try types.oidForWith(T, Registry);
     null_out.* = if (encoded[1] != 0) 'n' else ' ';
 }
 
@@ -638,7 +716,7 @@ fn isStringLiteral(comptime T: type) bool {
     return @typeInfo(p.child).array.child == u8;
 }
 
-fn execute(sql: []const u8, params: anytype, read_only: bool) Error!c_int {
+fn execute(comptime Registry: type, sql: []const u8, params: anytype, read_only: bool) Error!c_int {
     const info = @typeInfo(@TypeOf(params));
     if (info != .@"struct" or !info.@"struct".is_tuple) {
         @compileError("pguana: SPI parameters must be a tuple");
@@ -647,7 +725,7 @@ fn execute(sql: []const u8, params: anytype, read_only: bool) Error!c_int {
     var values: [n]c.Datum = undefined;
     var type_oids: [n]c.Oid = undefined;
     var nulls: [n]u8 = undefined;
-    try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
+    try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
 
     const gpa = mem.allocator;
     const sql_z = try gpa.dupeSentinel(u8, sql, 0);

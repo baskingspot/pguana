@@ -69,6 +69,12 @@ pub const extension = pguana.extension(.{
             .format = Ipv4.format,
         }),
     },
+    .sql = .{
+        pguana.sql(
+            "CREATE TABLE mood_notes (mood mood NOT NULL, note text);",
+            .{ .name = "mood_notes", .bootstrap = true },
+        ),
+    },
     .functions = .{
         .mood_up = pguana.function(moodUp, .{
             .args = .{"mood"},
@@ -312,6 +318,7 @@ pub const tests = pguana.tests(.{
         pguana.case("round trips custom types through SQL", testSqlRoundTrip, .{}),
         pguana.case("binds scalar parameters through SPI", testScalarParams, .{}),
         pguana.case("parses an alias value", testIp4, .{}),
+        pguana.case("binds custom types through SPI", testSpiCustomTypes, .{}),
     },
 });
 
@@ -385,6 +392,37 @@ fn testIp4() !void {
     const parsed: Ipv4 = try .parse("192.168.1.7/32");
     try testing.expectEqual(@as(u8, 192), parsed.octets[0]);
     try testing.expectEqual(@as(u8, 7), parsed.octets[3]);
+}
+
+fn testSpiCustomTypes() !void {
+    var conn = try pguana.spi.connectWith(extension.Registry);
+    defer conn.finish();
+    const mood = (try conn.queryOne(Mood, "SELECT $1::mood", .{Mood.ok})).?;
+    try testing.expectEqual(Mood.ok, mood);
+    const point = (try conn.queryOne(
+        Point,
+        "SELECT $1::point2d",
+        .{Point{ .x = 1.5, .y = 2.5 }},
+    )).?;
+    try testing.expectEqual(@as(f64, 1.5), point.x);
+    const tag = (try conn.queryOne(
+        Tag,
+        "SELECT $1::tag",
+        .{Tag{ .raw = 0x0102030405060708 }},
+    )).?;
+    try testing.expectEqual(@as(u64, 0x0102030405060708), tag.raw);
+    const ip = (try conn.queryOne(
+        Ipv4,
+        "SELECT $1::inet",
+        .{try Ipv4.parse("192.168.1.7/32")},
+    )).?;
+    try testing.expectEqual(@as(u8, 192), ip.octets[0]);
+    _ = try conn.exec("INSERT INTO mood_notes (mood, note) VALUES ($1, $2)", .{
+        Mood.happy,
+        "hi",
+    });
+    const count = (try conn.execRowsOne(i64, "SELECT count(*) FROM mood_notes", .{})).?;
+    try testing.expectEqual(@as(i64, 1), count);
 }
 
 fn testScalarParams() !void {

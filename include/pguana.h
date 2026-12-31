@@ -33,6 +33,7 @@
 #include "utils/wait_classes.h"
 #include "utils/wait_event.h"
 #include "parser/analyze.h"
+#include "parser/parse_type.h"
 #include "tcop/utility.h"
 #include "utils/array.h"
 #include "utils/builtins.h"

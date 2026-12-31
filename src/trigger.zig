@@ -256,6 +256,14 @@ pub const TriggerTuple = struct {
         return mem.span(@as([*:0]const u8, @ptrCast(value)));
     }
 
+    /// Return a new tuple with a named column set to NULL.
+    pub fn setNullByName(self: TriggerTuple, name: []const u8) !TriggerTuple {
+        const col = self.findColumn(name) orelse {
+            return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
+        };
+        return self.setNull(col);
+    }
+
     /// Find the 0-based column index for a name.
     pub fn findColumn(self: TriggerTuple, name: []const u8) ?usize {
         var i: usize = 0;

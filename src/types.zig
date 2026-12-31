@@ -8,6 +8,7 @@ const c = @import("pguana_c");
 
 const custom = @import("custom.zig");
 const err = @import("err.zig");
+const guard = @import("guard.zig");
 const palloc = @import("mem.zig");
 const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
@@ -506,6 +507,26 @@ pub fn oidFor(comptime T: type) c.Oid {
     @compileError("pguana: no parameter OID for " ++ @typeName(T));
 }
 
+/// The SQL type OID for `T`, resolving manifest custom types by their SQL
+/// name through the catalog.
+pub fn oidForWith(comptime T: type, comptime Registry: type) err.Error!c.Oid {
+    if (comptime Registry.has(T)) {
+        const name = comptime Registry.sqlName(T);
+        return guard.call(shim.pguana_type_oid, .{ name.ptr, @intCast(name.len) });
+    }
+    const info = @typeInfo(T);
+    if (info == .optional) return oidForWith(info.optional.child, Registry);
+    if (info == .pointer and info.pointer.size == .slice and info.pointer.child != u8) {
+        const child = info.pointer.child;
+        const elem = if (@typeInfo(child) == .optional)
+            @typeInfo(child).optional.child
+        else
+            child;
+        return shim.pguana_array_oid(try oidForWith(elem, Registry));
+    }
+    return oidFor(T);
+}
+
 fn needsOid(comptime T: type, comptime Registry: type) bool {
     if (comptime Registry.has(T)) return true;
     if (T == AnyElement or T == AnyArray) return true;
@@ -536,7 +557,8 @@ pub fn decodeArgWith(
     const info = @typeInfo(T);
     if (info == .optional) {
         if (shim.pguana_arg_isnull(fcinfo, idx)) return null;
-        return decodeArgWith(info.optional.child, fcinfo, idx, Registry);
+        const value = try decodeArgWith(info.optional.child, fcinfo, idx, Registry);
+        return value;
     }
     if (shim.pguana_arg_isnull(fcinfo, idx)) {
         var buf: [64]u8 = undefined;
@@ -868,4 +890,24 @@ pub fn encodeParam(comptime T: type, value: T) err.Error!struct { c.Datum, u8 } 
         return .{ 0, 1 };
     }
     return .{ try encodeDatum(T, value), 0 };
+}
+
+/// Encode a bind parameter with a manifest type registry, so custom types and
+/// arrays of them resolve their OIDs and codecs.
+pub fn encodeParamWith(
+    comptime T: type,
+    value: T,
+    comptime Registry: type,
+) err.Error!struct { c.Datum, u8 } {
+    const info = @typeInfo(T);
+    if (info == .optional) {
+        if (value) |v| {
+            const oid = try oidForWith(info.optional.child, Registry);
+            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
+            return .{ d, 0 };
+        }
+        return .{ 0, 1 };
+    }
+    const oid = try oidForWith(T, Registry);
+    return .{ try encodeDatumWith(T, value, oid, Registry), 0 };
 }

@@ -31,6 +31,11 @@ pub const extension = pguana.extension(.{
         .spi_port = pguana.function(spiPort, .{
             .args = .{},
         }),
+        .maybe_greet = pguana.function(maybeGreet, .{
+            .args = .{"name"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
     },
 });
 
@@ -84,6 +89,11 @@ fn spiPort() !i32 {
     )) orelse 0;
 }
 
+fn maybeGreet(name: ?[]const u8) ![]const u8 {
+    const who = name orelse return "Hello, nobody!";
+    return pguana.allocator.print("Hello, {s}!", .{who});
+}
+
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("greets by name", testGreets, .{}),
@@ -91,6 +101,7 @@ pub const tests = pguana.tests(.{
         pguana.case("counts chars", testCountChars, .{}),
         pguana.case("runs SPI", testSpi, .{}),
         pguana.case("queries by column name", testQueryAs, .{}),
+        pguana.case("accepts a nullable argument", testMaybeGreet, .{}),
         pguana.case("rejects negative", testBoom, .{
             .expect_error = .{
                 .sqlstate = .numeric_value_out_of_range,
@@ -135,6 +146,11 @@ fn testQueryAs() !void {
     );
     try testing.expectEqual(@as(usize, 2), rows.len);
     try testing.expectEqualStrings("data_directory", rows[0].name);
+}
+
+fn testMaybeGreet() !void {
+    try testing.expectEqualStrings("Hello, nobody!", try maybeGreet(null));
+    try testing.expectEqualStrings("Hello, Zig!", try maybeGreet("Zig"));
 }
 
 fn testBadTarget() !void {

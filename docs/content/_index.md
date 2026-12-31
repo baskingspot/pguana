@@ -77,7 +77,7 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
-The `.fingerprint` line and the `.pguana` dependency are added by the first `zig build schema` run and `zig fetch` described under [Install](#install); the manifest stays valid Zig if you fill them in first. Declare the extension in `src/root.zig`:
+Zig reports the required `.fingerprint` value on the first `zig build schema` run; add it by hand, then run `zig fetch` to add `.dependencies.pguana` as described under [Install](#install). Declare the extension in `src/root.zig`:
 
 ```zig
 const pguana = @import("pguana");
@@ -167,6 +167,19 @@ Function parameters and results use ordinary Zig types:
 - `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read built-in types with `.get(T)` or `.as(T)`, and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`.
 - `pguana.SetOf(T)` returns `SETOF T`; `pguana.Table(Row)` returns `TABLE (...)` with column names from the struct fields. Both accept `.fromSlice` or `.iterate`.
 
+`pguana.Table(Row)` returns a table with columns from the row struct; nullable fields become nullable columns:
+
+```zig
+const NoteRow = struct { id: i64, note: ?[]const u8 };
+
+fn notes() !pguana.Table(NoteRow) {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rows = try conn.queryAs(NoteRow, "SELECT id, note FROM notes ORDER BY id", .{});
+    return .fromSlice(rows);
+}
+```
+
 `pguana.allocator` is a `std.mem.Allocator` over the current PostgreSQL memory context, using the NO_OOM palloc paths. Allocations returned from SQL functions live until the context resets; the allocator also supports `free`.
 
 ## Custom types
@@ -185,7 +198,19 @@ const Point = struct { x: f64, y: f64 };
 },
 ```
 
-Enums and composites get generated DDL. A base type provides `encode(value, allocator) ![]u8` and `decode(bytes) !T`. An alias maps a Zig type to an existing SQL type with parse/format functions. Custom types work as scalars and as array elements; the wrapper resolves their runtime type OIDs from the catalog.
+Enums and composites get generated DDL. A base type provides `encode(value, allocator) ![]u8` and `decode(bytes) !T`. An alias maps a Zig type to an existing SQL type with parse/format functions. Custom types work as function parameters, results, and array elements; the wrapper resolves their runtime type OIDs from the catalog.
+
+The extension type exposes its manifest type registry as `extension.Registry`. `pguana.spi.connect()` handles built-in types; use `pguana.spi.connectWith(extension.Registry)` when SPI parameters or rows use custom types:
+
+```zig
+var conn = try pguana.spi.connectWith(extension.Registry);
+defer conn.finish();
+const mood = (try conn.queryOne(Mood, "SELECT $1::mood", .{Mood.ok})).?;
+_ = try conn.exec(
+    "INSERT INTO mood_notes (mood, note) VALUES ($1, $2)",
+    .{ mood, "hi" },
+);
+```
 
 # Errors
 
@@ -197,7 +222,7 @@ if (value < 0) {
 }
 ```
 
-`pguana.err.raise` takes a `pg.sqlstate.SqlState`, a message, and optional `.detail` and `.hint`. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
 
 For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 
@@ -228,6 +253,8 @@ Parameters are a tuple of typed Zig values or `pguana.param(.int8, value)` when 
 
 `Rows.next()` advances and `rows.row()` returns a `Row`. `row.get(T, col)` copies a column into the pre-connect context; `row.borrow(T, col)` reads it in place until the next SPI execution or `finish`. Both have `getByName`/`borrowByName` variants.
 
+A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
+
 `pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable:
 
 ```zig
@@ -257,7 +284,7 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 }
 ```
 
-`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns by index or name (`get`, `set`, `setNull`, `getByName`, `setByName`) and inspects them with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
+`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
 
 # C API and hooks
 
@@ -370,6 +397,13 @@ fn testGreet() !void {
         return error.MissingRow;
     try std.testing.expectEqualStrings("Hello, Zig!", got);
 }
+```
+
+A case that writes and then reads in the same transaction must use the read-write helpers, because a read-only query keeps the statement's snapshot:
+
+```zig
+const id = (try conn.execRowsOne(i64, "INSERT INTO notes (body) VALUES ($1) RETURNING id", .{"x"})).?;
+const body = (try conn.execRowsOne([]const u8, "SELECT body FROM notes WHERE id = $1", .{id})).?;
 ```
 
 `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; Zig prints the host test summary first, then the in-backend cases print the `pguana:` summary.

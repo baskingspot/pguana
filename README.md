@@ -30,11 +30,13 @@ Not implemented:
 
 ## Install
 
+Create the project files shown in the [guide's getting started](https://baskingspot.dev/pguana/#getting-started). Zig requires a top-level `.fingerprint` derived from the package name: start without it, run `zig build schema` once, and add the suggested value. Then run:
+
 ```sh
 zig fetch --save git+https://github.com/baskingspot/pguana
 ```
 
-The dependency is the pguana package; its `build.zig` provides the build helper. `zig fetch` writes the pinned commit and hash into `build.zig.zon`. A relative path dependency works for a local checkout.
+`zig fetch` writes `.dependencies.pguana.url` (with the pinned commit in the `#...` fragment) and `.dependencies.pguana.hash` into `build.zig.zon`. A relative path dependency works for a local checkout. The dependency is the pguana package; its `build.zig` provides the build helper.
 
 ```zig
 const std = @import("std");

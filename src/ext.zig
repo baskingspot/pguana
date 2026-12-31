@@ -333,8 +333,8 @@ pub const SqlBlock = struct {
 };
 
 /// A raw SQL statement emitted in the generated extension script. Blocks with
-/// `.bootstrap = true` go before the generated functions; the rest go after
-/// them in manifest order.
+/// `.bootstrap = true` go after generated custom type DDL and before the
+/// generated functions; the rest go after the functions in manifest order.
 pub fn sql(comptime text: []const u8, comptime options: anytype) SqlBlock {
     return .{
         .text = text,
@@ -349,8 +349,11 @@ pub fn extension(comptime manifest: anytype) type {
         if (@hasField(@TypeOf(manifest), "types")) break :blk manifest.types;
         break :blk @as(struct {}, .{});
     };
-    const Registry = custom.Registry(types_table);
+    const TypeRegistry = custom.Registry(types_table);
     return struct {
+        /// The manifest's type registry, for `pguana.spi.connectWith`.
+        pub const Registry = TypeRegistry;
+
         fn writeSqlBlocks(writer: anytype, comptime bootstrap: bool) !void {
             if (!@hasField(@TypeOf(manifest), "sql")) return;
             const blocks = manifest.sql;
@@ -371,7 +374,7 @@ pub fn extension(comptime manifest: anytype) type {
                 inline for (tinfo.field_names) |key| {
                     const Desc = @field(manifest.types, key);
                     if (Desc.kind == want) {
-                        try Desc.writeDdl(key, Registry, writer);
+                        try Desc.writeDdl(key, TypeRegistry, writer);
                     }
                 }
             }
@@ -379,14 +382,14 @@ pub fn extension(comptime manifest: anytype) type {
 
         pub fn writeSchema(writer: anytype) !void {
             try writer.writeAll("-- pguana: generated, do not edit\n\n");
-            try writeSqlBlocks(writer, true);
             try writeTypes(writer);
+            try writeSqlBlocks(writer, true);
             if (@hasField(@TypeOf(manifest), "functions")) {
                 const funcs = manifest.functions;
                 const info = @typeInfo(@TypeOf(funcs)).@"struct";
                 inline for (info.field_names) |key| {
                     const Desc = @field(funcs, key);
-                    const statement = comptime Desc.sqlSignatureWith(key, Registry);
+                    const statement = comptime Desc.sqlSignatureWith(key, TypeRegistry);
                     try writer.writeAll(statement);
                 }
             }
@@ -419,7 +422,7 @@ pub fn extension(comptime manifest: anytype) type {
                     const info = @typeInfo(@TypeOf(funcs)).@"struct";
                     for (info.field_names) |key| {
                         const Desc = @field(funcs, key);
-                        Desc.exportSymbolsWith(key, Registry);
+                        Desc.exportSymbolsWith(key, TypeRegistry);
                     }
                 }
                 if (@hasField(@TypeOf(manifest), "exports")) {
@@ -561,6 +564,9 @@ test "custom types emit DDL before functions" {
                 .decode = Tag.decode,
             }),
         },
+        .sql = .{
+            sql("CREATE TABLE m (x mood);", .{ .name = "m", .bootstrap = true }),
+        },
         .functions = .{
             .advance = function(Impl.advance, .{ .args = .{"m"} }),
             .shift = function(Impl.shift, .{ .args = .{ "p", "dx" } }),
@@ -584,6 +590,8 @@ test "custom types emit DDL before functions" {
     );
     try expectContains(out, "CREATE FUNCTION \"bump\"(\"t\" tag) RETURNS tag");
     const tag_pos = std.mem.find(u8, out, "CREATE TYPE \"tag\";").?;
+    const table_pos = std.mem.find(u8, out, "CREATE TABLE m (x mood);").?;
     const fn_pos = std.mem.find(u8, out, "CREATE FUNCTION \"advance\"").?;
-    try testing.expect(tag_pos < fn_pos);
+    try testing.expect(tag_pos < table_pos);
+    try testing.expect(table_pos < fn_pos);
 }
