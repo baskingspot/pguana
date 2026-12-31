@@ -44,6 +44,9 @@ fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
     if (args.isDelete() and !args.hasWhereClause()) {
         fail("DELETE queries must have a WHERE clause");
     }
+    if (args.isUpdate() and !args.hasWhereClause()) {
+        fail("UPDATE queries must have a WHERE clause");
+    }
     args.next();
 }
 
@@ -56,6 +59,13 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("allows DELETE with WHERE", testDeleteWithWhere, .{}),
+        pguana.case("rejects UPDATE without WHERE", testUpdateNoWhere, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "UPDATE queries must have a WHERE clause",
+            },
+        }),
+        pguana.case("allows UPDATE with WHERE", testUpdateWithWhere, .{}),
         pguana.case("allows TRUNCATE as superuser", testTruncate, .{}),
     },
 });
@@ -74,6 +84,26 @@ fn testDeleteWithWhere() !void {
     try testing.expectEqual(@as(u64, 1), deleted);
     const remaining = (try conn.execRowsOne(i64, "SELECT count(*) FROM hooks_items", .{})).?;
     try testing.expectEqual(@as(i64, 1), remaining);
+}
+
+fn testUpdateNoWhere() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("UPDATE hooks_items SET title = 'x'", .{});
+}
+
+fn testUpdateWithWhere() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("INSERT INTO hooks_items (title) VALUES ('a'), ('b')", .{});
+    const updated = try conn.exec("UPDATE hooks_items SET title = 'c' WHERE title = 'a'", .{});
+    try testing.expectEqual(@as(u64, 1), updated);
+    const value = (try conn.execRowsOne(
+        []const u8,
+        "SELECT title FROM hooks_items WHERE title = 'c'",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("c", value);
 }
 
 fn testTruncate() !void {

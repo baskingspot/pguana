@@ -149,6 +149,12 @@ pub const post_parse_analyze = struct {
             if (previous) |prev| prev(self.pstate, self.query, self.jstate);
         }
 
+        /// True when the analyzed query is `UPDATE`.
+        pub fn isUpdate(self: Args) bool {
+            return self.query != null and
+                @as(c_uint, @intCast(self.query[0].commandType)) == c.CMD_UPDATE;
+        }
+
         /// True when the analyzed query is `DELETE`.
         pub fn isDelete(self: Args) bool {
             return self.query != null and
