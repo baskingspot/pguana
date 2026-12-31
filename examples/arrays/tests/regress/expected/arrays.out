@@ -1,0 +1,64 @@
+SELECT sq_euclid('{0,1}'::real[], '{3,5}'::real[]);
+ sq_euclid 
+-----------
+        25
+(1 row)
+
+SELECT sum_array('{1,NULL,2,3,NULL,4,5}'::int[]);
+ sum_array 
+-----------
+        15
+(1 row)
+
+SELECT sum_default();
+ sum_default 
+-------------
+           0
+(1 row)
+
+SELECT sum_default('{1,2,3}'::int[]);
+ sum_default 
+-------------
+           6
+(1 row)
+
+SELECT default_array();
+ default_array 
+---------------
+ {}
+(1 row)
+
+SELECT i32_array_no_nulls();
+ i32_array_no_nulls 
+--------------------
+ {1,2,3,4,5}
+(1 row)
+
+SELECT i32_array_with_nulls();
+ i32_array_with_nulls  
+-----------------------
+ {1,NULL,2,3,NULL,4,5}
+(1 row)
+
+SELECT strip_nulls('{1,NULL,2,3,NULL,4,5}'::int[]);
+ strip_nulls 
+-------------
+ {1,2,3,4,5}
+(1 row)
+
+SELECT static_names();
+        static_names         
+-----------------------------
+ {Brandy,Sally,NULL,Anchovy}
+(1 row)
+
+SELECT * FROM static_names_set();
+          static_names_set          
+------------------------------------
+ {Brandy,Sally,NULL,Anchovy}
+ {Eric,David}
+ {ZomboDB,PostgreSQL,Elasticsearch}
+(3 rows)
+
+SELECT sq_euclid('{0,1}'::real[], '{3}'::real[]);
+psql:sql/arrays.sql:11: ERROR:  arrays must have equal length

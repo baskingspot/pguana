@@ -1,0 +1,11 @@
+SELECT sq_euclid('{0,1}'::real[], '{3,5}'::real[]);
+SELECT sum_array('{1,NULL,2,3,NULL,4,5}'::int[]);
+SELECT sum_default();
+SELECT sum_default('{1,2,3}'::int[]);
+SELECT default_array();
+SELECT i32_array_no_nulls();
+SELECT i32_array_with_nulls();
+SELECT strip_nulls('{1,NULL,2,3,NULL,4,5}'::int[]);
+SELECT static_names();
+SELECT * FROM static_names_set();
+SELECT sq_euclid('{0,1}'::real[], '{3}'::real[]);
