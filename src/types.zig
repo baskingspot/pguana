@@ -174,7 +174,7 @@ pub fn Array(comptime T: type) type {
                 return null;
             }
             if (isnull) return null;
-            return try decodeDatumInner(T, value, oidFor(T), custom.Empty);
+            return try decodeDatumWith(T, value, oidFor(T), custom.Empty);
         }
 
         pub fn slice(self: Self) ?[]const T {
