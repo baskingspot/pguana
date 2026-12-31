@@ -48,7 +48,7 @@ pub const Conn = struct {
     /// fields to result columns by name.
     pub fn queryAs(self: *Conn, comptime T: type, sql: []const u8, params: anytype) Error![]T {
         var rows = try self.query(sql, params);
-        const gpa = mem.allocator();
+        const gpa = mem.allocator;
         var list: std.ArrayList(T) = .empty;
         while (rows.next()) {
             const row = rows.row();
@@ -95,7 +95,7 @@ fn execute(sql: []const u8, params: anytype, read_only: bool) Error!c_int {
         type_oids[i] = types.oidFor(T);
     }
 
-    const gpa = mem.allocator();
+    const gpa = mem.allocator;
     const sql_z = gpa.dupeSentinel(u8, sql, 0) catch |e| return err.record(e);
 
     return guard.call(raw.SPI_execute_with_args, .{

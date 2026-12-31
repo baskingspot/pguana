@@ -39,7 +39,7 @@ Types in signatures:
 
 Runtime:
 
-- `pguana.allocator()`, `pguana.currentContext()`, `pguana.contextAllocator(ctx)`, `pguana.MemoryContext`
+- `pguana.allocator`, `pguana.currentContext()`, `pguana.contextAllocator(ctx)`, `pguana.MemoryContext`
 - `pguana.spi.connect()`, `pguana.spi.Error`, `pguana.param(code, value)`; a connection has `query`, `queryAs`, `exec`, `prepare`, `finish`; rows have `next`, `row`; a row has `get`, `getByName`, `borrow`, `borrowByName`
 - `pguana.err.raise()`, `pguana.err.raiseFmt()`, `pguana.err.current()`, `pguana.err.clear()`, `pguana.Error` (SQLSTATE codes are `pg.sqlstate.SqlState`)
 - `pguana.txn.subtransaction(fn)`
@@ -113,7 +113,7 @@ pub const extension = pguana.extension(.{
 });
 
 fn hello(name: []const u8) ![]const u8 {
-    return pguana.allocator().print("Hello, {s}!", .{name});
+    return pguana.allocator.print("Hello, {s}!", .{name});
 }
 
 const Greeting = struct {
@@ -123,12 +123,12 @@ const Greeting = struct {
 
 fn helloRows(upTo: i32) !pguana.Table(Greeting) {
     const n: usize = @intCast(upTo);
-    const rows = try pguana.allocator().alloc(Greeting, n);
+    const rows = try pguana.allocator.alloc(Greeting, n);
     for (rows, 0..) |*row, i| {
         const k: i32 = @intCast(i + 1);
-        row.* = .{ .n = k, .said = try pguana.allocator().print("hello {d}", .{k}) };
+        row.* = .{ .n = k, .said = try pguana.allocator.print("hello {d}", .{k}) };
     }
-    return pguana.Table(Greeting).fromSlice(rows);
+    return .fromSlice(rows);
 }
 
 pub const tests = pguana.tests(.{
@@ -519,7 +519,7 @@ body without rolling back; catch at the subtransaction boundary.
 ## Memory
 
 ```zig
-pub fn allocator() std.mem.Allocator;                  // CurrentMemoryContext, looked up per call
+pub const allocator: std.mem.Allocator;                // CurrentMemoryContext, per call
 pub fn contextAllocator(ctx: pguana.MemoryContext) std.mem.Allocator;
 ```
 

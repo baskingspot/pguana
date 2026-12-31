@@ -35,7 +35,7 @@ pub const extension = pguana.extension(.{
 });
 
 fn hello(name: []const u8) ![]const u8 {
-    return pguana.allocator().print("Hello, {s}!", .{name});
+    return pguana.allocator.print("Hello, {s}!", .{name});
 }
 
 fn countChars(text: []const u8, target: []const u8) pguana.Error!i32 {

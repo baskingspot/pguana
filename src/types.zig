@@ -104,7 +104,7 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
 
         pub fn iterate(state: anytype) err.Error!Self {
             const State = @TypeOf(state);
-            const alloc = palloc.allocator();
+            const alloc = palloc.allocator;
             const copy = alloc.create(State) catch |e| return err.record(e);
             copy.* = state;
             const Fn = struct {
@@ -246,7 +246,7 @@ fn decodeArray(comptime T: type, d: raw.Datum) err.Error!T {
     var nelems: c_int = 0;
     shim.pguana_array_split(d, oidFor(Elem), &elems, &nulls, &nelems);
     const n: usize = @intCast(nelems);
-    const alloc = palloc.allocator();
+    const alloc = palloc.allocator;
     const out = alloc.alloc(E, n) catch |e| return err.record(e);
     var i: usize = 0;
     while (i < n) : (i += 1) {
@@ -274,7 +274,7 @@ fn encodeArray(comptime T: type, items: T) err.Error!raw.Datum {
     var datums: []raw.Datum = &.{};
     var nulls: []bool = &.{};
     if (n > 0) {
-        const alloc = palloc.allocator();
+        const alloc = palloc.allocator;
         datums = alloc.alloc(raw.Datum, n) catch |e| return err.record(e);
         nulls = alloc.alloc(bool, n) catch |e| return err.record(e);
     }

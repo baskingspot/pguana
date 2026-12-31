@@ -51,7 +51,7 @@ fn returnStatic() []const u8 {
 }
 
 fn toLowercase(input: []const u8) ![]const u8 {
-    const out = try pguana.allocator().alloc(u8, input.len);
+    const out = try pguana.allocator.alloc(u8, input.len);
     for (input, 0..) |c, i| out[i] = std.ascii.toLower(c);
     return out;
 }
@@ -64,14 +64,14 @@ fn substring(input: []const u8, start: i32, finish: i32) pguana.Error![]const u8
 }
 
 fn append(input: []const u8, extra: []const u8) ![]const u8 {
-    const out = try pguana.allocator().alloc(u8, input.len + extra.len);
+    const out = try pguana.allocator.alloc(u8, input.len + extra.len);
     @memcpy(out[0..input.len], input);
     @memcpy(out[input.len..], extra);
     return out;
 }
 
 fn split(input: []const u8, pattern: []const u8) ![]const []const u8 {
-    const alloc = pguana.allocator();
+    const alloc = pguana.allocator;
     var parts: std.ArrayList([]const u8) = .empty;
     var it = mem.splitSequence(u8, input, pattern);
     while (it.next()) |part| try parts.append(alloc, part);
@@ -88,7 +88,7 @@ const Row = struct {
 };
 
 fn splitTable(input: []const u8, pattern: []const u8) !pguana.Table(Row) {
-    const alloc = pguana.allocator();
+    const alloc = pguana.allocator;
     var rows: std.ArrayList(Row) = .empty;
     var it = mem.splitSequence(u8, input, pattern);
     var i: i32 = 0;
@@ -96,7 +96,7 @@ fn splitTable(input: []const u8, pattern: []const u8) !pguana.Table(Row) {
         try rows.append(alloc, .{ .i = i, .s = part });
         i += 1;
     }
-    return pguana.Table(Row).fromSlice(try rows.toOwnedSlice(alloc));
+    return .fromSlice(try rows.toOwnedSlice(alloc));
 }
 
 pub const tests = pguana.tests(.{

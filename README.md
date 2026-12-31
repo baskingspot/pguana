@@ -18,7 +18,7 @@ This project is incubating. It is a proof of concept: the API will change.
 - `pguana.raw`: PostgreSQL 18 server headers translated at build time.
   `pguana.guard.call` runs a fallible C call with a PostgreSQL exception frame
   so errors unwind as Zig errors.
-- `pguana.allocator()`: a `std.mem.Allocator` over `CurrentMemoryContext`,
+- `pguana.allocator`: a `std.mem.Allocator` over `CurrentMemoryContext`,
   using the NO_OOM palloc paths.
 - `pguana.err.raise` and `raiseFmt`: SQLSTATE, message, detail, and hint
   carried through a Zig error return and re-raised at the boundary. The code

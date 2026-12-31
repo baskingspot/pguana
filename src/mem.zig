@@ -14,32 +14,58 @@ pub fn currentContext() MemoryContext {
     return raw.CurrentMemoryContext;
 }
 
-/// A `std.mem.Allocator` over CurrentMemoryContext.
-pub fn allocator() Allocator {
-    return contextAllocator(raw.CurrentMemoryContext);
-}
+/// The `std.mem.Allocator` over `CurrentMemoryContext`.
+///
+/// Like `std.heap.c_allocator`, this is a singleton with no state of its own:
+/// each allocation goes to whichever context is current when it runs.
+pub const allocator: Allocator = .{
+    .ptr = undefined,
+    .vtable = &current_vtable,
+};
 
 /// A `std.mem.Allocator` pinned to one memory context.
 pub fn contextAllocator(ctx: MemoryContext) Allocator {
-    return .{ .ptr = @ptrCast(ctx), .vtable = &vtable };
+    return .{ .ptr = @ptrCast(ctx), .vtable = &pinned_vtable };
 }
 
-const vtable: Allocator.VTable = .{
-    .alloc = vtableAlloc,
+const current_vtable: Allocator.VTable = .{
+    .alloc = currentAlloc,
     .resize = vtableResize,
     .remap = vtableRemap,
     .free = vtableFree,
 };
 
-fn vtableAlloc(
+const pinned_vtable: Allocator.VTable = .{
+    .alloc = pinnedAlloc,
+    .resize = vtableResize,
+    .remap = vtableRemap,
+    .free = vtableFree,
+};
+
+fn currentAlloc(
+    ctx: *anyopaque,
+    len: usize,
+    alignment: Alignment,
+    ret_addr: usize,
+) ?[*]u8 {
+    _ = ctx;
+    _ = ret_addr;
+    return pallocAlloc(raw.CurrentMemoryContext, len, alignment);
+}
+
+fn pinnedAlloc(
     ctx: *anyopaque,
     len: usize,
     alignment: Alignment,
     ret_addr: usize,
 ) ?[*]u8 {
     _ = ret_addr;
-    if (len > raw.MaxAllocSize) return null;
     const mc: MemoryContext = @ptrCast(@alignCast(ctx));
+    return pallocAlloc(mc, len, alignment);
+}
+
+fn pallocAlloc(mc: MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
+    if (len > raw.MaxAllocSize) return null;
     const size: usize = if (len == 0) 1 else len;
     const align_bytes = alignment.toByteUnits();
     const p = if (align_bytes > @sizeOf(usize))
