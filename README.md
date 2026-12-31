@@ -49,9 +49,8 @@ This project is incubating. It is a proof of concept: the API will change.
   `pguana.txn.freshSnapshot()` to push a new READ COMMITTED snapshot.
 - `pguana.bgworker.requirePreload` and `pguana.bgworker.wait` for background
   worker registration and latch loops; `pguana.hookFn` extracts the callback
-  type from a PostgreSQL hook global; `pguana.cstr.copy` writes a fixed-size C
-  string buffer with `std.mem.printSentinel` and raises `name_too_long` on
-  overflow instead of truncating.
+  type from a PostgreSQL hook global. Fixed-size C string buffers use
+  `std.mem.printSentinel` directly.
 - `pguana.tests` and `pguana.case`: in-backend tests, one transaction per
   case, with expected errors, an optional `.setup` hook, and
   `.postgresql_conf` lines for the ephemeral cluster. `.benchmarks` declares

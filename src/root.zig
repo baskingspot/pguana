@@ -61,7 +61,6 @@ pub const sqlType = types.sqlType;
 
 // Runtime.
 pub const bgworker = @import("bgworker.zig");
-pub const cstr = @import("cstr.zig");
 pub const err = @import("err.zig");
 pub const Error = err.Error;
 pub const guard = @import("guard.zig");
@@ -95,6 +94,5 @@ test {
     _ = types;
     _ = custom;
     _ = err;
-    _ = @import("cstr.zig");
     _ = @import("sqlgen.zig");
 }
