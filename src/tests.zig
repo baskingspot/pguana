@@ -110,6 +110,7 @@ pub fn tests(comptime options: anytype) type {
         if (@hasField(@TypeOf(options), "postgresql_conf")) break :blk options.postgresql_conf;
         break :blk &.{};
     };
+    const has_setup = comptime @hasField(@TypeOf(options), "setup");
     return struct {
         pub fn writeSchema(writer: anytype) !void {
             try writer.writeAll("\n-- pguana_test\n");
@@ -132,6 +133,12 @@ pub fn tests(comptime options: anytype) type {
                 const insert = comptime Case.sqlInsert(i);
                 try writer.writeAll(insert);
             }
+            if (has_setup) {
+                try writer.writeAll(
+                    "CREATE FUNCTION pguana_test.setup() RETURNS void LANGUAGE C " ++
+                        "AS 'MODULE_PATHNAME', 'pguana_test_setup';\n",
+                );
+            }
             if (setup_sql) |sql| {
                 try writer.writeAll("\n");
                 try writer.writeAll(sql);
@@ -146,12 +153,31 @@ pub fn tests(comptime options: anytype) type {
             }
         }
 
+        fn setupWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+            _ = fcinfo;
+            if (comptime has_setup) {
+                const result = options.setup();
+                if (@typeInfo(@TypeOf(result)) == .error_union) {
+                    result catch |e| err.rethrow(e);
+                }
+            }
+            return 0;
+        }
+
+        fn setupFinfo() callconv(.c) *const raw.Pg_finfo_record {
+            return shim.pguana_finfo();
+        }
+
         pub fn exportAll() void {
             comptime {
                 const info = @typeInfo(@TypeOf(cases_raw)).@"struct";
                 for (info.field_names, 0..) |fname, i| {
                     const Case = @field(cases_raw, fname);
                     Case.exportSymbol(i);
+                }
+                if (has_setup) {
+                    @export(&setupWrapper, .{ .name = "pguana_test_setup" });
+                    @export(&setupFinfo, .{ .name = "pg_finfo_pguana_test_setup" });
                 }
             }
         }

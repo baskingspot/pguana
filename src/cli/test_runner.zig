@@ -116,6 +116,33 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         }
     }
 
+    {
+        var client = try connectTo(ctx, ephemeral.socket_dir, ephemeral.port, "postgres");
+        defer client.deinit();
+        var probe = try client.query(
+            ctx.gpa,
+            "SELECT to_regprocedure('pguana_test.setup()') IS NOT NULL",
+        );
+        defer probe.deinit();
+        if (probe.error_info) |*err| {
+            try wire.printError(ctx.stderr, "cannot probe pguana_test.setup", err);
+            return error.Reported;
+        }
+        const value: []const u8 = if (probe.rows.len > 0 and probe.rows[0].len > 0)
+            (probe.rows[0][0] orelse "f")
+        else
+            "f";
+        const has_setup = value.len > 0 and value[0] == 't';
+        if (has_setup) {
+            var setup = try client.query(ctx.gpa, "SELECT pguana_test.setup()");
+            defer setup.deinit();
+            if (setup.error_info) |*err| {
+                try wire.printError(ctx.stderr, "pguana_test.setup failed", err);
+                return error.Reported;
+            }
+        }
+    }
+
     const cases = try loadCases(ctx, &ephemeral);
     var passed: u32 = 0;
     var failed: u32 = 0;

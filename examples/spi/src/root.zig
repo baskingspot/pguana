@@ -17,6 +17,7 @@ pub const extension = pguana.extension(.{
             \\INSERT INTO spi_example (title) VALUES ('This is a test');
             \\INSERT INTO spi_example (title) VALUES ('Hello There!');
             \\INSERT INTO spi_example (title) VALUES ('I like pudding');
+            \\CREATE TABLE spi_setup (title text);
         ,
             .{ .name = "schema", .bootstrap = true },
         ),
@@ -202,6 +203,7 @@ fn spiSubtransactionInsert(title: []const u8) !i64 {
 }
 
 pub const tests = pguana.tests(.{
+    .setup = setupOnce,
     .cases = .{
         pguana.case("pg_class table", testSpiReturnQuery, .{}),
         pguana.case("random id", testSpiQueryRandomId, .{}),
@@ -219,8 +221,51 @@ pub const tests = pguana.tests(.{
         pguana.case("spi errors", testSpiStatusError, .{}),
         pguana.case("rollback recovers", testSubtransactionRollback, .{}),
         pguana.case("subtransaction commit", testSubtransactionCommit, .{}),
+        pguana.case("setup ran once", testSetupVisible, .{}),
+        pguana.case("fetches a cursor in batches", testCursorBatches, .{}),
     },
 });
+
+fn testCursorBatches() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var cursor = try conn.openCursor("SELECT id FROM spi_example ORDER BY id", .{});
+    defer cursor.close();
+    var first = try cursor.fetch(2);
+    var seen: usize = 0;
+    while (first.next()) {
+        _ = try first.row().get(i64, 0);
+        seen += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), seen);
+    var second = try cursor.fetch(10);
+    var rest: usize = 0;
+    while (second.next()) {
+        _ = try second.row().get(i64, 0);
+        rest += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), rest);
+    var empty = try cursor.fetch(10);
+    try testing.expect(!empty.next());
+}
+
+fn setupOnce() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("INSERT INTO spi_setup (title) VALUES ($1)", .{"seeded once"});
+}
+
+fn testSetupVisible() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT count(*) FROM spi_setup WHERE title = $1",
+        .{"seeded once"},
+    );
+    if (!rows.next()) return error.MissingRow;
+    const count = try rows.row().get(i64, 0);
+    if (count != 1) return error.UnexpectedSetupRows;
+}
 
 fn testSpiReturnQuery() !void {
     var table = try spiReturnQuery();

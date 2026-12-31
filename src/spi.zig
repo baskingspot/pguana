@@ -182,6 +182,39 @@ pub const Conn = struct {
         return collectRows(T, &rows, mem.contextAllocator(self.caller_context));
     }
 
+    /// Open a read-only cursor over a query. Fetch rows in batches with
+    /// `Cursor.fetch`, and release the portal with `Cursor.close` or by
+    /// finishing the connection.
+    pub fn openCursor(self: *Conn, sql: []const u8, params: anytype) Error!Cursor {
+        const info = @typeInfo(@TypeOf(params));
+        if (info != .@"struct" or !info.@"struct".is_tuple) {
+            @compileError("pguana: SPI parameters must be a tuple");
+        }
+        const n = info.@"struct".field_names.len;
+        var values: [n]raw.Datum = undefined;
+        var type_oids: [n]raw.Oid = undefined;
+        var nulls: [n]u8 = undefined;
+        try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
+        const gpa = mem.allocator;
+        const sql_z = try gpa.dupeSentinel(u8, sql, 0);
+        const portal = try guard.call(raw.SPI_cursor_open_with_args, .{
+            null,
+            sql_z.ptr,
+            @intCast(n),
+            if (n == 0) null else type_oids[0..].ptr,
+            if (n == 0) null else values[0..].ptr,
+            if (n == 0) null else nulls[0..].ptr,
+            true,
+            0,
+        });
+        if (portal == null) return spiStatusError("SPI_cursor_open_with_args", raw.SPI_result);
+        return .{
+            .portal = portal,
+            .closed = false,
+            .caller_context = self.caller_context,
+        };
+    }
+
     /// Prepare a reusable plan. `arg_types` is a tuple of Zig types or
     /// `ParamKind` values, for example `.{ []const u8, i64 }` or `.{ .text }`.
     /// The plan lives in the SPI connection and is freed by `finish` or by
@@ -220,6 +253,32 @@ pub const Conn = struct {
             .nargs = n,
             .caller_context = self.caller_context,
         };
+    }
+};
+
+/// A cursor over a query result opened with `Conn.openCursor`.
+pub const Cursor = struct {
+    portal: raw.Portal,
+    closed: bool,
+    caller_context: raw.MemoryContext,
+
+    /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
+    /// rows. The rows live until the next fetch or until the cursor closes.
+    pub fn fetch(self: *Cursor, count: usize) Error!Rows {
+        try guard.call(raw.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
+        return .{
+            .table = if (raw.SPI_tuptable == null) null else @ptrCast(raw.SPI_tuptable),
+            .count = @intCast(raw.SPI_processed),
+            .index = 0,
+            .caller_context = self.caller_context,
+        };
+    }
+
+    pub fn close(self: *Cursor) void {
+        if (self.closed) return;
+        self.closed = true;
+        // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
+        _ = guard.call(raw.SPI_cursor_close, .{self.portal}) catch {};
     }
 };
 
