@@ -36,7 +36,7 @@ pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
     const message_z = nul(&message_buf, message);
     const detail_z: ?[*:0]const u8 = if (options.detail) |d| nul(&detail_buf, d) else null;
     const hint_z: ?[*:0]const u8 = if (options.hint) |h| nul(&hint_buf, h) else null;
-    shim.pguana_slot_set(&(code.code()), message_z, detail_z, hint_z);
+    shim.pguana_slot_set(@backingInt(code), message_z, detail_z, hint_z);
     return error.PgError;
 }
 
@@ -57,7 +57,7 @@ fn recordIntoSlot(e: anyerror) void {
     if (e == error.PgError) return;
     if (e == error.OutOfMemory) {
         const code: SqlState = .out_of_memory;
-        shim.pguana_slot_set(code.code(), "out of memory", null, null);
+        shim.pguana_slot_set(@backingInt(code), "out of memory", null, null);
         return;
     }
     var buf: [shim.slot_len]u8 = undefined;
@@ -69,7 +69,7 @@ fn recordIntoSlot(e: anyerror) void {
     var zbuf: [shim.slot_len]u8 = undefined;
     const z = nul(&zbuf, message);
     const code: SqlState = .internal_error;
-    shim.pguana_slot_set(code.code(), z, null, null);
+    shim.pguana_slot_set(@backingInt(code), z, null, null);
 }
 
 /// Re-raise the pending slot as a PostgreSQL ERROR. Does not return.

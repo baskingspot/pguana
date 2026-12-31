@@ -21,8 +21,10 @@ pub extern fn pguana_make_bytea(data: [*]const u8, len: c_int) raw.Datum;
 /// terminator. Must match PGUANA_SLOT_LEN in src/shim.c.
 pub const slot_len = 512;
 
+/// `sqlstate` is the five ASCII bytes packed big-endian: the tag of
+/// pg.sqlstate.SqlState.
 pub extern fn pguana_slot_set(
-    sqlstate: *const [5]u8,
+    sqlstate: u64,
     message: [*:0]const u8,
     detail: ?[*:0]const u8,
     hint: ?[*:0]const u8,

@@ -14,6 +14,7 @@
 #include "utils/elog.h"
 #include "utils/memutils.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,12 +114,16 @@ static void pguana_slot_store(int code, const char *message, const char *detail,
     pguana_copy_slot(pguana_slot.hint, hint);
 }
 
-void pguana_slot_set(const char *sqlstate5, const char *message, const char *detail, const char *hint) {
-    int code = MAKE_SQLSTATE(sqlstate5[0], sqlstate5[1], sqlstate5[2], sqlstate5[3], sqlstate5[4]);
-    pguana_slot_store(code, message, detail, hint);
-}
-
-void pguana_slot_set_code(int code, const char *message, const char *detail, const char *hint) {
+/* sqlstate is the five ASCII bytes packed big-endian, the tag of
+ * pg.sqlstate.SqlState. */
+void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail, const char *hint) {
+    char bytes[5];
+    bytes[0] = (char) ((sqlstate >> 32) & 0xff);
+    bytes[1] = (char) ((sqlstate >> 24) & 0xff);
+    bytes[2] = (char) ((sqlstate >> 16) & 0xff);
+    bytes[3] = (char) ((sqlstate >> 8) & 0xff);
+    bytes[4] = (char) (sqlstate & 0xff);
+    int code = MAKE_SQLSTATE(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
     pguana_slot_store(code, message, detail, hint);
 }
 
@@ -184,7 +189,12 @@ bool pguana_can_raise(void) {
 
 void pguana_panic(const char *message) {
     if (pguana_can_raise()) {
-        pguana_slot_set("XX000", message, NULL, "a Zig panic inside a PostgreSQL backend");
+        pguana_slot_store(
+            MAKE_SQLSTATE('X', 'X', '0', '0', '0'),
+            message,
+            NULL,
+            "a Zig panic inside a PostgreSQL backend"
+        );
         pguana_raise_slot();
     }
     fprintf(stderr, "pguana: panic outside a PostgreSQL backend: %s\n", message);
