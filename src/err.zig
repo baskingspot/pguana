@@ -39,9 +39,9 @@ pub const RaiseOptions = struct {
 
 fn nul(buf: []u8, s: []const u8) [*:0]const u8 {
     const n = @min(s.len, buf.len - 1);
-    @memcpy(buf[0..n], s[0..n]);
-    buf[n] = 0;
-    return @ptrCast(buf.ptr);
+    // buf[0 .. n + 1] always holds n bytes and the sentinel.
+    const z = mem.printSentinel(buf[0 .. n + 1], "{s}", .{s[0..n]}, 0) catch unreachable;
+    return z.ptr;
 }
 
 /// Record a PostgreSQL error report in the pending slot and return
