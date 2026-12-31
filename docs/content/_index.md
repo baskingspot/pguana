@@ -473,14 +473,14 @@ fn init() void {
     pguana.hooks.post_parse_analyze.set(postParseAnalyzeHook);
 }
 
-fn processUtilityHook(args: pguana.hooks.process_utility.Args) void {
+fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         // raise an error or handle the statement
     }
     args.next();
 }
 
-fn postParseAnalyzeHook(args: pguana.hooks.post_parse_analyze.Args) void {
+fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
     if (args.commandType() == .delete and !args.hasWhereClause()) {
         // raise an error or handle the query
     }
