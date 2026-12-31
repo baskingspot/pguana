@@ -112,7 +112,7 @@ zig build package  # stage dist/<name>-<version>/ and a tarball
 psql -h "$PWD/.pguana/socket" -p 55432 -U postgres -d <name>_dev
 ```
 
-libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build run` and `zig build start` print the absolute path. Stop the cluster with `zig build stop`. `zig build run -- -c "SELECT greet('Zig')"` runs one statement without an interactive session. `zig build start` starts the cluster, creates `<name>_dev` if needed, and prints its connection command; it does not reload the extension. `zig build status` exits non-zero when the cluster is stopped, and `zig build stop` is a no-op when it is already stopped. Expected non-zero exits still print Zig's build summary lines after the pguana message.
+libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build run` and `zig build start` print the absolute path. Stop the cluster with `zig build stop`. `zig build run -- -c "SELECT greet('Zig')"` runs one statement without an interactive session. `zig build start` starts the cluster, creates `<name>_dev` if needed, and prints its connection command; it does not reload the extension. `zig build status` exits non-zero when the cluster is stopped, and `zig build stop` is a no-op when it is already stopped. Expected non-zero exits still print Zig's build summary lines after the pguana message, including an internal `configure command exited with code 1` line; the `pguana:` line is the diagnostic to read.
 
 ## Read the examples
 
@@ -263,6 +263,8 @@ The common query methods are:
 - `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs`; free it with `stmt.free()` or let `conn.finish()` clean it up.
 - `openCursor(sql, params)` returns a `Cursor`; `fetch(count)` returns the next batch of rows and `close()` releases the portal.
 
+Functions that only read through SPI should usually set `.volatility = .stable`; leave `.parallel` at `.unsafe` unless you know the function is parallel safe. Write functions keep the default volatile and parallel unsafe settings.
+
 `Rows.next()` advances and `rows.row()` returns a `Row`. `row.get(T, col)` copies a column into the pre-connect context; `row.borrow(T, col)` reads it in place until the next SPI execution or `finish`. Both have `getByName`/`borrowByName` variants.
 
 A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
@@ -284,6 +286,13 @@ Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper i
 
 ```zig
 .before_insert = pguana.function(beforeInsert, .{ .strict = .not_strict }),
+.sql = .{
+    pguana.sql(
+        "CREATE TRIGGER notes_before_insert BEFORE INSERT ON notes " ++
+            "FOR EACH ROW EXECUTE FUNCTION before_insert();",
+        .{ .name = "notes_before_insert" },
+    ),
+},
 
 fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
     if (trigger.operation() != .insert) return .returnNull();
@@ -395,7 +404,7 @@ pub const tests = pguana.tests(.{
 });
 ```
 
-A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL 18 cluster for the test run, creates the extension, calls `.setup` once when present, and runs each case in its own transaction that is rolled back at the end. Cases do not see each other's writes; `.setup` runs in its own autocommit statement, so its writes persist for every case. A case calls the extension through SQL with SPI:
+A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL 18 cluster for the test run using the binaries from the selected `pg_config` (`PG_CONFIG` or `-Dpg-config`), creates the extension, calls `.setup` once when present, and runs each case in its own transaction that is rolled back at the end. The ephemeral cluster lives in a temporary directory with its own port and socket; its log is captured and shown in failure output, and `.postgresql_conf` lines are written into that cluster's configuration. Cases do not see each other's writes; `.setup` runs in its own autocommit statement, so its writes persist for every case. A case calls the extension through SQL with SPI:
 
 ```zig
 fn setupOnce() !void {

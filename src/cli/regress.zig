@@ -140,6 +140,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         try helpers.makeDirPath(ctx, expected_dir);
         try helpers.writeFileAbsolute(ctx.io, expected_path, actual_run.output);
         try ctx.stdout.print("ok 1 - {s}\n", .{name});
+        try ctx.stdout.print("wrote {s}\n", .{expected_path});
         return 0;
     }
 
