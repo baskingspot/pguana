@@ -48,6 +48,7 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
         if (guard.isPoisoned() or guard.cancelPending()) {
             try rollback(saved);
             guard.setPoisoned(was_poisoned);
+            shim.pguana_mark_handled();
             return error.PgError;
         }
         try release(saved);
@@ -55,6 +56,7 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
     } else |e| {
         try rollback(saved);
         guard.setPoisoned(was_poisoned);
+        shim.pguana_mark_handled();
         return e;
     }
 }

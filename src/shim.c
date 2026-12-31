@@ -447,6 +447,10 @@ static struct {
 static MemoryContext pguana_error_context = NULL;
 static bool pguana_poisoned = false;
 static bool pguana_cancel_pending = false;
+static bool pguana_slot_live = false;
+static bool pguana_slot_propagating = false;
+static uint64_t pguana_slot_owner_depth = 0;
+static uint64_t pguana_boundary_depth = 0;
 static ErrorData *pguana_saved_error = NULL;
 
 static void pguana_init_error_context(void) {
@@ -495,17 +499,28 @@ static void pguana_slot_store_n(
     const char *hint,
     int hint_len
 ) {
+    char message_tmp[PGUANA_SLOT_LEN];
+    char detail_tmp[PGUANA_SLOT_LEN];
+    char hint_tmp[PGUANA_SLOT_LEN];
+    pguana_copy_slot_n(message_tmp, message, message_len);
+    pguana_copy_slot_n(detail_tmp, detail, detail_len);
+    pguana_copy_slot_n(hint_tmp, hint, hint_len);
     pguana_slot.code = code;
+    pguana_slot_live = code != 0;
     if (code != 0) {
+        pguana_slot_propagating = true;
+        pguana_slot_owner_depth = pguana_boundary_depth;
         const char *state = unpack_sql_state(code);
         memcpy(pguana_slot.sqlstate, state, 5);
         pguana_slot.sqlstate[5] = '\0';
     } else {
+        pguana_slot_propagating = false;
+        pguana_slot_owner_depth = 0;
         pguana_slot.sqlstate[0] = '\0';
     }
-    pguana_copy_slot_n(pguana_slot.message, message, message_len);
-    pguana_copy_slot_n(pguana_slot.detail, detail, detail_len);
-    pguana_copy_slot_n(pguana_slot.hint, hint, hint_len);
+    memcpy(pguana_slot.message, message_tmp, PGUANA_SLOT_LEN);
+    memcpy(pguana_slot.detail, detail_tmp, PGUANA_SLOT_LEN);
+    memcpy(pguana_slot.hint, hint_tmp, PGUANA_SLOT_LEN);
 }
 
 static void pguana_slot_store(int code, const char *message, const char *detail, const char *hint) {
@@ -572,6 +587,30 @@ void pguana_set_poisoned(bool value) { pguana_poisoned = value; }
 void pguana_clear_all_flags(void) {
     pguana_poisoned = false;
     pguana_cancel_pending = false;
+    pguana_slot_propagating = false;
+}
+
+void pguana_mark_handled(void) {
+    pguana_slot_propagating = false;
+}
+
+bool pguana_outer_error_propagating(void) {
+    return pguana_slot_live && pguana_slot_propagating &&
+        pguana_slot_owner_depth < pguana_boundary_depth;
+}
+
+void pguana_boundary_enter(void) {
+    pguana_boundary_depth++;
+}
+
+void pguana_boundary_leave(bool clear_own) {
+    uint64_t depth = pguana_boundary_depth;
+    if (pguana_boundary_depth > 0) pguana_boundary_depth--;
+    if (clear_own && pguana_slot_live && pguana_slot_owner_depth == depth) {
+        pguana_free_saved_error();
+        pguana_slot_store_n(0, NULL, 0, NULL, 0, NULL, 0);
+        pguana_slot.sqlstate[0] = '\0';
+    }
 }
 
 /* Raise the slot as a PostgreSQL ERROR. Does not return. */
@@ -583,6 +622,9 @@ void pguana_raise_slot(void) {
     }
     pguana_poisoned = false;
     pguana_cancel_pending = false;
+    pguana_slot_live = false;
+    pguana_slot_propagating = false;
+    pguana_slot_owner_depth = 0;
     if (pguana_saved_error != NULL) {
         ErrorData *edata = pguana_saved_error;
         pguana_saved_error = NULL;
@@ -631,7 +673,8 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     error_context_stack = prev_context;
     MemoryContextSwitchTo(prev_mc);
 
-    bool had_pending = pguana_slot.code != 0 || pguana_saved_error != NULL;
+    bool had_pending = (pguana_slot_live && pguana_slot_propagating) ||
+        pguana_cancel_pending;
     ErrorData *probe = CopyErrorData();
     bool is_cancel = probe->sqlerrcode == ERRCODE_QUERY_CANCELED;
     FreeErrorData(probe);

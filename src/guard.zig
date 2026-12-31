@@ -127,6 +127,7 @@ pub fn callRecoverable(
     if (shim.pguana_try(Thunk.run, &ctx) != 0) {
         if (shim.pguana_is_cancel_pending()) return error.PgError;
         shim.pguana_set_poisoned(was_poisoned);
+        shim.pguana_mark_handled();
         return error.PgError;
     }
     return ctx.result;

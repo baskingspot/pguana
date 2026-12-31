@@ -474,25 +474,29 @@ pub fn base(comptime T: type, comptime options: anytype) type {
                     return guard.callCatch(Thunk.call, .{fcinfo});
                 }
                 fn inW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return err.finish(c.Datum, run(.in, fcinfo));
+                    var boundary = err.beginBoundary();
+                    return boundary.finish(c.Datum, run(.in, fcinfo));
                 }
                 fn inF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
                 fn outW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return err.finish(c.Datum, run(.out, fcinfo));
+                    var boundary = err.beginBoundary();
+                    return boundary.finish(c.Datum, run(.out, fcinfo));
                 }
                 fn outF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
                 fn recvW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return err.finish(c.Datum, run(.recv, fcinfo));
+                    var boundary = err.beginBoundary();
+                    return boundary.finish(c.Datum, run(.recv, fcinfo));
                 }
                 fn recvF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
                 fn sendW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return err.finish(c.Datum, run(.send, fcinfo));
+                    var boundary = err.beginBoundary();
+                    return boundary.finish(c.Datum, run(.send, fcinfo));
                 }
                 fn sendF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();

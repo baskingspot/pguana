@@ -293,7 +293,8 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         pub fn exportSymbolsWith(comptime key: []const u8, comptime Registry: type) void {
             const W = struct {
                 fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return err.finish(c.Datum, Self.invokeWith(fcinfo, Registry));
+                    var boundary = err.beginBoundary();
+                    return boundary.finish(c.Datum, Self.invokeWith(fcinfo, Registry));
                 }
 
                 fn finfoWrapper() callconv(.c) *const c.Pg_finfo_record {
@@ -399,11 +400,12 @@ pub fn extension(comptime manifest: anytype) type {
         fn finiWrapper() callconv(.c) void {
             const fini_fn = manifest.fini;
             const R = @typeInfo(@TypeOf(fini_fn)).@"fn".return_type.?;
+            var boundary = err.beginBoundary();
             if (@typeInfo(R) == .error_union) {
-                _ = err.finish(void, fini_fn());
+                _ = boundary.finish(void, fini_fn());
             } else {
                 fini_fn();
-                err.checkBoundary();
+                boundary.check();
             }
         }
 
@@ -419,11 +421,12 @@ pub fn extension(comptime manifest: anytype) type {
             if (@hasField(@TypeOf(manifest), "init")) {
                 const init_fn = manifest.init;
                 const R = @typeInfo(@TypeOf(init_fn)).@"fn".return_type.?;
+                var boundary = err.beginBoundary();
                 if (@typeInfo(R) == .error_union) {
-                    _ = err.finish(void, init_fn());
+                    _ = boundary.finish(void, init_fn());
                 } else {
                     init_fn();
-                    err.checkBoundary();
+                    boundary.check();
                 }
             }
         }

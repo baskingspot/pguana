@@ -23,6 +23,7 @@ pub const RaiseOptions = struct {
 /// `error.PgError`. The function's own defers run; the wrapper re-raises the
 /// slot when the error reaches the boundary.
 pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
+    if (shim.pguana_outer_error_propagating()) return error.PgError;
     shim.pguana_slot_setn(
         @backingInt(code),
         message.ptr,
@@ -50,6 +51,7 @@ pub fn record(e: anyerror) Error {
 
 fn recordIntoSlot(e: anyerror) void {
     if (e == error.PgError) return;
+    if (shim.pguana_outer_error_propagating()) return;
     if (e == error.OutOfMemory) {
         shim.pguana_slot_set(@backingInt(SqlState.out_of_memory), "out of memory", null, null);
         return;
@@ -110,17 +112,44 @@ pub fn clear() void {
     shim.pguana_slot_clear();
 }
 
-/// Finish an exported wrapper: re-raise a pending error, then refuse to
-/// return normally while a caught error still poisons the transaction.
-pub fn checkBoundary() void {
-    if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) {
-        rethrow(error.PgError);
-    }
-    shim.pguana_slot_clear();
-}
+/// One exported function/callback boundary. Enter before running user code,
+/// then call `finish` or `check` exactly once. A nested boundary restores the
+/// outer pending error instead of clearing it.
+pub const Boundary = struct {
+    active: bool,
 
-pub fn finish(comptime T: type, result: Error!T) T {
-    const value = result catch |e| rethrow(e);
-    checkBoundary();
-    return value;
+    pub fn check(self: *Boundary) void {
+        if (!self.active) return;
+        self.active = false;
+        if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) {
+            shim.pguana_boundary_leave(false);
+            rethrow(error.PgError);
+        }
+        shim.pguana_boundary_leave(true);
+    }
+
+    pub fn finish(self: *Boundary, comptime T: type, result: Error!T) T {
+        const value = result catch |e| {
+            if (self.active) {
+                self.active = false;
+                shim.pguana_boundary_leave(false);
+            }
+            rethrow(e);
+        };
+        self.check();
+        return value;
+    }
+
+    pub fn fail(self: *Boundary, e: anyerror) noreturn {
+        if (self.active) {
+            self.active = false;
+            shim.pguana_boundary_leave(false);
+        }
+        rethrow(e);
+    }
+};
+
+pub fn beginBoundary() Boundary {
+    shim.pguana_boundary_enter();
+    return .{ .active = true };
 }

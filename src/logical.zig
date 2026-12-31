@@ -676,29 +676,31 @@ fn beginCallbackContext() palloc.MemoryContext {
 }
 
 fn callVoid(comptime f: anytype, args: anytype) void {
+    var boundary = err.beginBoundary();
     const scratch = beginCallbackContext();
     const previous = palloc.switchTo(scratch);
     const result = @call(.auto, f, args);
     _ = palloc.switchTo(previous);
     palloc.deleteContext(scratch);
     if (@typeInfo(@TypeOf(result)) == .error_union) {
-        result catch |e| err.rethrow(e);
+        result catch |e| boundary.fail(e);
     }
-    err.checkBoundary();
+    boundary.check();
 }
 
 fn callBool(comptime f: anytype, args: anytype) bool {
+    var boundary = err.beginBoundary();
     const scratch = beginCallbackContext();
     const previous = palloc.switchTo(scratch);
     const result = @call(.auto, f, args);
     _ = palloc.switchTo(previous);
     palloc.deleteContext(scratch);
     if (@typeInfo(@TypeOf(result)) == .error_union) {
-        const value = result catch |e| err.rethrow(e);
-        err.checkBoundary();
+        const value = result catch |e| boundary.fail(e);
+        boundary.check();
         return value;
     }
-    err.checkBoundary();
+    boundary.check();
     return result;
 }
 
@@ -835,15 +837,16 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
                     .binary;
                 options.receive_rewrites = raw_opts.receive_rewrites;
             }
+            var boundary = err.beginBoundary();
             const state: State = blk: {
                 const result = @call(.auto, startup_fn, .{ &ctx, &options, is_init });
                 if (@typeInfo(@TypeOf(result)) == .error_union) {
-                    const value = result catch |e| err.rethrow(e);
+                    const value = result catch |e| boundary.fail(e);
                     break :blk value;
                 }
                 break :blk result;
             };
-            err.checkBoundary();
+            boundary.check();
             const allocator = palloc.contextAllocator(raw.context);
             const pointer = allocator.create(State) catch |e| err.rethrow(e);
             pointer.* = state;

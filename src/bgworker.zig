@@ -105,13 +105,14 @@ pub fn main(comptime impl: anytype) type {
     return struct {
         pub fn call(arg: c.Datum) callconv(.c) void {
             const value = if (takes_arg) c.DatumGetInt32(arg) else {};
+            var boundary = err.beginBoundary();
             if (@typeInfo(ret) == .error_union) {
                 if (takes_arg) {
-                    @call(.auto, impl, .{value}) catch |e| err.rethrow(e);
-                    err.checkBoundary();
+                    @call(.auto, impl, .{value}) catch |e| boundary.fail(e);
+                    boundary.check();
                 } else {
-                    @call(.auto, impl, .{}) catch |e| err.rethrow(e);
-                    err.checkBoundary();
+                    @call(.auto, impl, .{}) catch |e| boundary.fail(e);
+                    boundary.check();
                 }
             } else {
                 if (takes_arg) {
@@ -119,7 +120,7 @@ pub fn main(comptime impl: anytype) type {
                 } else {
                     @call(.auto, impl, .{});
                 }
-                err.checkBoundary();
+                boundary.check();
             }
         }
     };

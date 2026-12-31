@@ -30,6 +30,9 @@ pub const extension = pguana.extension(.{
             .args = .{"sql"},
             .volatility = .stable,
         }),
+        .wrap_current = pguana.function(wrapCurrent, .{
+            .args = .{},
+        }),
     },
 });
 
@@ -57,6 +60,17 @@ fn checkRange(value: i32) !i32 {
 
 fn causePanic() i32 {
     @panic("boom from Zig");
+}
+
+fn wrapCurrent() !i32 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = conn.exec("SELECT 1/0", .{}) catch |e| {
+        if (e != error.PgError) return e;
+    };
+    return pguana.err.raise(.raise_exception, "wrapped", .{
+        .detail = pguana.err.current().message,
+    });
 }
 
 fn parseOk(sql: []const u8) !bool {
@@ -110,6 +124,19 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("recovers a read-only parse error", testParseOk, .{}),
+        pguana.case("original survives a nested pguana call", testNestedSuccess, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "original survives nested",
+            },
+        }),
+        pguana.case("original survives a nested pguana error", testNestedRaise, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "original survives nested raise",
+            },
+        }),
+        pguana.case("wraps the current error without aliasing", testWrapCurrentDetail, .{}),
     },
 });
 
@@ -138,6 +165,36 @@ fn testNameTooLong() !void {
 
 fn testPanic() !void {
     _ = causePanic();
+}
+
+fn nestedSuccessCleanup() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.execRowsOne(bool, "SELECT parse_ok('SELECT 1')", .{}) catch false;
+}
+
+fn nestedRaiseCleanup() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.execRowsOne(i32, "SELECT throw_error('nested error')", .{}) catch 0;
+}
+
+fn testNestedSuccess() !void {
+    defer nestedSuccessCleanup();
+    return pguana.err.raise(.raise_exception, "original survives nested", .{});
+}
+
+fn testNestedRaise() !void {
+    defer nestedRaiseCleanup();
+    return pguana.err.raise(.raise_exception, "original survives nested raise", .{});
+}
+
+fn testWrapCurrentDetail() !void {
+    try testing.expectError(error.PgError, pguana.txn.subtransaction(wrapCurrent));
+    const report = pguana.err.current();
+    try testing.expectEqualStrings("wrapped", report.message);
+    try testing.expectEqualStrings("division by zero", report.detail);
+    pguana.err.clear();
 }
 
 fn testParseOk() !void {

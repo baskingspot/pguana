@@ -137,15 +137,16 @@ pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
         }
 
         fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-            const n = types.decodeArg(i64, fcinfo, 0) catch |e| err.rethrow(e);
+            var boundary = err.beginBoundary();
+            const n = types.decodeArg(i64, fcinfo, 0) catch |e| boundary.fail(e);
             var b: Bench = .{ .n = @intCast(@max(n, 0)), .i = 0 };
             const start = shim.pguana_now_ns();
             if (@typeInfo(ret) == .error_union) {
-                @call(.auto, call, .{&b}) catch |e| err.rethrow(e);
+                @call(.auto, call, .{&b}) catch |e| boundary.fail(e);
             } else {
                 @call(.auto, call, .{&b});
             }
-            err.checkBoundary();
+            boundary.check();
             const end = shim.pguana_now_ns();
             shim.pguana_set_isnull(fcinfo, false);
             return c.Float8GetDatum(@floatFromInt(end - start));
@@ -174,8 +175,9 @@ fn Wrapper(comptime f: anytype) type {
     return struct {
         fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
             _ = fcinfo;
-            f() catch |e| err.rethrow(e);
-            err.checkBoundary();
+            var boundary = err.beginBoundary();
+            f() catch |e| boundary.fail(e);
+            boundary.check();
             return 0;
         }
 
@@ -266,13 +268,14 @@ pub fn tests(comptime options: anytype) type {
 
         fn setupWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
             _ = fcinfo;
+            var boundary = err.beginBoundary();
             if (comptime has_setup) {
                 const result = options.setup();
                 if (@typeInfo(@TypeOf(result)) == .error_union) {
-                    result catch |e| err.rethrow(e);
+                    result catch |e| boundary.fail(e);
                 }
             }
-            err.checkBoundary();
+            boundary.check();
             return 0;
         }
 

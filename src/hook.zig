@@ -126,11 +126,13 @@ pub const process_utility = struct {
             .dest = dest,
             .completion_tag = completion_tag,
         };
+        var boundary = err.beginBoundary();
         if (active_hook) |hook| {
             hook(args);
-            err.checkBoundary();
+            boundary.check();
         } else {
             args.next();
+            boundary.check();
         }
     }
 };
@@ -203,11 +205,13 @@ pub const post_parse_analyze = struct {
             .query = query,
             .jstate = jstate,
         };
+        var boundary = err.beginBoundary();
         if (active_hook) |hook| {
             hook(args);
-            err.checkBoundary();
+            boundary.check();
         } else {
             args.next();
+            boundary.check();
         }
     }
 };

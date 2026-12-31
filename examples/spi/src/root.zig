@@ -269,6 +269,12 @@ pub const tests = pguana.tests(.{
                 .message_contains = "later error",
             },
         }),
+        pguana.case("handled subtransaction error does not mask a PG error", testHandledError, .{
+            .expect_error = .{
+                .sqlstate = .undefined_table,
+                .message_contains = "no_such_table",
+            },
+        }),
     },
 });
 
@@ -314,6 +320,13 @@ fn testPoisonSurvives() !void {
         error.PgError => {},
         error.OutOfMemory => return e,
     };
+}
+
+fn testHandledError() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    try testing.expectError(error.PgError, pguana.txn.subtransaction(AlwaysFail{}));
+    _ = try conn.exec("SELECT * FROM no_such_table", .{});
 }
 
 fn testStaleError() !void {
