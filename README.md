@@ -42,15 +42,23 @@ This project is incubating. It is a proof of concept: the API will change.
 - `pguana.txn.subtransaction(fn)` for work that rolls back without aborting
   the outer transaction.
 - `pguana.tests` and `pguana.case`: in-backend tests, one transaction per
-  case, with expected errors.
+  case, with expected errors, an optional `.setup` hook, and
+  `.postgresql_conf` lines for the ephemeral cluster. `.benchmarks` declares
+  in-backend benchmark rows (`pguana.benchmark` and `pguana.Bench`).
 - The `pguana` command, built on baskingspot/cli and talking to PostgreSQL
   through baskingspot/pg. The build helper wires it to the steps `zig build
-  test`, `run`, `regress`, `start`, `stop`, `status`, and `install-pg`.
+  test`, `bench`, `run`, `regress`, `start`, `stop`, `status`, `package`, and
+  `install-pg`.
+- Upgrade scripts in `sql/` are installed beside the extension script;
+  `zig build package` stages `dist/<name>-<version>/` and a tarball of it.
+- Extra C symbols for callbacks PostgreSQL looks up by name (background worker
+  entry points) via `.exports` and `pguana.symbol(fn)`.
 
 Operators, casts, and aggregates are declared in `.sql` blocks over generated
 functions and custom types.
 
-Not implemented yet: background workers, cursors, migrations, and packaging.
+Not implemented yet: zero-copy array views, `AnyElement`/`AnyArray`, and
+custom scan/executor nodes.
 
 ## Requirements
 
@@ -73,8 +81,10 @@ Examples are the end-to-end tests: `hello` (scalars, SPI, errors),
 `strings` and `srf` (text, arrays, set-returning functions), `arrays`,
 `errors` (details, hints, panics), `custom_types` (enum, composite, base,
 alias, scalars), `operators` (operator, cast, aggregate), `spi` (queries,
-parameters, prepared statements, subtransactions), `triggers`, `hooks`
-(`_PG_init` hooks), and `audit` (a trigger plus SPI audit log).
+parameters, prepared statements, cursors, subtransactions), `triggers`,
+`hooks` (`_PG_init` hooks), `bgworker` (a background worker registered in
+`_PG_init`), `audit` (a trigger plus SPI audit log), and `bench` (in-backend
+benchmark rows; `just bench`).
 
 ## Work on it
 

@@ -34,6 +34,16 @@ regress:
         fi
     done
 
+[doc("Run the in-backend benchmarks in examples/bench; args pass to the command: just bench --count=5 --filter=SpiExec")]
+[group("bench")]
+bench *ARGS:
+    cd examples/bench && zig build bench -- {{ ARGS }}
+
+[doc("Run every benchmark once: proves the rows build and run, without measuring")]
+[group("bench")]
+bench-smoke:
+    cd examples/bench && zig build bench -- --benchtime=8x --count=1 --no-env
+
 [doc("Lint Zig (ziglint and baskingspot-lint), Nix, Markdown, the workflows, and this justfile")]
 [group("lint")]
 lint:
@@ -56,4 +66,4 @@ fmt:
 
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test example regress lint
+ci: test example regress lint bench-smoke

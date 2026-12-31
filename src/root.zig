@@ -81,6 +81,8 @@ pub const TriggerTuple = @import("trigger.zig").TriggerTuple;
 // Tests.
 pub const case = tests_mod.testCase;
 pub const tests = tests_mod.tests;
+pub const benchmark = tests_mod.benchmark;
+pub const Bench = tests_mod.Bench;
 
 test {
     _ = ext;

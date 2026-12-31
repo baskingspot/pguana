@@ -13,6 +13,7 @@ const cli = @import("cli");
 const stdx = @import("stdx");
 const stdio = stdx.stdio;
 
+const bench_runner = @import("bench_runner.zig");
 const cluster = @import("cluster.zig");
 const helpers = @import("helpers.zig");
 const install = @import("install.zig");
@@ -28,6 +29,7 @@ const top_usage =
     \\usage: pguana <command> [options]
     \\  run      start the dev cluster and open psql
     \\  test     run in-backend tests on an ephemeral cluster
+    \\  bench    run in-backend benchmarks on an ephemeral cluster
     \\  regress  run SQL regression tests on an ephemeral cluster
     \\  start    start the dev cluster
     \\  stop     stop the dev cluster
@@ -75,6 +77,7 @@ const version_usage =
 const Command = enum {
     run,
     @"test",
+    bench,
     regress,
     start,
     stop,
@@ -145,6 +148,7 @@ fn dispatch(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     return switch (command) {
         .run => run_cmd.command(ctx, rest),
         .@"test" => test_runner.command(ctx, rest),
+        .bench => bench_runner.command(ctx, rest),
         .regress => regress.command(ctx, rest),
         .start => startCommand(ctx, rest),
         .stop => stopCommand(ctx, rest),
@@ -344,6 +348,7 @@ test {
     _ = @import("wire.zig");
     _ = @import("run.zig");
     _ = @import("test_runner.zig");
+    _ = @import("bench_runner.zig");
     _ = @import("regress.zig");
     _ = @import("install.zig");
 }

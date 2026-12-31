@@ -29,6 +29,9 @@ pub const Options = struct {
     add: ?[]const u8 = null,
     auto: bool = false,
     filter: ?[]const u8 = null,
+    count: u32 = 1,
+    benchtime: ?[]const u8 = null,
+    no_env: bool = false,
     destdir: ?[]const u8 = null,
 };
 

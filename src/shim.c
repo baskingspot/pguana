@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 
 /* --- module magic and the v1 function record --------------------------- */
@@ -466,4 +467,11 @@ Oid pguana_srf_column_type(void *desc, int i) {
 
 void pguana_srf_put(void *store, void *desc, const Datum *values, const bool *nulls) {
     tuplestore_putvalues((Tuplestorestate *) store, (TupleDesc) desc, values, nulls);
+}
+
+/* Monotonic nanoseconds: the backend-side clock for pguana benchmarks. */
+int64_t pguana_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t) ts.tv_sec * 1000000000LL + (int64_t) ts.tv_nsec;
 }

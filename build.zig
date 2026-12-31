@@ -396,6 +396,28 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     backend_tests.step.dependOn(&test_conf_install.step);
     test_step.dependOn(&backend_tests.step);
 
+    const bench_step = b.step("bench", "Run in-backend benchmarks on an ephemeral cluster");
+    const bench_cmd = b.addRunArtifact(runner);
+    bench_cmd.addArgs(&.{
+        "bench",
+        "--root",
+        root_path,
+        "--name",
+        options.name,
+        "--pg-config",
+        pg.program,
+        "--test-share",
+        test_share_path,
+        "--test-lib",
+        test_lib_path,
+    });
+    bench_cmd.addPassthruArgs();
+    bench_cmd.step.dependOn(&test_lib_install.step);
+    bench_cmd.step.dependOn(&test_sql_install.step);
+    bench_cmd.step.dependOn(&test_control_install.step);
+    bench_cmd.step.dependOn(&test_conf_install.step);
+    bench_step.dependOn(&bench_cmd.step);
+
     const run_step = b.step("run", "Start the dev cluster, refresh the extension, open psql");
     const run_cmd = b.addRunArtifact(runner);
     run_cmd.addArgs(&.{

@@ -11,6 +11,7 @@ const raw = @import("pguana_raw");
 const err = @import("err.zig");
 const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
+const types = @import("types.zig");
 
 pub const ExpectError = struct {
     sqlstate: ?pg.sqlstate.SqlState = null,
@@ -76,6 +77,92 @@ pub fn testCase(
     };
 }
 
+/// The handle a benchmark body loops against. `while (b.loop()) { ... }`
+/// runs the body `b.n` times inside one backend call; `b.keepAlive(value)`
+/// keeps the result of the body from being optimized away.
+pub const Bench = struct {
+    n: u64,
+    i: u64,
+
+    pub fn loop(self: *Bench) bool {
+        if (self.i >= self.n) return false;
+        self.i += 1;
+        return true;
+    }
+
+    pub fn keepAlive(self: *Bench, value: anytype) void {
+        _ = self;
+        std.mem.doNotOptimizeAway(value);
+    }
+};
+
+// ziglint-ignore: Z005 -- the public API name is pguana.benchmark, see docs/slop/api.md
+/// Declare an in-backend benchmark row. The function takes `*pguana.Bench`
+/// and returns either void or an error union with void payload.
+pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
+    const info = @typeInfo(@TypeOf(func));
+    if (info != .@"fn") @compileError("pguana: a benchmark must be a function");
+    if (info.@"fn".param_types.len != 1 or info.@"fn".param_types[0] != *Bench) {
+        @compileError("pguana: a benchmark function must take one *pguana.Bench parameter");
+    }
+    const ret = info.@"fn".return_type orelse
+        @compileError("pguana: a benchmark function must return void");
+    const ok = ret == void or
+        (@typeInfo(ret) == .error_union and @typeInfo(ret).error_union.payload == void);
+    if (!ok) @compileError("pguana: a benchmark function must return void or !void");
+
+    return struct {
+        pub const bench_name = name;
+        pub const call = func;
+
+        pub fn symbol(comptime i: usize) []const u8 {
+            return std.fmt.comptimePrint("pguana_bench_{d}", .{i});
+        }
+
+        pub fn sqlFunctionName(comptime i: usize) []const u8 {
+            return std.fmt.comptimePrint("b{d}", .{i});
+        }
+
+        pub fn sqlDecl(comptime i: usize) []const u8 {
+            return "CREATE FUNCTION pguana_test." ++ sqlgen.quoteIdent(sqlFunctionName(i)) ++
+                "(n bigint) RETURNS double precision LANGUAGE C AS 'MODULE_PATHNAME', '" ++
+                symbol(i) ++ "';\n";
+        }
+
+        pub fn sqlInsert(comptime i: usize) []const u8 {
+            return "INSERT INTO pguana_test.benchmarks (ord, name, func) VALUES (" ++
+                std.fmt.comptimePrint("{d}, ", .{i}) ++
+                sqlgen.quoteString(bench_name) ++ ", " ++
+                sqlgen.quoteString(sqlFunctionName(i)) ++ ");\n";
+        }
+
+        fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+            const n = types.decodeArg(i64, fcinfo, 0) catch |e| err.rethrow(e);
+            var b: Bench = .{ .n = @intCast(@max(n, 0)), .i = 0 };
+            const start = shim.pguana_now_ns();
+            if (@typeInfo(ret) == .error_union) {
+                @call(.auto, call, .{&b}) catch |e| err.rethrow(e);
+            } else {
+                @call(.auto, call, .{&b});
+            }
+            const end = shim.pguana_now_ns();
+            shim.pguana_set_isnull(fcinfo, false);
+            return raw.Float8GetDatum(@floatFromInt(end - start));
+        }
+
+        fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
+            return shim.pguana_finfo();
+        }
+
+        pub fn exportSymbol(comptime i: usize) void {
+            comptime {
+                @export(&callWrapper, .{ .name = symbol(i) });
+                @export(&finfoWrapper, .{ .name = "pg_finfo_" ++ symbol(i) });
+            }
+        }
+    };
+}
+
 fn sqlState(comptime code: pg.sqlstate.SqlState) []const u8 {
     const wire = code.code();
     const frozen = wire;
@@ -100,6 +187,10 @@ fn Wrapper(comptime f: anytype) type {
 pub fn tests(comptime options: anytype) type {
     const cases_raw = comptime blk: {
         if (@hasField(@TypeOf(options), "cases")) break :blk options.cases;
+        break :blk .{};
+    };
+    const benchmarks_raw = comptime blk: {
+        if (@hasField(@TypeOf(options), "benchmarks")) break :blk options.benchmarks;
         break :blk .{};
     };
     const setup_sql: ?[]const u8 = comptime blk: {
@@ -132,6 +223,23 @@ pub fn tests(comptime options: anytype) type {
                 try writer.writeAll(decl);
                 const insert = comptime Case.sqlInsert(i);
                 try writer.writeAll(insert);
+            }
+            const bench_info = @typeInfo(@TypeOf(benchmarks_raw)).@"struct";
+            if (bench_info.field_names.len > 0) {
+                try writer.writeAll(
+                    \\CREATE TABLE pguana_test.benchmarks (
+                    \\    ord integer NOT NULL,
+                    \\    name text NOT NULL,
+                    \\    func text NOT NULL
+                    \\);
+                    \\
+                    \\
+                );
+                inline for (bench_info.field_names, 0..) |fname, i| {
+                    const BenchCase = @field(benchmarks_raw, fname);
+                    try writer.writeAll(comptime BenchCase.sqlDecl(i));
+                    try writer.writeAll(comptime BenchCase.sqlInsert(i));
+                }
             }
             if (has_setup) {
                 try writer.writeAll(
@@ -174,6 +282,11 @@ pub fn tests(comptime options: anytype) type {
                 for (info.field_names, 0..) |fname, i| {
                     const Case = @field(cases_raw, fname);
                     Case.exportSymbol(i);
+                }
+                const bench_info = @typeInfo(@TypeOf(benchmarks_raw)).@"struct";
+                for (bench_info.field_names, 0..) |fname, i| {
+                    const BenchCase = @field(benchmarks_raw, fname);
+                    BenchCase.exportSymbol(i);
                 }
                 if (has_setup) {
                     @export(&setupWrapper, .{ .name = "pguana_test_setup" });

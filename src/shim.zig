@@ -94,6 +94,8 @@ pub extern fn pguana_slot_sqlstate() [*:0]const u8;
 pub extern fn pguana_slot_message() [*:0]const u8;
 pub extern fn pguana_slot_detail() [*:0]const u8;
 pub extern fn pguana_slot_hint() [*:0]const u8;
+
+pub extern fn pguana_now_ns() i64;
 pub extern fn pguana_raise_slot() noreturn;
 
 pub extern fn pguana_array_oid(elmtype: raw.Oid) raw.Oid;
