@@ -13,6 +13,7 @@ pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 - [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
 - [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
+- [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`.
 - [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
@@ -127,6 +128,7 @@ libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build
 - `.functions` maps a C symbol name to `pguana.function(impl, options)`.
 - `.types` maps SQL type names to `pguana.enumType`, `pguana.composite`, `pguana.base`, or `pguana.alias`.
 - `.sql` is a list of `pguana.sql(text, options)` blocks.
+- `.gucs` maps names to `pguana.guc.boolean`, `integer`, `real`, `string`, or `enumType` declarations; the generated `_PG_init` registers them before `.init` runs.
 - `.output_plugin` declares a logical decoding output plugin with `pguana.logical.outputPlugin`; it exports `_PG_output_plugin_init` and emits no SQL of its own.
 - `.init` names the function exported as `_PG_init`.
 - `.exports` maps extra C symbol names to `pguana.symbol(fn)` for callbacks PostgreSQL looks up by name, such as a background worker entry point.
@@ -319,6 +321,38 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 ```
 
 `Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
+
+# GUCs
+
+Declare custom configuration variables with `pguana.guc` and put them in the manifest's `.gucs`. The returned type has `define()`, `get()`, and `isDefined()`; the generated `_PG_init` calls `define()` on every `.gucs` entry before the manifest's `.init` runs, so hooks and workers registered there already see the settings. `get()` reads the current backend value.
+
+```zig
+const Mode = enum { off, warn, on };
+const mode_guc = pguana.guc.enumType(Mode, .{
+    .name = "myext.mode",
+    .short = "Example mode",
+    .values = &.{ .off, .warn, .on },
+    .default = .off,
+});
+const enabled_guc = pguana.guc.boolean(.{
+    .name = "myext.enabled",
+    .short = "Enable the feature",
+    .default = false,
+});
+
+pub const extension = pguana.extension(.{
+    .gucs = .{ .mode = mode_guc, .enabled = enabled_guc },
+    .funcs = .{},
+});
+
+fn currentMode() Mode {
+    return mode_guc.get();
+}
+```
+
+`boolean`, `integer`, `real`, `string`, and `enumType` share `.name`, `.short`, `.long` (default empty), `.context` (default `.userset`; also `.internal`, `.postmaster`, `.sighup`, `.su_backend`, `.backend`, `.suset`), and `.flags` (raw PostgreSQL `GUC_*` bits, default `0`). `integer` and `real` require `.min` and `.max`; `string` defaults to empty and returns a borrowed slice from `get()`; `enumType` uses the enum tag names as the SQL setting values. Names follow PostgreSQL syntax: a segment that is a keyword such as `limit` or `verbose` needs quoting in `SET` (`SET myext."limit" = 10`). For a custom check, assign, or show hook, use `pguana.c.DefineCustom*Variable` directly.
+
+`examples/gucs` declares one of each kind, reads them from a SQL function, and exercises both defaults and `SET`.
 
 # WAL inspection
 

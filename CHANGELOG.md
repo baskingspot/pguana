@@ -18,6 +18,7 @@ All notable changes to pguana are recorded here. The format follows
 - Examples `examples/walinspect` (SQL WAL inspection functions over `pguana.wal`) and `examples/logical` (an output plugin with in-backend and regression tests).
 - Custom types in the manifest `.types`: `pguana.enumType`, `pguana.composite`, `pguana.base`, and `pguana.alias`, with generated DDL and SQL type OID resolution. Generated type DDL runs before `.bootstrap` SQL blocks, and `extension.Registry` enables custom types in SPI through `pguana.spi.connectWith`.
 - Triggers: `pguana.Trigger` (injected parameter), `TriggerTuple`, and `TriggerResult`.
+- `pguana.guc`: typed custom GUC declarations (`boolean`, `integer`, `real`, `string`, `enumType`) with `define()`/`get()`; manifest `.gucs` registers them in the generated `_PG_init` before `.init` runs. `examples/gucs` covers defaults, `SET`, and enum validation.
 - `pguana.sql` blocks in the manifest, with `.bootstrap`, and `_PG_init` through `.init`.
 - `pguana.txn.subtransaction(fn)`.
 - `pguana.spi`: connect/finish, `connectWith(extension.Registry)` for custom types, typed parameters and `pguana.param`, `query`, `queryOne`, `exec`, `execRows`, `execRowsOne`, `queryAs`, `execRowsAs`, `prepare` with `Stmt.queryOne`, `openCursor` with `Cursor.fetch`, `row.get`, `row.getByName` (a NULL column raises `null_value_not_allowed` unless the type is optional; an unknown column name raises `undefined_column`), `row.borrow`, `row.borrowByName`. Optional function parameters such as `?[]const u8` decode NULL as `null`.
@@ -34,7 +35,7 @@ All notable changes to pguana are recorded here. The format follows
 - `pguana.Array(T)`: a borrowed array view, passed in and out without copying, with `get`, `len`, and a zero-copy `slice()` for inline scalar element types.
 - `pguana.AnyElement` and `pguana.AnyArray` for `anyelement`/`anyarray`: `AnyElement.get(T)` and `AnyElement.from(T, value)`, `AnyArray.getAny`, `AnyArray.as(T)`, `AnyArray.get(T, i)`, and `AnyArray.fromSlice(T, items)`.
 - `pguana.SetOf(T)` for `RETURNS SETOF` and `pguana.Table(Row)` for `RETURNS TABLE`, from a slice or an iterator.
-- `examples/hello`, the reference extension and end-to-end test; pgrx-shaped examples `examples/strings`, `examples/arrays`, `examples/srf`, `examples/errors`, `examples/custom_types`, `examples/operators`, `examples/spi`, `examples/triggers`, `examples/hooks`, `examples/bgworker`, `examples/walinspect`, `examples/logical`, the `examples/audit` trigger plus SPI demo, and `examples/bench` for in-backend benchmarks.
+- `examples/hello`, the reference extension and end-to-end test; pgrx-shaped examples `examples/strings`, `examples/arrays`, `examples/srf`, `examples/errors`, `examples/custom_types`, `examples/operators`, `examples/spi`, `examples/triggers`, `examples/hooks`, `examples/bgworker`, `examples/walinspect`, `examples/logical`, `examples/gucs`, the `examples/audit` trigger plus SPI demo, and `examples/bench` for in-backend benchmarks.
 - Upgrade scripts in `sql/` installed beside the extension script; `zig build package` stages `dist/<name>-<version>/` and writes the tarball.
 - Ephemeral test and regression clusters put their socket directory under `$TMPDIR` instead of the checkout, so long paths no longer hit the 107-byte Unix socket limit.
 - Control files escape single quotes in the extension comment.
