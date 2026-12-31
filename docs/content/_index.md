@@ -13,6 +13,8 @@ pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 - [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
 - [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
+- [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
+- [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
 - [Background workers](#background-workers): preload checks, latch waits, and top-level transactions.
 - [Tests and benchmarks](#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
@@ -116,7 +118,7 @@ libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build
 
 ## Read the examples
 
-[`examples/hello`](https://github.com/baskingspot/pguana/tree/main/examples/hello) is the reference extension: scalar functions, SPI, errors, and tests. The other examples isolate one area each: `strings`, `arrays`, `srf`, `errors`, `custom_types`, `operators`, `spi`, `triggers`, `hooks`, `bgworker`, `audit`, and `bench`.
+[`examples/hello`](https://github.com/baskingspot/pguana/tree/main/examples/hello) is the reference extension: scalar functions, SPI, errors, and tests. The other examples isolate one area each: `strings`, `arrays`, `srf`, `errors`, `custom_types`, `operators`, `spi`, `triggers`, `hooks`, `bgworker`, `audit`, `bench`, `walinspect`, and `logical`.
 
 # The manifest
 
@@ -125,6 +127,7 @@ libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build
 - `.functions` maps a C symbol name to `pguana.function(impl, options)`.
 - `.types` maps SQL type names to `pguana.enumType`, `pguana.composite`, `pguana.base`, or `pguana.alias`.
 - `.sql` is a list of `pguana.sql(text, options)` blocks.
+- `.output_plugin` declares a logical decoding output plugin with `pguana.logical.outputPlugin`; it exports `_PG_output_plugin_init` and emits no SQL of its own.
 - `.init` names the function exported as `_PG_init`.
 - `.exports` maps extra C symbol names to `pguana.symbol(fn)` for callbacks PostgreSQL looks up by name, such as a background worker entry point.
 
@@ -165,7 +168,7 @@ Function parameters and results use ordinary Zig types:
 
 - `bool`, `i16`, `i32`, `i64`, `f32`, `f64` map to the matching PostgreSQL types.
 - `[]const u8` is `text`, copied at the boundary. `pguana.Text` and `pguana.Bytea` are borrowed datum views with `.bytes()`.
-- `pguana.Uuid`, `pguana.Date`, `pguana.Time`, `pguana.TimeTz`, `pguana.Timestamp`, `pguana.TimestampTz`, `pguana.Interval`, `pguana.Oid`, `pguana.Name`, `pguana.Char`, `pguana.Json`, `pguana.Jsonb`, and `pguana.Numeric` cover the remaining built-in scalar types.
+- `pguana.Uuid`, `pguana.Date`, `pguana.Time`, `pguana.TimeTz`, `pguana.Timestamp`, `pguana.TimestampTz`, `pguana.Interval`, `pguana.Oid`, `pguana.Name`, `pguana.Char`, `pguana.Json`, `pguana.Jsonb`, `pguana.Numeric`, `pguana.Lsn` (`pg_lsn`), and `pguana.Xid` (`xid`) cover the remaining built-in scalar types.
 - `?T` maps to a nullable SQL type; SQL NULL decodes as `null` and `null` encodes as SQL NULL.
 - `[]const T` and `[]const ?T` are copied arrays of the built-in element types. `pguana.Array(T)` is a borrowed array view with `len`, `isEmpty`, `get`, and a zero-copy `slice()` for inline scalar element types.
 - `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read built-in types with `.get(T)` or `.as(T)`, and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`.
@@ -227,6 +230,8 @@ if (value < 0) {
 ```
 
 `pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. In a callback that returns nothing, such as a hook or background worker main, use `pguana.err.fail(code, message, options)` or `pguana.err.failFmt(code, fmt, args)` instead of returning the error. `pguana.log.debug`, `.log`, `.notice`, and `.warning` write formatted messages to the PostgreSQL server log; `notice` and `warning` also reach the client. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message when the SQLSTATE is a comptime enum. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+
+pguana's generated library entry installs `pguana.log.logFn` as `std_options.logFn`, so `std.log` messages from extension code and its dependencies go to the PostgreSQL server log. `std.log` levels map as follows: `err` and `warn` to WARNING, `info` to LOG, and `debug` to DEBUG1; a non-default scope prefixes the message with the scope name. `pguana.log.debug`, `.log`, `.notice`, and `.warning` call the PostgreSQL log at those levels directly; `notice` and `warning` also reach the client.
 
 For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 
@@ -314,6 +319,108 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 ```
 
 `Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnNew`, `returnOld`, `returnTuple`, `returnNull`, and `skip`.
+
+# WAL inspection
+
+`pguana.wal` reads the live cluster's WAL through PostgreSQL's `XLogReader`. `pguana.wal.currentLsn()` returns the flushed WAL position (the replay position on a standby); `flushLsn()` and `replayLsn()` return the two separately. `pguana.Lsn` (`pg_lsn`) and `pguana.Xid` (`xid`) are SQL value types, so LSNs and xids can cross function and SPI boundaries.
+
+```zig
+var reader: pguana.wal.Reader = try .init(.{ .start_lsn = start_lsn });
+defer reader.deinit();
+while (try reader.next()) |record| {
+    if (record.lsn.value >= end_lsn.value) break;
+    const rmgr = record.rmgrName() orelse "unknown";
+    const kind = record.recordType() orelse "";
+    const desc = try record.description(pguana.allocator);
+    _ = desc;
+    _ = rmgr;
+    _ = kind;
+}
+```
+
+`Reader.init` takes `.start_lsn` and `.mode`: `.available` (default) stops at the end of WAL that exists now and returns `null`; `.wait` blocks for future WAL. The reader owns a child memory context and must be deinitialized before that context resets. `seek(lsn)` positions at the first valid record at or after `lsn`. A `Record` borrows the reader until the next `next`, `seek`, or `deinit`.
+
+A record exposes `lsn`, `end_lsn`, `prev_lsn`, `total_len`, `xid`, `rmid`, `info`, `origin_id`, `top_level_xid`, and `main_data`. `blocks()` yields each in-use `BlockRef`: its `id`, `locator`, `fork`, `blockno`, `flags`, image and data presence, `Image` metadata (`len`, `hole_offset`, `hole_length`, `hasHole()`, `compression()`), and borrowed `data`. `restoreImage(block_id, &page)` restores a full-page image into a `[page_size]u8`. `rmgrName()` returns null for unknown or custom resource managers; `recordType()` returns `rm_identify` and `description(allocator)` copies `rm_desc` output into `allocator` using a temporary context.
+
+Reading WAL does not reserve it: checkpoints can recycle segments while a reader is positioned in them. Use a replication slot for durable consumption. In SQL, a `pguana.Table` function over `Reader` produces an inspection function like `pg_walinspect`; restrict EXECUTE with a `.sql` block when the function should not be public. The [WAL inspection example](https://github.com/baskingspot/pguana/tree/main/examples/walinspect) shows `wal_current_lsn()` and `wal_records(start_lsn, end_lsn)`.
+
+# Logical decoding
+
+A logical decoding output plugin is declared in the extension manifest with `.output_plugin = pguana.logical.outputPlugin(State, .{ ... })`. The plugin's name is the shared library base name, normally the extension name. The manifest exports `_PG_output_plugin_init`; the extension may also declare functions and SQL.
+
+```zig
+const State = struct { include_xids: bool };
+
+pub const extension = pguana.extension(.{
+    .output_plugin = pguana.logical.outputPlugin(State, .{
+        .startup = onStartup,
+        .begin = onBegin,
+        .change = onChange,
+        .commit = onCommit,
+        .message = onMessage,
+    }),
+});
+
+fn onStartup(
+    ctx: *pguana.logical.Context,
+    options: *pguana.logical.OutputOptions,
+    is_init: bool,
+) !State {
+    if (is_init) {
+        options.output_type = .textual;
+        return .{ .include_xids = true };
+    }
+    const opts = ctx.options();
+    try opts.rejectUnknown(&.{"include-xids"});
+    const include_xids = try opts.getBool("include-xids", true);
+    options.output_type = .textual;
+    return .{ .include_xids = include_xids };
+}
+
+fn onBegin(state: *State, ctx: *pguana.logical.Context, txn: pguana.logical.Transaction) !void {
+    if (state.include_xids) {
+        try ctx.emitFmt("BEGIN {d}", .{txn.xid().value});
+    } else {
+        try ctx.emit("BEGIN");
+    }
+}
+
+fn onCommit(
+    state: *State,
+    ctx: *pguana.logical.Context,
+    txn: pguana.logical.Transaction,
+    commit_lsn: pguana.Lsn,
+) !void {
+    _ = state;
+    _ = txn;
+    _ = commit_lsn;
+    try ctx.emit("COMMIT");
+}
+```
+
+`startup` runs once when a slot is created (`is_init = true`, with no options) and again at each decode start (`is_init = false`, with the slot options). It returns the state value; pguana allocates it in the decoding context and passes `*State` to the other callbacks. `.begin`, `.change`, and `.commit` are required; `.truncate`, `.message`, `.skip_origin`, and `.shutdown` are optional. Callback error unions propagate as PostgreSQL errors at the boundary; callbacks that return nothing may use `pguana.err.fail`. `.skip_origin(state, ctx, origin_id) bool` returns true to skip changes from that replication origin. Streaming and two-phase callbacks are not part of the API yet.
+
+`OutputOptions` sets `output_type` (`.binary` by default, or `.textual`) and `receive_rewrites`. `Context` exposes `options()`, `slotName()`, `memoryContext()`, `allocator()` (pinned to the decoding context), and output methods: `prepareWrite(last_write)`, `append(bytes)`, `appendByte`, `appendFmt`, `write(last_write)`, and the single-write `emit(bytes)` and `emitFmt(fmt, args)`. Only call write methods from writable callbacks (`begin`, `change`, `truncate`, `commit`, `message`); one `write` becomes one output row in `pg_logical_slot_get_changes` or one `pg_recvlogical` frame.
+
+`Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Repeated names use the last value.
+
+- `Transaction`: `xid()`, `topLevelXid()`, `gid()`, `firstLsn()`, `finalLsn()`, `endLsn()`, `originId()`, `originLsn()`, `xactTime()`, `private()`/`setPrivate()`.
+- `Relation`: `oid()`, `relNumber()`, `name()`, `namespaceOid()`, `schemaName()`, `columnCount()`, `columnName(col)`, `columnType(col)`, `isRewrite()`.
+- `Tuple`: `get(T, col)`, `getByName`, `columnText(col)`, `columnCount()`, `columnName(col)`, `isNull(col)`, `isUnchangedToast(col)`. `columnText` returns text from the type's output function in the current memory context. An unchanged on-disk TOAST column raises `feature_not_supported`.
+- `Change`: `kind()` (`.insert`, `.update`, `.delete`), `lsn()`, `originId()`, `oldTuple()`, `newTuple()`, `relationLocator()`, `truncateInfo()`. An UPDATE that changes no replica-identity column has no old tuple unless the table uses `REPLICA IDENTITY FULL`.
+- `Message`: `lsn`, `transactional`, `prefix`, `payload` (length-delimited bytes), and `txn`.
+- `TruncateInfo`: `cascade()`, `restartSequences()`.
+
+To run a plugin, the server needs `wal_level = logical`, and PostgreSQL 18 and 19 require the plugin name in `output_plugin_libraries` (the default is `'pgoutput, test_decoding'`). Put those lines in `.postgresql_conf` for in-backend tests, in `tests/regress/postgresql.conf` for regression tests, and in the project-root `postgresql.conf` for the dev cluster. Use PostgreSQL's slot functions or `pg_recvlogical`:
+
+```sql
+SELECT pg_create_logical_replication_slot('notes_slot', 'logical');
+SELECT lsn, xid, data FROM pg_logical_slot_get_changes('notes_slot', NULL, NULL, 'include-xids', '0');
+SELECT data FROM pg_logical_slot_get_binary_changes('notes_slot', NULL, NULL, 'format', 'binary');
+SELECT pg_drop_replication_slot('notes_slot') IS NOT NULL;
+```
+
+`pg_logical_slot_peek_changes` does not consume changes. A thin SQL wrapper over a slot function should revoke EXECUTE from PUBLIC in a `.sql` block when only a role should read changes. The [logical example](https://github.com/baskingspot/pguana/tree/main/examples/logical) declares a plugin with `.sql` bootstrap tables, in-backend tests, and a regression suite.
 
 # C API and hooks
 
@@ -495,5 +602,4 @@ zig build install-pg -- --destdir /tmp/greeting-install
 
 Not implemented:
 
-- WAL decoding: no decoder API yet; read WAL with `pguana.c`.
 - Windows support: pguana targets Unix-like systems.

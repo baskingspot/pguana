@@ -1,10 +1,10 @@
 # pguana WAL decoding scope
 
-Draft scope for WAL reading, WAL inspection, and logical decoding output
-plugins in pguana. Prepared against the pguana checkout's public docs and
-internal design notes (read-only), PostgreSQL 18.7 server headers in the dev
-shell, PostgreSQL `REL_18_STABLE` source, and a header diff against
-`master` (19devel) as of 2026-12-31. No checkout files were modified by this work.
+Status: M1 implemented 2026-12-31 (see "Implemented M1" at the end).
+Prepared against the pguana checkout's public docs and internal design notes
+(read-only), PostgreSQL 18.7 server headers in the dev shell, PostgreSQL
+`REL_18_STABLE` source, and a header diff against `master` (19devel) as of
+2026-12-31.
 
 **Recommendation in one paragraph.** Build two small public modules:
 `pguana.wal` (a live-cluster `XLogReader` primitive that yields typed,
@@ -1293,3 +1293,36 @@ M1 will not include:
   `doc/src/sgml/logicaldecoding.sgml`, `doc/src/sgml/config.sgml`.
 - PostgreSQL `master` (19devel) header diffs: `output_plugin.h`, `logical.h`,
   `reorderbuffer.h`, `xlogreader.h`, `xlogutils.h`.
+
+## Implemented M1 (2026-12-31)
+
+- `pguana.wal` (`src/wal.zig`): `Reader` (`init`, `deinit`, `seek`, `next`,
+  `currentLsn`, `raw`; `.available` and `.wait` modes), `Record` (header
+  fields, `main_data`, `blocks`, `block`, `maxBlockId`, `restoreImage`,
+  `rmgrName`, `recordType`, `description`), `BlockRef`, `Image`, `Fork`,
+  `RelFileLocator`, and `currentLsn`/`flushLsn`/`replayLsn`. All
+  `XLogRec*` macros and PG19 field changes are behind shim accessors
+  (`pguana_wal_*`, `pguana_rmgr_*`), including `XLogFindNextRecord`'s PG19
+  `errormsg` argument and `XLogReaderFree`/`XLogReadRecord` behavior.
+- `pguana.logical` (`src/logical.zig`): `outputPlugin(State, config)` for the
+  manifest `.output_plugin`, exporting `_PG_output_plugin_init`. Required
+  callbacks `.startup`, `.begin`, `.change`, `.commit`; optional `.truncate`,
+  `.message`, `.skip_origin`, `.shutdown`. `OutputOptions`, `Context`
+  (options, slot name, context allocator, prepare/append/appendFmt/write/emit),
+  `Options` (get/getString/getBool/getInt/rejectUnknown/iterator),
+  `Transaction`, `Relation`, `Tuple`, `Change`, `TruncateInfo`, `Message`.
+  Errors cross the boundary through `err.rethrow`; state is allocated in
+  `ctx->context`.
+- `pguana.Lsn` (`pg_lsn`) and `pguana.Xid` (`xid`) value types with datum
+  shims and SQL type/OID mapping.
+- CLI: dev cluster reads project-root `postgresql.conf`, regression cluster
+  reads `tests/regress/postgresql.conf`.
+- Examples: `examples/walinspect` (`wal_current_lsn`, `wal_records` table
+  function with in-backend tests and regression) and `examples/logical` (a
+  text/binary output plugin with options, trigger-free change decoding,
+  in-backend tests and regression). Both pass PostgreSQL 18 and 19.
+- Differences from the draft: PostgreSQL 18 and 19 message callbacks have the
+  same signature (no xid argument), so `Message` carries `txn: ?Transaction`;
+  `restoreImage` is implemented but not exercised by the examples; streaming
+  and two-phase callbacks remain deferred (M2); M3 (native slot/consumer,
+  offline WAL reader, custom rmgr) remains deferred.

@@ -15,9 +15,11 @@ pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 
 - [The manifest](https://baskingspot.dev/pguana/#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](https://baskingspot.dev/pguana/#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
-- [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
+- [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, `pguana.log`, and the exception guard.
 - [SPI and transactions](https://baskingspot.dev/pguana/#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](https://baskingspot.dev/pguana/#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
+- [WAL inspection](https://baskingspot.dev/pguana/#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
+- [Logical decoding](https://baskingspot.dev/pguana/#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](https://baskingspot.dev/pguana/#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
 - [Background workers](https://baskingspot.dev/pguana/#background-workers): preload checks, latch waits, and top-level transactions.
 - [Tests and benchmarks](https://baskingspot.dev/pguana/#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
@@ -25,7 +27,6 @@ pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 
 Not implemented:
 
-- WAL decoding: read WAL with `pguana.c`.
 - Windows support.
 
 ## Install
@@ -62,7 +63,7 @@ pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install with `pg_config
 
 - The [guide](https://baskingspot.dev/pguana/) shows how to create an extension, declare functions and types, use SPI and triggers, and test and package the result.
 - The [API reference](https://baskingspot.dev/pguana/api/) documents every symbol.
-- [`examples/`](examples/) has the reference extension `hello` and smaller examples for each area.
+- [`examples/`](examples/) has the reference extension `hello`, `walinspect`, `logical`, and smaller examples for each area.
 
 ## Work on it
 
