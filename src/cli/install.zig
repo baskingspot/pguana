@@ -128,14 +128,9 @@ fn ensureDir(ctx: *Context, dir: []const u8) !void {
             dir,
             @errorName(err),
         });
-        switch (err) {
-            error.ReadOnlyFileSystem, error.AccessDenied => {
-                try helpers.report(ctx, "the destination is not writable; " ++
-                    "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
-                    "or point PG_CONFIG at a writable PostgreSQL install", .{});
-            },
-            else => {},
-        }
+        try helpers.report(ctx, "the destination is not writable; " ++
+            "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
+            "or point PG_CONFIG at a writable PostgreSQL install", .{});
         return error.Reported;
     };
 }
@@ -147,14 +142,9 @@ fn copyInto(ctx: *Context, src: []const u8, dest: []const u8) !void {
             dest,
             @errorName(err),
         });
-        switch (err) {
-            error.ReadOnlyFileSystem, error.AccessDenied => {
-                try helpers.report(ctx, "the destination is not writable; " ++
-                    "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
-                    "or point PG_CONFIG at a writable PostgreSQL install", .{});
-            },
-            else => {},
-        }
+        try helpers.report(ctx, "the destination is not writable; " ++
+            "pass --destdir DIR (zig build install-pg -- --destdir DIR) " ++
+            "or point PG_CONFIG at a writable PostgreSQL install", .{});
         return error.Reported;
     };
 }

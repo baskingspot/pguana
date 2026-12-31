@@ -170,6 +170,13 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
             continue;
         }
 
+        if (opts.auto) {
+            try helpers.makeDirPath(ctx, expected_dir);
+            try helpers.writeFileAbsolute(ctx.io, expected_path, actual);
+            try ctx.stdout.print("updated {d} - {s}\n", .{ index, name });
+            continue;
+        }
+
         failed += 1;
         try ctx.stdout.print("not ok {d} - {s}\n", .{ index, name });
         const actual_path = try path.join(ctx.arena, &.{
@@ -187,11 +194,6 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
             );
         }
         try printDiff(ctx, expected_label, actual_path, expected_bytes, actual);
-
-        if (opts.auto) {
-            try helpers.makeDirPath(ctx, expected_dir);
-            try helpers.writeFileAbsolute(ctx.io, expected_path, actual);
-        }
     }
     return if (failed == 0) 0 else 1;
 }

@@ -133,11 +133,15 @@ The SQL name of a function is the field name; pass `.name = "sql_name"` to overr
 - `.args`: a tuple of argument names or `pguana.arg(name, .{ .default = ..., .variadic = true })`. The tuple length must match the SQL parameters.
 - `.volatility`: `.@"volatile"` (default), `.stable`, or `.immutable`.
 - `.parallel`: `.unsafe` (default), `.restricted`, or `.safe`.
-- `.strict`: `.infer` (default; STRICT unless a parameter is optional), `.strict`, or `.not_strict`.
+- `.strict`: `.infer` (default; STRICT unless a parameter is nullable `?T`), `.strict`, or `.not_strict`.
 - `.cost`, `.rows`, `.leakproof`, `.security` (`.invoker` or `.definer`), and `.schema`.
 - `.name` overrides the SQL function name.
 
-SQL blocks run in manifest order. A block with `.bootstrap = true` runs before the generated functions; use it for tables and schemas the functions reference:
+Generated SQL has four phases, in order: custom type DDL, `.bootstrap = true` SQL blocks in manifest order, generated functions, then all other SQL blocks in manifest order. Put tables and schemas the functions reference in `.bootstrap` blocks, and triggers, operators, casts, and aggregates over generated functions in ordinary blocks:
+
+```text
+custom types -> bootstrapped SQL blocks -> generated functions -> other SQL blocks
+```
 
 ```zig
 .sql = .{
@@ -276,9 +280,11 @@ pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
 
 # Triggers
 
-Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper injects it; the SQL return type is `trigger` when the function returns `pguana.TriggerResult`. Set `.strict = .not_strict` on the function options.
+Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper injects it; the SQL return type is `trigger` when the function returns `pguana.TriggerResult`. Set `.strict = .not_strict` on the function options and omit `.args` (it is empty because the trigger parameter is injected):
 
 ```zig
+.before_insert = pguana.function(beforeInsert, .{ .strict = .not_strict }),
+
 fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
     if (trigger.operation() != .insert) return .returnNull();
     var tuple = trigger.new() orelse return .skip();
@@ -416,7 +422,7 @@ const body = (try conn.execRowsOne([]const u8, "SELECT body FROM notes WHERE id 
 
 `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; Zig prints the host test summary first, then the in-backend cases print the `pguana:` summary.
 
-Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
+Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests and exits 0, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
 
 Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
 
