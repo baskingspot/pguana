@@ -8,6 +8,14 @@
 
 #include <stdint.h>
 
+/* Boundary and error flags shared with the Zig runtime (src/err.zig). */
+extern bool pguana_poisoned;
+extern bool pguana_cancel_pending;
+extern bool pguana_slot_live;
+extern bool pguana_slot_propagating;
+extern uint64_t pguana_slot_owner_depth;
+extern uint64_t pguana_boundary_depth;
+
 typedef int (*pguana_thunk_fn)(void *ctx);
 
 Datum pguana_heap_getattr(HeapTuple tup, int attnum, TupleDesc desc, bool *isnull);
@@ -91,9 +99,7 @@ void pguana_clear_all_flags(void);
 void pguana_mark_handled(void);
 bool pguana_slot_is_outer(void);
 bool pguana_outer_error_propagating(void);
-void pguana_boundary_enter(void);
 void pguana_boundary_leave(bool clear_own);
-bool pguana_boundary_finish(void);
 void pguana_raise_slot(void);
 int pguana_try(pguana_thunk_fn thunk, void *ctx);
 void pguana_panic(const char *message);

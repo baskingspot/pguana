@@ -5,6 +5,40 @@ const c = @import("pguana_c");
 
 pub const Thunk = *const fn (*anyopaque) callconv(.c) c_int;
 
+pub var pguana_poisoned: bool = false;
+pub var pguana_cancel_pending: bool = false;
+pub var pguana_slot_live: bool = false;
+pub var pguana_slot_propagating: bool = false;
+pub var pguana_slot_owner_depth: u64 = 0;
+pub var pguana_boundary_depth: u64 = 0;
+
+comptime {
+    @export(&pguana_poisoned, .{
+        .name = "pguana_poisoned",
+        .visibility = .hidden,
+    });
+    @export(&pguana_cancel_pending, .{
+        .name = "pguana_cancel_pending",
+        .visibility = .hidden,
+    });
+    @export(&pguana_slot_live, .{
+        .name = "pguana_slot_live",
+        .visibility = .hidden,
+    });
+    @export(&pguana_slot_propagating, .{
+        .name = "pguana_slot_propagating",
+        .visibility = .hidden,
+    });
+    @export(&pguana_slot_owner_depth, .{
+        .name = "pguana_slot_owner_depth",
+        .visibility = .hidden,
+    });
+    @export(&pguana_boundary_depth, .{
+        .name = "pguana_boundary_depth",
+        .visibility = .hidden,
+    });
+}
+
 pub extern fn pguana_magic() *const c.Pg_magic_struct;
 pub extern fn pguana_finfo() *const c.Pg_finfo_record;
 
@@ -133,9 +167,7 @@ pub extern fn pguana_clear_all_flags() void;
 pub extern fn pguana_mark_handled() void;
 pub extern fn pguana_outer_error_propagating() bool;
 pub extern fn pguana_slot_is_outer() bool;
-pub extern fn pguana_boundary_enter() void;
 pub extern fn pguana_boundary_leave(clear_own: bool) void;
-pub extern fn pguana_boundary_finish() bool;
 
 pub extern fn pguana_now_ns() i64;
 

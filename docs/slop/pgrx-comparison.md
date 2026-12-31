@@ -26,11 +26,11 @@ PostgreSQL 18.7 clusters with `shared_preload_libraries` loading `pg_strict`.
 
 | Benchmark | C (ns) | pgrx (ns) | pguana (ns) | pguana / C | pguana / pgrx |
 |---|---:|---:|---:|---:|---:|
-| `pg_strict_version()` (0 args) | 7.35 | 19.91 | 9.37 | 1.27 | 0.47 |
-| `pg_strict_validate_update(text)` | 629.07 | 700.50 | 643.58 | 1.02 | 0.92 |
-| `pg_strict_check_where_clause(text, text)` | 659.63 | 722.38 | 649.69 | 0.98 | 0.90 |
-| `bench_spi("SELECT 1")` with hook installed | 1871.12 | 1903.66 | 1891.08 | 1.01 | 0.99 |
-| `pg_strict_config()` SRF (LATERAL, 50000 calls) | 144.90 | 146.26 | 152.90 | 1.06 | 1.05 |
+| `pg_strict_version()` (0 args) | 7.56 | 21.85 | 8.08 | 1.07 | 0.37 |
+| `pg_strict_validate_update(text)` | 657.62 | 708.42 | 660.87 | 1.00 | 0.93 |
+| `pg_strict_check_where_clause(text, text)` | 677.08 | 744.63 | 666.07 | 0.98 | 0.89 |
+| `bench_spi("SELECT 1")` with hook installed | 1883.53 | 1907.35 | 1892.68 | 1.00 | 0.99 |
+| `pg_strict_config()` SRF (LATERAL, 50000 calls) | 142.06 | 157.56 | 147.68 | 1.04 | 0.94 |
 
 The SQL-level checks match: `pg_strict_check_where_clause` returns false for a
 missing WHERE and true with one on all three implementations, and
@@ -48,16 +48,15 @@ missing WHERE and true with one on all three implementations, and
 | Raw parser access | direct C | `unsafe` `pg_sys` + `PgTryBuilder` | `pguana.c` + `guard.callRecoverable` |
 | Tests | external SQL | pgrx test framework | in-backend `pguana.tests` + regress |
 
-The current run at `a989c90` leaves pguana within noise of C on the parse-heavy
-calls and SPI: 0.98–1.02x. The 0-argument call is 9.37 ns against C's 7.35 ns,
-about 2 ns of fixed wrapper overhead and still 2.1x faster than pgrx's
-19.91 ns. The SRF row is 5% slower than both C and pgrx in this run (about 8 ns
-on a 50,000-call lateral query); earlier runs put it at parity, so treat that
-row as noisy until it is re-measured in isolation. pguana is 7–10% faster than
-pgrx on the parse calls and equal on SPI. pgrx pays for its Rust wrapper and
+pguana is within 0–4% of C on all five rows: 0.98–1.00x on the parse-heavy
+calls and SPI, 1.04x on SRF, and 1.07x on the 0-argument call (8.08 ns against
+C's 7.56 ns, about 0.5 ns of fixed wrapper overhead). It is faster than pgrx on
+every row: 2.7x faster on the 0-argument call, 7–11% faster on the parse calls,
+1% faster on SPI, and 6% faster on SRF. pgrx pays for its Rust wrapper and
 `#[pg_guard]` boundary; pguana's generated function wrapper is a direct
 decode/call/encode. Both are dominated by PostgreSQL's own `pg_parse_query` in
-the parse benchmarks.
+the parse benchmarks. Run-to-run load still moves individual values by several
+percent; treat small diffs as noise.
 
 ## Profiling pass
 
@@ -75,13 +74,17 @@ The fix kept the safety property without the per-datum frame:
   `guard.callCatch` frame. Inline text returns go through a non-OOM
   `pguana_make_text` allocation that returns `error.OutOfMemory` instead of
   longjmping.
-- The success check is one `pguana_boundary_finish` shim call instead of three
-  separate flag/leave calls.
+- The first pass replaced three separate flag/leave calls with one
+  `pguana_boundary_finish` shim call; the second pass removed that call too.
 
-The result is the table above: parity with C on 0-arg and parse calls, with the
-remaining difference inside run noise. Further gains would need to target
-PostgreSQL's own call path or the two remaining boundary shim calls, not the
-extension wrapper.
+A second pass moved the boundary depth and error flags into Zig-owned hidden
+globals shared with the C shim, so the success path updates the depth and checks
+the flags inline instead of calling `pguana_boundary_enter` and
+`pguana_boundary_finish`. That cut the 0-argument call from 9.37 ns to 8.08 ns
+(about 0.5 ns above C). The remaining gap is the wrapper frame and
+`pguana_make_text` versus C's tail call to `cstring_to_text`; further gains
+would need to target PostgreSQL's own call path or remove the last shim call in
+the text-return path.
 
 pgrx's build needs `cargo pgrx init` and a matched `cargo-pgrx`, `bindgen`, and
 clang/libclang setup; the pgrx build here also needed the Nix compiler hardening

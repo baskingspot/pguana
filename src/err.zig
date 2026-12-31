@@ -122,7 +122,16 @@ pub const Boundary = struct {
     pub fn check(self: *Boundary) void {
         if (!self.active) return;
         self.active = false;
-        if (shim.pguana_boundary_finish()) rethrow(error.PgError);
+        if (shim.pguana_poisoned or shim.pguana_cancel_pending) {
+            shim.pguana_boundary_leave(false);
+            rethrow(error.PgError);
+        }
+        const depth = shim.pguana_boundary_depth;
+        if (shim.pguana_slot_live and shim.pguana_slot_owner_depth == depth) {
+            shim.pguana_boundary_leave(true);
+        } else if (depth > 0) {
+            shim.pguana_boundary_depth = depth - 1;
+        }
     }
 
     pub fn finish(self: *Boundary, comptime T: type, result: Error!T) T {
@@ -147,6 +156,6 @@ pub const Boundary = struct {
 };
 
 pub fn beginBoundary() Boundary {
-    shim.pguana_boundary_enter();
+    shim.pguana_boundary_depth += 1;
     return .{ .active = true };
 }

@@ -434,12 +434,6 @@ static struct {
 } pguana_slot;
 
 static MemoryContext pguana_error_context = NULL;
-static bool pguana_poisoned = false;
-static bool pguana_cancel_pending = false;
-static bool pguana_slot_live = false;
-static bool pguana_slot_propagating = false;
-static uint64_t pguana_slot_owner_depth = 0;
-static uint64_t pguana_boundary_depth = 0;
 static ErrorData *pguana_saved_error = NULL;
 
 static void pguana_init_error_context(void) {
@@ -574,10 +568,6 @@ bool pguana_outer_error_propagating(void) {
     return (bool)(pguana_slot_is_outer() && pguana_slot_propagating);
 }
 
-void pguana_boundary_enter(void) {
-    pguana_boundary_depth++;
-}
-
 void pguana_boundary_leave(bool clear_own) {
     uint64_t depth = pguana_boundary_depth;
     if (pguana_boundary_depth > 0) pguana_boundary_depth--;
@@ -586,15 +576,6 @@ void pguana_boundary_leave(bool clear_own) {
         pguana_slot_store_n(0, NULL, 0, NULL, 0, NULL, 0);
         pguana_slot.sqlstate[0] = '\0';
     }
-}
-
-bool pguana_boundary_finish(void) {
-    if (pguana_poisoned || pguana_cancel_pending) {
-        pguana_boundary_leave(false);
-        return true;
-    }
-    pguana_boundary_leave(true);
-    return false;
 }
 
 /* Raise the slot as a PostgreSQL ERROR. Does not return. */
