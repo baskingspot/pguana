@@ -10,6 +10,7 @@ const c = @import("pguana_c");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const palloc = @import("mem.zig");
+const shim = @import("shim.zig");
 const types = @import("types.zig");
 
 /// A trigger invocation. An injected parameter: lazy `pguana.function`
@@ -166,12 +167,12 @@ pub const TriggerTuple = struct {
 
     /// The raw datum and NULL flag for a 0-based column.
     pub fn datum(self: TriggerTuple, col: usize) !Field {
-        const natts: usize = @intCast(self.desc.*.natts);
+        const natts: usize = self.columnCount();
         if (col >= natts) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
         var isnull = false;
-        const value = c.heap_getattr(self.tuple, @intCast(col + 1), self.desc, &isnull);
+        const value = shim.pguana_heap_getattr(self.tuple, @intCast(col + 1), self.desc, &isnull);
         return .{ .datum = value, .isnull = isnull };
     }
 
@@ -226,16 +227,15 @@ pub const TriggerTuple = struct {
 
     /// Number of columns in the row, including dropped columns.
     pub fn columnCount(self: TriggerTuple) usize {
-        return @intCast(self.desc.*.natts);
+        return @intCast(shim.pguana_tupdesc_natts(self.desc));
     }
 
     /// Name of a 0-based column, or null when the column was dropped or the
     /// index is out of range.
     pub fn columnName(self: TriggerTuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
-        const attr = c.TupleDescAttr(self.desc, @intCast(col));
-        if (attr == null or attr.*.attisdropped) return null;
-        return mem.sliceTo(&attr.*.attname.data, 0);
+        const name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(col)) orelse return null;
+        return mem.span(name);
     }
 
     /// Render a 0-based column as text with its type's output function, or
@@ -245,8 +245,7 @@ pub const TriggerTuple = struct {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
-        const attr = c.TupleDescAttr(self.desc, @intCast(col));
-        if (attr == null or attr.*.attisdropped) return null;
+        if (self.columnName(col) == null) return null;
         const value = try guard.call(c.SPI_getvalue, .{
             self.tuple,
             self.desc,
@@ -275,7 +274,7 @@ pub const TriggerTuple = struct {
     }
 
     fn modify(self: TriggerTuple, col: usize, value: c.Datum, is_null: bool) !TriggerTuple {
-        const natts: usize = @intCast(self.desc.*.natts);
+        const natts: usize = self.columnCount();
         if (col >= natts) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
@@ -319,17 +318,17 @@ pub const TriggerResult = struct {
 
     /// Return a tuple (typically the modified NEW row from a BEFORE trigger).
     pub fn returnNew(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = c.PointerGetDatum(@ptrCast(tuple.tuple)) };
+        return .{ .datum = shim.pguana_pointer_datum(@ptrCast(tuple.tuple)) };
     }
 
     /// Return the OLD row unchanged.
     pub fn returnOld(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = c.PointerGetDatum(@ptrCast(tuple.tuple)) };
+        return .{ .datum = shim.pguana_pointer_datum(@ptrCast(tuple.tuple)) };
     }
 
     /// Return an explicit tuple.
     pub fn returnTuple(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = c.PointerGetDatum(@ptrCast(tuple.tuple)) };
+        return .{ .datum = shim.pguana_pointer_datum(@ptrCast(tuple.tuple)) };
     }
 
     /// Return NULL: skip the operation for a BEFORE row trigger, or the

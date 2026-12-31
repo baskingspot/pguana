@@ -1,0 +1,5 @@
+# Run the full gate against both supported PostgreSQL majors.
+jobs:
+  - recipe: ci
+  - recipe: ci
+    shell: pg19

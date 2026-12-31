@@ -27,21 +27,34 @@
 
       perSystem =
         { pkgs, config, ... }:
+        let
+          shellInputs = [
+            config.devShells.base
+            config.devShells.docs
+            config.devShells.shed
+            config.devShells.zig
+          ];
+        in
         {
           devShells.default = pkgs.mkShell {
-            inputsFrom = [
-              config.devShells.base
-              config.devShells.docs
-              config.devShells.shed
-              config.devShells.zig
-            ];
+            inputsFrom = shellInputs;
 
-            # Project-specific tools. PostgreSQL 18 is the development server
-            # and headers; pg_config is the separate nixpkgs wrapper that
-            # points at the store paths.
+            # Project-specific tools. PostgreSQL 18 is the default development
+            # server and headers; pg_config is the separate nixpkgs wrapper
+            # that points at the store paths.
             packages = with pkgs; [
               postgresql_18
               postgresql_18.pg_config
+            ];
+          };
+
+          # The same shell against PostgreSQL 19. CI runs `just ci` in both
+          # shells.
+          devShells.pg19 = pkgs.mkShell {
+            inputsFrom = shellInputs;
+            packages = with pkgs; [
+              postgresql_19
+              postgresql_19.pg_config
             ];
           };
         };

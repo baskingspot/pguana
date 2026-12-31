@@ -30,8 +30,11 @@ pub const PgConfig = struct {
                 "cannot read a PostgreSQL version from `{s} --version`: {s}",
                 .{ program, version },
             );
-        if (major < 18) {
-            fail("PostgreSQL 18 or newer is required; `{s}` reports {s}", .{ program, version });
+        if (major < 18 or major > 19) {
+            fail("pguana supports PostgreSQL 18 and 19; `{s}` reports {s}", .{
+                program,
+                version,
+            });
         }
         return .{
             .program = program,
@@ -205,6 +208,7 @@ fn createCliModule(
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    b.graph.poisonCache();
 
     const stdx_dep = b.dependency("stdx", .{ .target = target, .optimize = optimize });
     const pg_dep = b.dependency("pg", .{ .target = target, .optimize = optimize });
@@ -259,6 +263,9 @@ pub fn build(b: *std.Build) !void {
 
 pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     if (options.name.len == 0) @panic("pguana: extension name is required");
+    // pg_config and the server headers can change between invocations through
+    // PG_CONFIG or PATH; the configure cache must not hide that.
+    b.graph.poisonCache();
     const pg_config_option = options.pg_config orelse
         b.option(
             []const u8,

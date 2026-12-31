@@ -533,8 +533,7 @@ pub fn Row(comptime Registry: type) type {
                 @intCast(col + 1),
                 &isnull,
             });
-            const attr = c.TupleDescAttr(desc, @intCast(col));
-            const column_oid: c.Oid = if (attr == null) 0 else attr.*.atttypid;
+            const column_oid = shim.pguana_tupdesc_attr_typid(desc, @intCast(col));
             return decodeColumn(Registry, T, datum, isnull, column_oid);
         }
 
@@ -548,7 +547,7 @@ pub fn Row(comptime Registry: type) type {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
             const desc = table.tupdesc;
-            const natts: usize = @intCast(desc[0].natts);
+            const natts: usize = @intCast(shim.pguana_tupdesc_natts(desc));
             var i: usize = 0;
             while (i < natts) : (i += 1) {
                 const fname = try guard.call(c.SPI_fname, .{ desc, @intCast(i + 1) });

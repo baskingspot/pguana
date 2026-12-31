@@ -99,6 +99,19 @@ pub extern fn pguana_slot_hint() [*:0]const u8;
 
 pub extern fn pguana_now_ns() i64;
 
+pub extern fn pguana_heap_getattr(
+    tup: c.HeapTuple,
+    attnum: c_int,
+    desc: c.TupleDesc,
+    isnull: *bool,
+) c.Datum;
+
+pub extern fn pguana_pointer_datum(ptr: ?*const anyopaque) c.Datum;
+
+pub extern fn pguana_tupdesc_natts(desc: c.TupleDesc) c_int;
+pub extern fn pguana_tupdesc_attr_name(desc: c.TupleDesc, i: c_int) ?[*:0]const u8;
+pub extern fn pguana_tupdesc_attr_typid(desc: c.TupleDesc, i: c_int) c.Oid;
+
 pub extern fn pguana_array_len(d: c.Datum) c_int;
 pub extern fn pguana_array_view(
     d: c.Datum,

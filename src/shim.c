@@ -20,6 +20,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
+#include "utils/typcache.h"
 #include "parser/parse_type.h"
 
 #include <stdint.h>
@@ -212,6 +213,27 @@ Oid pguana_fn_ret_type(FunctionCallInfo fcinfo) {
 
 Oid pguana_array_element_type(Oid array_oid) {
     return get_element_type(array_oid);
+}
+
+Datum pguana_heap_getattr(HeapTuple tup, int attnum, TupleDesc desc, bool *isnull) {
+    return heap_getattr(tup, attnum, desc, isnull);
+}
+
+Datum pguana_pointer_datum(const void *ptr) {
+    return PointerGetDatum(ptr);
+}
+
+int pguana_tupdesc_natts(TupleDesc desc) {
+    return desc->natts;
+}
+
+const char *pguana_tupdesc_attr_name(TupleDesc desc, int i) {
+    Form_pg_attribute attr = TupleDescAttr(desc, i);
+    return attr->attisdropped ? NULL : NameStr(attr->attname);
+}
+
+Oid pguana_tupdesc_attr_typid(TupleDesc desc, int i) {
+    return TupleDescAttr(desc, i)->atttypid;
 }
 
 /* Resolve a SQL type name (possibly schema-qualified) to its OID. */
@@ -519,7 +541,7 @@ bool pguana_array_get(Datum d, int index, Datum *value, bool *isnull) {
     int nitems = ArrayGetNItems(ARR_NDIM(arr), ARR_DIMS(arr));
     if (index < 0 || index >= nitems) return false;
     bool hasnull = ARR_HASNULL(arr);
-    bits8 *bitmap = hasnull ? ARR_NULLBITMAP(arr) : NULL;
+    uint8 *bitmap = hasnull ? ARR_NULLBITMAP(arr) : NULL;
     if (hasnull && bitmap && (bitmap[index / 8] & (1 << (index % 8))) == 0) return true;
     int16 typlen;
     bool typbyval;
