@@ -53,6 +53,9 @@ fn backgroundWorkerMain() !void {
     while (true) {
         pguana.bgworker.wait(100);
         pguana.txn.transaction(insertTick) catch {
+            pguana.log.warning("background worker tick failed: {s}", .{
+                pguana.err.current().message,
+            });
             pguana.err.clear();
         };
     }

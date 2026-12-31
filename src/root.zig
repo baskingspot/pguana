@@ -66,6 +66,7 @@ pub const bgworker = @import("bgworker.zig");
 pub const err = @import("err.zig");
 pub const Error = err.Error;
 pub const guard = @import("guard.zig");
+pub const log = @import("log.zig");
 pub const mem = @import("mem.zig");
 pub const allocator = mem.allocator;
 pub const contextAllocator = mem.contextAllocator;

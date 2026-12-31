@@ -358,7 +358,7 @@ fn sqlTypeComptimeWith(comptime T: type, comptime Registry: type) []const u8 {
     if (T == i64) return "bigint";
     if (T == f32) return "real";
     if (T == f64) return "double precision";
-    if (T == []const u8) return "text";
+    if (T == []const u8 or T == []u8) return "text";
     if (T == Text) return "text";
     if (T == Bytea) return "bytea";
     if (T == FnCall) @compileError("pguana: FnCall has no SQL type");
@@ -484,7 +484,7 @@ pub fn oidFor(comptime T: type) c.Oid {
     if (T == i64) return @intCast(c.INT8OID);
     if (T == f32) return @intCast(c.FLOAT4OID);
     if (T == f64) return @intCast(c.FLOAT8OID);
-    if (T == []const u8 or T == Text) return @intCast(c.TEXTOID);
+    if (T == []const u8 or T == []u8 or T == Text) return @intCast(c.TEXTOID);
     if (T == Bytea) return @intCast(c.BYTEAOID);
     if (T == Uuid) return @intCast(c.UUIDOID);
     if (T == Date) return @intCast(c.DATEOID);
@@ -634,10 +634,12 @@ pub fn decodeDatumWith(
     }
     if (T == Char) return .{ .value = @bitCast(c.DatumGetChar(d)) };
     if (T == Json or T == Jsonb or T == Numeric) return .{ .datum = d };
-    if (T == []const u8) {
+    if (T == []const u8 or T == []u8) {
         var ptr: [*]const u8 = undefined;
         const len = shim.pguana_text_bytes(d, &ptr);
-        return ptr[0..@intCast(len)];
+        const slice = ptr[0..@intCast(len)];
+        if (T == []u8) return @constCast(slice);
+        return slice;
     }
     if (T == Text) return .{ .datum = d };
     if (T == Bytea) return .{ .datum = d };
@@ -680,7 +682,7 @@ pub fn encodeDatumWith(
     if (T == Name) return shim.pguana_name_make(&value.data);
     if (T == Char) return c.CharGetDatum(@bitCast(value.value));
     if (T == Json or T == Jsonb or T == Numeric) return value.datum;
-    if (T == []const u8) {
+    if (T == []const u8 or T == []u8) {
         const ptr: [*]const u8 = if (value.len == 0) "" else value.ptr;
         return shim.pguana_make_text(ptr, @intCast(value.len));
     }

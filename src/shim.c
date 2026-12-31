@@ -215,6 +215,16 @@ Oid pguana_array_element_type(Oid array_oid) {
     return get_element_type(array_oid);
 }
 
+void pguana_log(int level, const char *msg) {
+    switch (level) {
+        case 0: elog(DEBUG1, "%s", msg); break;
+        case 1: elog(LOG, "%s", msg); break;
+        case 2: elog(NOTICE, "%s", msg); break;
+        case 3: elog(WARNING, "%s", msg); break;
+        default: elog(LOG, "%s", msg); break;
+    }
+}
+
 Datum pguana_heap_getattr(HeapTuple tup, int attnum, TupleDesc desc, bool *isnull) {
     return heap_getattr(tup, attnum, desc, isnull);
 }

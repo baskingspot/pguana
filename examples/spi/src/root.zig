@@ -203,8 +203,17 @@ pub const tests = pguana.tests(.{
         pguana.case("subtransaction commit", testSubtransactionCommit, .{}),
         pguana.case("setup ran once", testSetupVisible, .{}),
         pguana.case("fetches a cursor in batches", testCursorBatches, .{}),
+        pguana.case("binds a mutable byte slice", testMutableBytesParam, .{}),
     },
 });
+
+fn testMutableBytesParam() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const text = try pguana.allocator.print("hello {s}", .{"spi"});
+    const len = (try conn.queryOne(i32, "SELECT length($1)", .{text})).?;
+    try testing.expectEqual(@as(i32, 9), len);
+}
 
 fn testCursorBatches() !void {
     var conn = try pguana.spi.connect();

@@ -112,10 +112,11 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const ext_ident = try helpers.quoteIdent(ctx.arena, paths.name);
     try ensureDevDatabase(ctx, &dev, port, db_name);
 
-    if (!opts.keep) {
+    const exists = try extensionExists(ctx, &dev, port, db_name, paths.name);
+    if (!opts.keep or !exists) {
         var client = try connectTo(ctx, &dev, port, db_name);
         defer client.deinit();
-        {
+        if (!opts.keep) {
             const sql = try ctx.arena.print("DROP EXTENSION IF EXISTS {s} CASCADE", .{ext_ident});
             var outcome = try client.query(ctx.gpa, sql);
             defer outcome.deinit();
@@ -153,6 +154,31 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const replace_err = std.process.replace(ctx.io, .{ .argv = argv.items });
     try helpers.report(ctx, "cannot exec psql: {s}", .{@errorName(replace_err)});
     return 1;
+}
+
+fn extensionExists(
+    ctx: *Context,
+    dev: *const cluster.Dev,
+    port: u16,
+    db_name: []const u8,
+    ext_name: []const u8,
+) !bool {
+    var client = try connectTo(ctx, dev, port, db_name);
+    defer client.deinit();
+    var outcome = try client.query(ctx.gpa, "SELECT extname FROM pg_extension");
+    defer outcome.deinit();
+    if (outcome.error_info) |*err| {
+        try wire.printError(ctx.stderr, "cannot list extensions", err);
+        return error.Reported;
+    }
+    for (outcome.rows) |row| {
+        if (row.len > 0) {
+            if (row[0]) |value| {
+                if (mem.eql(u8, value, ext_name)) return true;
+            }
+        }
+    }
+    return false;
 }
 
 /// Create `db_name` on the dev cluster if it does not exist.
