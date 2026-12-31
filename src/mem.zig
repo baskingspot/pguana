@@ -6,12 +6,12 @@ const std = @import("std");
 const Alignment = std.mem.Alignment;
 const Allocator = std.mem.Allocator;
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
-pub const MemoryContext = raw.MemoryContext;
+pub const MemoryContext = c.MemoryContext;
 
 pub fn currentContext() MemoryContext {
-    return raw.CurrentMemoryContext;
+    return c.CurrentMemoryContext;
 }
 
 /// The `std.mem.Allocator` over `CurrentMemoryContext`.
@@ -50,7 +50,7 @@ fn currentAlloc(
 ) ?[*]u8 {
     _ = ctx;
     _ = ret_addr;
-    return pallocAlloc(raw.CurrentMemoryContext, len, alignment);
+    return pallocAlloc(c.CurrentMemoryContext, len, alignment);
 }
 
 fn pinnedAlloc(
@@ -65,13 +65,13 @@ fn pinnedAlloc(
 }
 
 fn pallocAlloc(mc: MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
-    if (len > raw.MaxAllocSize) return null;
+    if (len > c.MaxAllocSize) return null;
     const size: usize = if (len == 0) 1 else len;
     const align_bytes = alignment.toByteUnits();
     const p = if (align_bytes > @sizeOf(usize))
-        raw.MemoryContextAllocAligned(mc, size, align_bytes, raw.MCXT_ALLOC_NO_OOM)
+        c.MemoryContextAllocAligned(mc, size, align_bytes, c.MCXT_ALLOC_NO_OOM)
     else
-        raw.MemoryContextAllocExtended(mc, size, raw.MCXT_ALLOC_NO_OOM);
+        c.MemoryContextAllocExtended(mc, size, c.MCXT_ALLOC_NO_OOM);
     const ptr = p orelse return null;
     return @as([*]u8, @ptrCast(ptr));
 }
@@ -115,28 +115,28 @@ fn vtableFree(
     _ = ctx;
     _ = alignment;
     _ = ret_addr;
-    if (memory.len > 0) raw.pfree(@ptrCast(memory.ptr));
+    if (memory.len > 0) c.pfree(@ptrCast(memory.ptr));
 }
 
 /// A child memory context in CurrentMemoryContext's parent chain.
 pub fn createContext(name: [*:0]const u8) MemoryContext {
-    return raw.AllocSetContextCreateInternal(
-        raw.CurrentMemoryContext,
+    return c.AllocSetContextCreateInternal(
+        c.CurrentMemoryContext,
         name,
-        @intCast(raw.ALLOCSET_DEFAULT_MINSIZE),
-        @intCast(raw.ALLOCSET_DEFAULT_INITSIZE),
-        @intCast(raw.ALLOCSET_DEFAULT_MAXSIZE),
+        @intCast(c.ALLOCSET_DEFAULT_MINSIZE),
+        @intCast(c.ALLOCSET_DEFAULT_INITSIZE),
+        @intCast(c.ALLOCSET_DEFAULT_MAXSIZE),
     );
 }
 
 pub fn resetContext(ctx: MemoryContext) void {
-    raw.MemoryContextReset(ctx);
+    c.MemoryContextReset(ctx);
 }
 
 pub fn deleteContext(ctx: MemoryContext) void {
-    raw.MemoryContextDelete(ctx);
+    c.MemoryContextDelete(ctx);
 }
 
 pub fn switchTo(ctx: MemoryContext) MemoryContext {
-    return raw.MemoryContextSwitchTo(ctx);
+    return c.MemoryContextSwitchTo(ctx);
 }

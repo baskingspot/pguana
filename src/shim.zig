@@ -1,81 +1,81 @@
 //! Declarations for the C shim (src/shim.c). The shim wraps the PostgreSQL
 //! macros and varargs functions that cannot be reached from Zig directly.
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 pub const Thunk = *const fn (*anyopaque) callconv(.c) c_int;
 
-pub extern fn pguana_magic() *const raw.Pg_magic_struct;
-pub extern fn pguana_finfo() *const raw.Pg_finfo_record;
+pub extern fn pguana_magic() *const c.Pg_magic_struct;
+pub extern fn pguana_finfo() *const c.Pg_finfo_record;
 
-pub extern fn pguana_arg_value(fcinfo: raw.FunctionCallInfo, i: c_int) raw.Datum;
-pub extern fn pguana_arg_isnull(fcinfo: raw.FunctionCallInfo, i: c_int) bool;
-pub extern fn pguana_set_isnull(fcinfo: raw.FunctionCallInfo, isnull: bool) void;
+pub extern fn pguana_arg_value(fcinfo: c.FunctionCallInfo, i: c_int) c.Datum;
+pub extern fn pguana_arg_isnull(fcinfo: c.FunctionCallInfo, i: c_int) bool;
+pub extern fn pguana_set_isnull(fcinfo: c.FunctionCallInfo, isnull: bool) void;
 
-pub extern fn pguana_text_bytes(d: raw.Datum, out: *[*]const u8) c_int;
-pub extern fn pguana_make_text(data: [*]const u8, len: c_int) raw.Datum;
-pub extern fn pguana_bytea_bytes(d: raw.Datum, out: *[*]const u8) c_int;
-pub extern fn pguana_make_bytea(data: [*]const u8, len: c_int) raw.Datum;
+pub extern fn pguana_text_bytes(d: c.Datum, out: *[*]const u8) c_int;
+pub extern fn pguana_make_text(data: [*]const u8, len: c_int) c.Datum;
+pub extern fn pguana_bytea_bytes(d: c.Datum, out: *[*]const u8) c_int;
+pub extern fn pguana_make_bytea(data: [*]const u8, len: c_int) c.Datum;
 
 pub extern fn pguana_arg_cstring_bytes(
-    fcinfo: raw.FunctionCallInfo,
+    fcinfo: c.FunctionCallInfo,
     i: c_int,
     out: *[*]const u8,
 ) c_int;
 pub extern fn pguana_arg_stringinfo_bytes(
-    fcinfo: raw.FunctionCallInfo,
+    fcinfo: c.FunctionCallInfo,
     i: c_int,
     out: *[*]const u8,
 ) c_int;
-pub extern fn pguana_make_cstring(data: [*]const u8, len: c_int) raw.Datum;
+pub extern fn pguana_make_cstring(data: [*]const u8, len: c_int) c.Datum;
 
-pub extern fn pguana_uuid_get(d: raw.Datum, out: *[16]u8) void;
-pub extern fn pguana_uuid_make(bytes: *const [16]u8) raw.Datum;
+pub extern fn pguana_uuid_get(d: c.Datum, out: *[16]u8) void;
+pub extern fn pguana_uuid_make(bytes: *const [16]u8) c.Datum;
 pub extern fn pguana_interval_get(
-    d: raw.Datum,
+    d: c.Datum,
     time: *i64,
     day: *i32,
     month: *i32,
 ) void;
-pub extern fn pguana_interval_make(time: i64, day: i32, month: i32) raw.Datum;
-pub extern fn pguana_timetz_get(d: raw.Datum, time: *i64, zone: *i32) void;
-pub extern fn pguana_timetz_make(time: i64, zone: i32) raw.Datum;
-pub extern fn pguana_name_get(d: raw.Datum, out: *[64]u8) void;
-pub extern fn pguana_name_make(data: *const [64]u8) raw.Datum;
+pub extern fn pguana_interval_make(time: i64, day: i32, month: i32) c.Datum;
+pub extern fn pguana_timetz_get(d: c.Datum, time: *i64, zone: *i32) void;
+pub extern fn pguana_timetz_make(time: i64, zone: i32) c.Datum;
+pub extern fn pguana_name_get(d: c.Datum, out: *[64]u8) void;
+pub extern fn pguana_name_make(data: *const [64]u8) c.Datum;
 
 pub extern fn pguana_type_output_text(
-    d: raw.Datum,
-    typid: raw.Oid,
+    d: c.Datum,
+    typid: c.Oid,
     out: *[*]const u8,
 ) c_int;
 pub extern fn pguana_type_input_text(
-    typid: raw.Oid,
+    typid: c.Oid,
     data: [*]const u8,
     len: c_int,
-) raw.Datum;
+) c.Datum;
 
-pub extern fn pguana_fn_arg_type(fcinfo: raw.FunctionCallInfo, argnum: c_int) raw.Oid;
-pub extern fn pguana_fn_ret_type(fcinfo: raw.FunctionCallInfo) raw.Oid;
-pub extern fn pguana_array_element_type(array_oid: raw.Oid) raw.Oid;
+pub extern fn pguana_fn_arg_type(fcinfo: c.FunctionCallInfo, argnum: c_int) c.Oid;
+pub extern fn pguana_fn_ret_type(fcinfo: c.FunctionCallInfo) c.Oid;
+pub extern fn pguana_array_element_type(array_oid: c.Oid) c.Oid;
 
 pub extern fn pguana_composite_deform(
-    d: raw.Datum,
-    values: *[*]const raw.Datum,
+    d: c.Datum,
+    values: *[*]const c.Datum,
     nulls: *[*]const bool,
-    types: *[*]const raw.Oid,
+    types: *[*]const c.Oid,
     natts: *c_int,
 ) void;
 pub extern fn pguana_composite_field_types(
-    typid: raw.Oid,
-    types: *[*]const raw.Oid,
+    typid: c.Oid,
+    types: *[*]const c.Oid,
     natts: *c_int,
 ) void;
 pub extern fn pguana_composite_make(
-    typid: raw.Oid,
-    values: [*]const raw.Datum,
+    typid: c.Oid,
+    values: [*]const c.Datum,
     nulls: [*]const bool,
     natts: c_int,
-) raw.Datum;
+) c.Datum;
 
 /// The size of each field in the shim's error slot, including the NUL
 /// terminator. Must match PGUANA_SLOT_LEN in src/shim.c.
@@ -97,48 +97,48 @@ pub extern fn pguana_slot_hint() [*:0]const u8;
 
 pub extern fn pguana_now_ns() i64;
 
-pub extern fn pguana_array_len(d: raw.Datum) c_int;
+pub extern fn pguana_array_len(d: c.Datum) c_int;
 pub extern fn pguana_array_view(
-    d: raw.Datum,
+    d: c.Datum,
     data: *?[*]const u8,
     nitems: *c_int,
     hasnull: *c_int,
     ndim: *c_int,
 ) void;
 pub extern fn pguana_array_get(
-    d: raw.Datum,
+    d: c.Datum,
     index: c_int,
-    value: *raw.Datum,
+    value: *c.Datum,
     isnull: *bool,
 ) bool;
 pub extern fn pguana_raise_slot() noreturn;
 
-pub extern fn pguana_array_oid(elmtype: raw.Oid) raw.Oid;
+pub extern fn pguana_array_oid(elmtype: c.Oid) c.Oid;
 pub extern fn pguana_array_make(
-    elems: ?[*]const raw.Datum,
+    elems: ?[*]const c.Datum,
     nulls: ?[*]const bool,
     nelems: c_int,
-    elmtype: raw.Oid,
-) raw.Datum;
+    elmtype: c.Oid,
+) c.Datum;
 pub extern fn pguana_array_split(
-    datum: raw.Datum,
-    elmtype: raw.Oid,
-    elems: *[*]const raw.Datum,
+    datum: c.Datum,
+    elmtype: c.Oid,
+    elems: *[*]const c.Datum,
     nulls: *[*]const bool,
     nelems: *c_int,
 ) void;
 
 pub extern fn pguana_srf_begin(
-    fcinfo: raw.FunctionCallInfo,
+    fcinfo: c.FunctionCallInfo,
     store: *?*anyopaque,
     desc: *?*anyopaque,
 ) void;
 pub extern fn pguana_srf_ncols(desc: *anyopaque) c_int;
-pub extern fn pguana_srf_column_type(desc: *anyopaque, i: c_int) raw.Oid;
+pub extern fn pguana_srf_column_type(desc: *anyopaque, i: c_int) c.Oid;
 pub extern fn pguana_srf_put(
     store: *anyopaque,
     desc: *anyopaque,
-    values: [*]const raw.Datum,
+    values: [*]const c.Datum,
     nulls: [*]const bool,
 ) void;
 

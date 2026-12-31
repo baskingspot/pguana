@@ -1,15 +1,15 @@
 //! Transactions: run a callback inside a PostgreSQL internal
 //! subtransaction, releasing on success and rolling back on error.
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const mem = @import("mem.zig");
 
 const Saved = struct {
-    context: raw.MemoryContext,
-    owner: raw.ResourceOwner,
+    context: c.MemoryContext,
+    owner: c.ResourceOwner,
 };
 
 /// Run a callback inside a PostgreSQL internal subtransaction.
@@ -36,10 +36,10 @@ const Saved = struct {
 /// error without rolling back leaves the subtransaction aborted.
 pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
     const saved: Saved = .{
-        .context = raw.CurrentMemoryContext,
-        .owner = raw.CurrentResourceOwner,
+        .context = c.CurrentMemoryContext,
+        .owner = c.CurrentResourceOwner,
     };
-    try guard.call(raw.BeginInternalSubTransaction, .{null});
+    try guard.call(c.BeginInternalSubTransaction, .{null});
     if (invoke(func)) |value| {
         try release(saved);
         return value;
@@ -68,18 +68,18 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
 /// A swallowed PostgreSQL error leaves its report in the pending slot; clear
 /// it with `pguana.err.clear` when the error does not propagate.
 pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
-    raw.StartTransactionCommand();
-    raw.PushActiveSnapshot(raw.GetTransactionSnapshot());
+    c.StartTransactionCommand();
+    c.PushActiveSnapshot(c.GetTransactionSnapshot());
     if (invoke(func)) |value| {
-        raw.PopActiveSnapshot();
-        guard.call(raw.CommitTransactionCommand, .{}) catch |e| {
-            raw.AbortCurrentTransaction();
+        c.PopActiveSnapshot();
+        guard.call(c.CommitTransactionCommand, .{}) catch |e| {
+            c.AbortCurrentTransaction();
             return e;
         };
         return value;
     } else |e| {
-        raw.PopActiveSnapshot();
-        raw.AbortCurrentTransaction();
+        c.PopActiveSnapshot();
+        c.AbortCurrentTransaction();
         return e;
     }
 }
@@ -91,7 +91,7 @@ pub const Snapshot = struct {
     pub fn end(self: *Snapshot) void {
         if (!self.active) return;
         self.active = false;
-        raw.PopActiveSnapshot();
+        c.PopActiveSnapshot();
     }
 };
 
@@ -104,7 +104,7 @@ pub const Snapshot = struct {
 /// const count = try conn.queryOne(i64, "SELECT count(*) FROM t", .{});
 /// ```
 pub fn freshSnapshot() Snapshot {
-    raw.PushActiveSnapshot(raw.GetTransactionSnapshot());
+    c.PushActiveSnapshot(c.GetTransactionSnapshot());
     return .{ .active = true };
 }
 
@@ -117,7 +117,7 @@ fn invoke(func: anytype) CallResult(@TypeOf(func)) {
 }
 
 fn release(saved: Saved) err.Error!void {
-    guard.call(raw.ReleaseCurrentSubTransaction, .{}) catch |e| {
+    guard.call(c.ReleaseCurrentSubTransaction, .{}) catch |e| {
         restore(saved);
         return e;
     };
@@ -125,7 +125,7 @@ fn release(saved: Saved) err.Error!void {
 }
 
 fn rollback(saved: Saved) err.Error!void {
-    guard.call(raw.RollbackAndReleaseCurrentSubTransaction, .{}) catch |e| {
+    guard.call(c.RollbackAndReleaseCurrentSubTransaction, .{}) catch |e| {
         restore(saved);
         return e;
     };
@@ -134,7 +134,7 @@ fn rollback(saved: Saved) err.Error!void {
 
 fn restore(saved: Saved) void {
     _ = mem.switchTo(saved.context);
-    raw.CurrentResourceOwner = saved.owner;
+    c.CurrentResourceOwner = saved.owner;
 }
 
 fn CallResult(comptime F: type) type {

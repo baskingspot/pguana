@@ -251,7 +251,11 @@ fn runCaseInner(
     const expects_error = case.expect_sqlstate != null or case.expect_message != null;
     if (!expects_error) {
         if (select_outcome.error_info) |*err| {
-            try printActualError(details, "unexpected error", err);
+            if (testAssertion(err)) |name| {
+                try details.print("  test assertion failed: {s}\n", .{name});
+            } else {
+                try printActualError(details, "unexpected error", err);
+            }
             try appendBackendLog(details, ctx, ephemeral, log_before);
             return false;
         }
@@ -300,6 +304,15 @@ fn runCaseInner(
         try appendBackendLog(details, ctx, ephemeral, log_before);
     }
     return matched;
+}
+
+fn testAssertion(err: *const wire.ServerError) ?[]const u8 {
+    const message = err.message orelse return null;
+    const prefix = "unhandled Zig error: ";
+    if (!mem.startsWith(u8, message, prefix)) return null;
+    const name = message[prefix.len..];
+    if (!mem.startsWith(u8, name, "Test")) return null;
+    return name;
 }
 
 fn appendBackendLog(

@@ -1,7 +1,7 @@
 //! A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
 //!
 //! `pguana.extension` declares the SQL surface: functions, types, raw SQL
-//! blocks, and the C symbols PostgreSQL loads. `pguana.raw` is the translated
+//! blocks, and the C symbols PostgreSQL loads. `pguana.c` is the translated
 //! PostgreSQL header surface; `pguana.guard.call` runs a fallible C call with
 //! an exception frame so errors unwind as Zig errors.
 
@@ -11,9 +11,9 @@ const tests_mod = @import("tests.zig");
 const types = @import("types.zig");
 
 /// The translated PostgreSQL 18 headers, built into the extension.
-pub const raw = @import("pguana_raw");
+pub const c = @import("pguana_c");
 /// `PG_VERSION_NUM` of the headers this extension was built against.
-pub const pg_version = raw.PG_VERSION_NUM;
+pub const pg_version = c.PG_VERSION_NUM;
 
 // Extension declaration.
 pub const arg = ext.arg;
@@ -25,7 +25,7 @@ pub const sql = ext.sql;
 pub const sqlDefault = ext.sqlDefault;
 pub const symbol = ext.symbol;
 pub const hookFn = @import("hook.zig").hookFn;
-pub const printCString = @import("cstr.zig").printCString;
+pub const print = @import("cstr.zig").print;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;
 pub const Volatility = ext.Volatility;

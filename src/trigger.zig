@@ -5,7 +5,7 @@
 const std = @import("std");
 const mem = std.mem;
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
@@ -16,13 +16,13 @@ const types = @import("types.zig");
 /// wrappers call `pguanaInject(fcinfo)` when the trigger manager invokes the
 /// extension's function.
 pub const Trigger = struct {
-    td: *raw.TriggerData,
+    td: *c.TriggerData,
 
     pub const When = enum { before, after, instead };
     pub const Level = enum { row, statement };
     pub const Operation = enum { insert, update, delete, truncate };
 
-    pub fn pguanaInject(fcinfo: raw.FunctionCallInfo) Trigger {
+    pub fn pguanaInject(fcinfo: c.FunctionCallInfo) Trigger {
         const td = triggerData(fcinfo) orelse {
             const failure = err.raise(
                 .trigger_protocol_violated,
@@ -34,11 +34,11 @@ pub const Trigger = struct {
         return .{ .td = td };
     }
 
-    fn triggerData(fcinfo: raw.FunctionCallInfo) ?*raw.TriggerData {
+    fn triggerData(fcinfo: c.FunctionCallInfo) ?*c.TriggerData {
         if (fcinfo == null) return null;
         const ctx = fcinfo.*.context;
         if (ctx == null) return null;
-        const is_trigger: raw.NodeTag = @intCast(raw.T_TriggerData);
+        const is_trigger: c.NodeTag = @intCast(c.T_TriggerData);
         if (ctx.*.type != is_trigger) return null;
         return @ptrCast(@alignCast(ctx));
     }
@@ -53,23 +53,23 @@ pub const Trigger = struct {
     }
 
     pub fn when(self: Trigger) When {
-        const timing = self.td.tg_event & @as(u32, @intCast(raw.TRIGGER_EVENT_TIMINGMASK));
-        if (timing == @as(u32, @intCast(raw.TRIGGER_EVENT_BEFORE))) return .before;
-        if (timing == @as(u32, @intCast(raw.TRIGGER_EVENT_INSTEAD))) return .instead;
+        const timing = self.td.tg_event & @as(u32, @intCast(c.TRIGGER_EVENT_TIMINGMASK));
+        if (timing == @as(u32, @intCast(c.TRIGGER_EVENT_BEFORE))) return .before;
+        if (timing == @as(u32, @intCast(c.TRIGGER_EVENT_INSTEAD))) return .instead;
         return .after;
     }
 
     pub fn level(self: Trigger) Level {
-        const row_bit: u32 = @intCast(raw.TRIGGER_EVENT_ROW);
+        const row_bit: u32 = @intCast(c.TRIGGER_EVENT_ROW);
         return if ((self.td.tg_event & row_bit) != 0) .row else .statement;
     }
 
     pub fn operation(self: Trigger) Operation {
-        const op_mask: u32 = @intCast(raw.TRIGGER_EVENT_OPMASK);
+        const op_mask: u32 = @intCast(c.TRIGGER_EVENT_OPMASK);
         const op = self.td.tg_event & op_mask;
-        if (op == @as(u32, @intCast(raw.TRIGGER_EVENT_INSERT))) return .insert;
-        if (op == @as(u32, @intCast(raw.TRIGGER_EVENT_UPDATE))) return .update;
-        if (op == @as(u32, @intCast(raw.TRIGGER_EVENT_DELETE))) return .delete;
+        if (op == @as(u32, @intCast(c.TRIGGER_EVENT_INSERT))) return .insert;
+        if (op == @as(u32, @intCast(c.TRIGGER_EVENT_UPDATE))) return .update;
+        if (op == @as(u32, @intCast(c.TRIGGER_EVENT_DELETE))) return .delete;
         return .truncate;
     }
 
@@ -94,7 +94,7 @@ pub const Trigger = struct {
         };
     }
 
-    fn wrap(self: Trigger, tuple: raw.HeapTuple) ?TriggerTuple {
+    fn wrap(self: Trigger, tuple: c.HeapTuple) ?TriggerTuple {
         if (tuple == null) return null;
         const rel = self.td.tg_relation;
         if (rel == null) return null;
@@ -129,7 +129,7 @@ pub const Trigger = struct {
         if (rel == null) return "";
         const rd_rel = rel.*.rd_rel;
         if (rd_rel == null) return "";
-        const raw_name = try guard.call(raw.get_namespace_name, .{rd_rel.*.relnamespace});
+        const raw_name = try guard.call(c.get_namespace_name, .{rd_rel.*.relnamespace});
         if (raw_name == null) return "";
         return mem.span(@as([*:0]const u8, @ptrCast(raw_name)));
     }
@@ -156,11 +156,11 @@ pub const Args = struct {
 /// A row handed to an OLD or NEW trigger variable: the raw `HeapTuple` and the
 /// relation's `TupleDesc`.
 pub const TriggerTuple = struct {
-    tuple: raw.HeapTuple,
-    desc: raw.TupleDesc,
+    tuple: c.HeapTuple,
+    desc: c.TupleDesc,
 
     pub const Field = struct {
-        datum: raw.Datum,
+        datum: c.Datum,
         isnull: bool,
     };
 
@@ -171,7 +171,7 @@ pub const TriggerTuple = struct {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
         var isnull = false;
-        const value = raw.heap_getattr(self.tuple, @intCast(col + 1), self.desc, &isnull);
+        const value = c.heap_getattr(self.tuple, @intCast(col + 1), self.desc, &isnull);
         return .{ .datum = value, .isnull = isnull };
     }
 
@@ -233,7 +233,7 @@ pub const TriggerTuple = struct {
     /// index is out of range.
     pub fn columnName(self: TriggerTuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
-        const attr = raw.TupleDescAttr(self.desc, @intCast(col));
+        const attr = c.TupleDescAttr(self.desc, @intCast(col));
         if (attr == null or attr.*.attisdropped) return null;
         return mem.sliceTo(&attr.*.attname.data, 0);
     }
@@ -245,9 +245,9 @@ pub const TriggerTuple = struct {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
-        const attr = raw.TupleDescAttr(self.desc, @intCast(col));
+        const attr = c.TupleDescAttr(self.desc, @intCast(col));
         if (attr == null or attr.*.attisdropped) return null;
-        const value = try guard.call(raw.SPI_getvalue, .{
+        const value = try guard.call(c.SPI_getvalue, .{
             self.tuple,
             self.desc,
             @as(c_int, @intCast(col + 1)),
@@ -266,13 +266,13 @@ pub const TriggerTuple = struct {
         return null;
     }
 
-    fn modify(self: TriggerTuple, col: usize, value: raw.Datum, is_null: bool) !TriggerTuple {
+    fn modify(self: TriggerTuple, col: usize, value: c.Datum, is_null: bool) !TriggerTuple {
         const natts: usize = @intCast(self.desc.*.natts);
         if (col >= natts) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
         const gpa = palloc.allocator;
-        const values = try gpa.alloc(raw.Datum, natts);
+        const values = try gpa.alloc(c.Datum, natts);
         const nulls = try gpa.alloc(bool, natts);
         const replaces = try gpa.alloc(bool, natts);
         @memset(values, 0);
@@ -281,7 +281,7 @@ pub const TriggerTuple = struct {
         values[col] = value;
         nulls[col] = is_null;
         replaces[col] = true;
-        const new_tuple = try guard.call(raw.heap_modify_tuple, .{
+        const new_tuple = try guard.call(c.heap_modify_tuple, .{
             self.tuple,
             self.desc,
             values.ptr,
@@ -301,27 +301,27 @@ pub const TriggerTuple = struct {
 /// null. AFTER and statement-level triggers ignore the value, so return
 /// `returnNull()`.
 pub const TriggerResult = struct {
-    datum: raw.Datum,
+    datum: c.Datum,
 
     pub const pguana_sql_name = "trigger";
 
-    pub fn pguanaToDatum(self: TriggerResult) !raw.Datum {
+    pub fn pguanaToDatum(self: TriggerResult) !c.Datum {
         return self.datum;
     }
 
     /// Return a tuple (typically the modified NEW row from a BEFORE trigger).
     pub fn returnNew(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = raw.PointerGetDatum(@ptrCast(tuple.tuple)) };
+        return .{ .datum = c.PointerGetDatum(@ptrCast(tuple.tuple)) };
     }
 
     /// Return the OLD row unchanged.
     pub fn returnOld(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = raw.PointerGetDatum(@ptrCast(tuple.tuple)) };
+        return .{ .datum = c.PointerGetDatum(@ptrCast(tuple.tuple)) };
     }
 
     /// Return an explicit tuple.
     pub fn returnTuple(tuple: TriggerTuple) TriggerResult {
-        return .{ .datum = raw.PointerGetDatum(@ptrCast(tuple.tuple)) };
+        return .{ .datum = c.PointerGetDatum(@ptrCast(tuple.tuple)) };
     }
 
     /// Return NULL: skip the operation for a BEFORE row trigger, or the

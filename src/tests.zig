@@ -6,7 +6,7 @@
 const std = @import("std");
 
 const pg = @import("pg");
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const shim = @import("shim.zig");
@@ -136,7 +136,7 @@ pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
                 sqlgen.quoteString(sqlFunctionName(i)) ++ ");\n";
         }
 
-        fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+        fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
             const n = types.decodeArg(i64, fcinfo, 0) catch |e| err.rethrow(e);
             var b: Bench = .{ .n = @intCast(@max(n, 0)), .i = 0 };
             const start = shim.pguana_now_ns();
@@ -147,10 +147,10 @@ pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
             }
             const end = shim.pguana_now_ns();
             shim.pguana_set_isnull(fcinfo, false);
-            return raw.Float8GetDatum(@floatFromInt(end - start));
+            return c.Float8GetDatum(@floatFromInt(end - start));
         }
 
-        fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
+        fn finfoWrapper() callconv(.c) *const c.Pg_finfo_record {
             return shim.pguana_finfo();
         }
 
@@ -171,13 +171,13 @@ fn sqlState(comptime code: pg.sqlstate.SqlState) []const u8 {
 
 fn Wrapper(comptime f: anytype) type {
     return struct {
-        fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+        fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
             _ = fcinfo;
             f() catch |e| err.rethrow(e);
             return 0;
         }
 
-        fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
+        fn finfoWrapper() callconv(.c) *const c.Pg_finfo_record {
             return shim.pguana_finfo();
         }
     };
@@ -262,7 +262,7 @@ pub fn tests(comptime options: anytype) type {
             }
         }
 
-        fn setupWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+        fn setupWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
             _ = fcinfo;
             if (comptime has_setup) {
                 const result = options.setup();
@@ -273,7 +273,7 @@ pub fn tests(comptime options: anytype) type {
             return 0;
         }
 
-        fn setupFinfo() callconv(.c) *const raw.Pg_finfo_record {
+        fn setupFinfo() callconv(.c) *const c.Pg_finfo_record {
             return shim.pguana_finfo();
         }
 

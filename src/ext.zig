@@ -6,7 +6,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const testing = std.testing;
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 const custom = @import("custom.zig");
 const err = @import("err.zig");
@@ -163,9 +163,10 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         break :blk .{ n, optional };
     };
     if (param_count[0] != args.len) {
+        const noun = if (param_count[0] == 1) "parameter" else "parameters";
         @compileError(std.fmt.comptimePrint(
-            "pguana: the function takes {d} SQL parameters but .args lists {d}",
-            .{ param_count[0], args.len },
+            "pguana: the function takes {d} SQL {s} but .args lists {d}",
+            .{ param_count[0], noun, args.len },
         ));
     }
     const strict: bool = switch (strict_opt) {
@@ -240,7 +241,9 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             out = out ++ if (is_strict) " STRICT" else " CALLED ON NULL INPUT";
             if (leakproof_opt) out = out ++ " LEAKPROOF";
             if (security_opt == .definer) out = out ++ " SECURITY DEFINER";
-            if (cost_opt) |c| out = out ++ std.fmt.comptimePrint(" COST {d}", .{c});
+            if (cost_opt) |cost_value| {
+                out = out ++ std.fmt.comptimePrint(" COST {d}", .{cost_value});
+            }
             if (rows_opt) |r| out = out ++ std.fmt.comptimePrint(" ROWS {d}", .{r});
             out = out ++ "\nAS 'MODULE_PATHNAME', '" ++ key ++ "';\n\n";
             return out;
@@ -251,9 +254,9 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         }
 
         fn invokeWith(
-            fcinfo: raw.FunctionCallInfo,
+            fcinfo: c.FunctionCallInfo,
             comptime Registry: type,
-        ) err.Error!raw.Datum {
+        ) err.Error!c.Datum {
             const info = @typeInfo(fn_type).@"fn";
             const Tuple = std.meta.ArgsTuple(fn_type);
             var call_args: Tuple = undefined;
@@ -283,17 +286,17 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             }
         }
 
-        fn invoke(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+        fn invoke(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
             return invokeWith(fcinfo, custom.Empty);
         }
 
         pub fn exportSymbolsWith(comptime key: []const u8, comptime Registry: type) void {
             const W = struct {
-                fn callWrapper(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+                fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
                     return Self.invokeWith(fcinfo, Registry) catch |e| err.rethrow(e);
                 }
 
-                fn finfoWrapper() callconv(.c) *const raw.Pg_finfo_record {
+                fn finfoWrapper() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
             };
@@ -319,7 +322,7 @@ pub fn symbol(comptime impl: anytype) type {
     };
 }
 
-fn magicFunc() callconv(.c) *const raw.Pg_magic_struct {
+fn magicFunc() callconv(.c) *const c.Pg_magic_struct {
     return shim.pguana_magic();
 }
 

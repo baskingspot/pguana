@@ -4,7 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const mem = @import("mem.zig");
@@ -119,11 +119,11 @@ fn hexDecode(text: []const u8, allocator: Allocator) err.Error![]u8 {
     return out;
 }
 
-fn hexVal(c: u8) ?u8 {
-    return switch (c) {
-        '0'...'9' => c - '0',
-        'a'...'f' => c - 'a' + 10,
-        'A'...'F' => c - 'A' + 10,
+fn hexVal(ch: u8) ?u8 {
+    return switch (ch) {
+        '0'...'9' => ch - '0',
+        'a'...'f' => ch - 'a' + 10,
+        'A'...'F' => ch - 'A' + 10,
         else => null,
     };
 }
@@ -164,7 +164,7 @@ pub fn enumType(comptime T: type, comptime options: anytype) type {
             try writer.writeAll(ddl(key, RegistryType));
         }
 
-        pub fn decode(comptime RegistryType: type, d: raw.Datum, oid: raw.Oid) err.Error!T {
+        pub fn decode(comptime RegistryType: type, d: c.Datum, oid: c.Oid) err.Error!T {
             _ = RegistryType;
             var ptr: [*]const u8 = undefined;
             const len = shim.pguana_type_output_text(d, oid, &ptr);
@@ -177,7 +177,7 @@ pub fn enumType(comptime T: type, comptime options: anytype) type {
                 );
         }
 
-        pub fn encode(comptime RegistryType: type, value: T, oid: raw.Oid) err.Error!raw.Datum {
+        pub fn encode(comptime RegistryType: type, value: T, oid: c.Oid) err.Error!c.Datum {
             _ = RegistryType;
             const label = @tagName(value);
             const ptr: [*]const u8 = if (label.len == 0) "" else label.ptr;
@@ -229,11 +229,11 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
             try writer.writeAll(ddl(key, RegistryType));
         }
 
-        pub fn decode(comptime RegistryType: type, d: raw.Datum, oid: raw.Oid) err.Error!T {
+        pub fn decode(comptime RegistryType: type, d: c.Datum, oid: c.Oid) err.Error!T {
             _ = oid;
-            var values: [*]const raw.Datum = undefined;
+            var values: [*]const c.Datum = undefined;
             var nulls: [*]const bool = undefined;
-            var field_oids: [*]const raw.Oid = undefined;
+            var field_oids: [*]const c.Oid = undefined;
             var natts: c_int = 0;
             shim.pguana_composite_deform(d, &values, &nulls, &field_oids, &natts);
             const sinfo = @typeInfo(T).@"struct";
@@ -277,11 +277,11 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
             return out;
         }
 
-        pub fn encode(comptime RegistryType: type, value: T, oid: raw.Oid) err.Error!raw.Datum {
+        pub fn encode(comptime RegistryType: type, value: T, oid: c.Oid) err.Error!c.Datum {
             if (oid == 0) {
                 return err.raise(.internal_error, "cannot resolve the composite type OID", .{});
             }
-            var field_oids: [*]const raw.Oid = undefined;
+            var field_oids: [*]const c.Oid = undefined;
             var natts: c_int = 0;
             shim.pguana_composite_field_types(oid, &field_oids, &natts);
             const sinfo = @typeInfo(T).@"struct";
@@ -293,7 +293,7 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
                 );
             }
             const n = sinfo.field_names.len;
-            var values: [n]raw.Datum = undefined;
+            var values: [n]c.Datum = undefined;
             var nulls: [n]bool = undefined;
             inline for (sinfo.field_names, sinfo.field_types, 0..) |fname, ftype, i| {
                 const encoded = try types.encodeMaybeWith(
@@ -398,7 +398,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             try writer.writeAll(ddl(key, RegistryType));
         }
 
-        pub fn decode(comptime RegistryType: type, d: raw.Datum, oid: raw.Oid) err.Error!T {
+        pub fn decode(comptime RegistryType: type, d: c.Datum, oid: c.Oid) err.Error!T {
             _ = RegistryType;
             _ = oid;
             var ptr: [*]const u8 = undefined;
@@ -406,7 +406,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             return Self.callDecode(ptr[0..@intCast(len)]);
         }
 
-        pub fn encode(comptime RegistryType: type, value: T, oid: raw.Oid) err.Error!raw.Datum {
+        pub fn encode(comptime RegistryType: type, value: T, oid: c.Oid) err.Error!c.Datum {
             _ = RegistryType;
             _ = oid;
             const bytes = try Self.callEncode(value);
@@ -414,7 +414,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             return shim.pguana_make_bytea(ptr, @intCast(bytes.len));
         }
 
-        fn inImpl(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+        fn inImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
             var ptr: [*]const u8 = undefined;
             const len = shim.pguana_arg_cstring_bytes(fcinfo, 0, &ptr);
             const value = try Self.callTextIn(ptr[0..@intCast(len)]);
@@ -423,7 +423,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             return shim.pguana_make_bytea(p, @intCast(payload.len));
         }
 
-        fn outImpl(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+        fn outImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
             const d = shim.pguana_arg_value(fcinfo, 0);
             const value = try Self.decode(Empty, d, 0);
             const text = try Self.callTextOut(value);
@@ -431,7 +431,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             return shim.pguana_make_cstring(ptr, @intCast(text.len));
         }
 
-        fn recvImpl(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+        fn recvImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
             var ptr: [*]const u8 = undefined;
             const len = shim.pguana_arg_stringinfo_bytes(fcinfo, 0, &ptr);
             const value = try Self.callDecode(ptr[0..@intCast(len)]);
@@ -440,7 +440,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             return shim.pguana_make_bytea(p, @intCast(payload.len));
         }
 
-        fn sendImpl(fcinfo: raw.FunctionCallInfo) err.Error!raw.Datum {
+        fn sendImpl(fcinfo: c.FunctionCallInfo) err.Error!c.Datum {
             const d = shim.pguana_arg_value(fcinfo, 0);
             var ptr: [*]const u8 = undefined;
             const len = shim.pguana_bytea_bytes(d, &ptr);
@@ -449,28 +449,28 @@ pub fn base(comptime T: type, comptime options: anytype) type {
 
         pub fn exportSymbols(comptime key: []const u8) void {
             const W = struct {
-                fn inW(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+                fn inW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
                     return Self.inImpl(fcinfo) catch |e| err.rethrow(e);
                 }
-                fn inF() callconv(.c) *const raw.Pg_finfo_record {
+                fn inF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
-                fn outW(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+                fn outW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
                     return Self.outImpl(fcinfo) catch |e| err.rethrow(e);
                 }
-                fn outF() callconv(.c) *const raw.Pg_finfo_record {
+                fn outF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
-                fn recvW(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+                fn recvW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
                     return Self.recvImpl(fcinfo) catch |e| err.rethrow(e);
                 }
-                fn recvF() callconv(.c) *const raw.Pg_finfo_record {
+                fn recvF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
-                fn sendW(fcinfo: raw.FunctionCallInfo) callconv(.c) raw.Datum {
+                fn sendW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
                     return Self.sendImpl(fcinfo) catch |e| err.rethrow(e);
                 }
-                fn sendF() callconv(.c) *const raw.Pg_finfo_record {
+                fn sendF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
             };
@@ -524,14 +524,14 @@ pub fn alias(comptime T: type, comptime options: anytype) type {
             _ = ddl(key, RegistryType);
         }
 
-        pub fn decode(comptime RegistryType: type, d: raw.Datum, oid: raw.Oid) err.Error!T {
+        pub fn decode(comptime RegistryType: type, d: c.Datum, oid: c.Oid) err.Error!T {
             _ = RegistryType;
             var ptr: [*]const u8 = undefined;
             const len = shim.pguana_type_output_text(d, oid, &ptr);
             return invokeUser(@field(options, "parse"), .{ptr[0..@intCast(len)]}, T);
         }
 
-        pub fn encode(comptime RegistryType: type, value: T, oid: raw.Oid) err.Error!raw.Datum {
+        pub fn encode(comptime RegistryType: type, value: T, oid: c.Oid) err.Error!c.Datum {
             _ = RegistryType;
             const text = try invokeUser(
                 @field(options, "format"),

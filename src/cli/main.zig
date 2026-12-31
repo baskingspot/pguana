@@ -42,8 +42,9 @@ const top_usage =
 ;
 
 const start_usage =
-    \\usage: pguana start --root DIR --pg-config PATH --share DIR --lib DIR [--port N]
+    \\usage: pguana start --root DIR --pg-config PATH --share DIR --lib DIR [--name NAME] [--port N]
     \\  --root DIR          project root (default .)
+    \\  --name NAME         extension name; print the <name>_dev connection when given
     \\  --pg-config PATH    pg_config to use (default $PG_CONFIG, else pg_config on PATH)
     \\  --share DIR         extension share directory (default <root>/zig-out/share)
     \\  --lib DIR           library directory (default <root>/zig-out/lib)
@@ -174,6 +175,8 @@ fn parseStart(ctx: *helpers.Context, tokens: []const []const u8) !ParsedOptions 
             }
             if (opt.is("root", null)) {
                 opts.root = try helpers.takeValue(ctx, &args, opt, start_usage);
+            } else if (opt.is("name", null)) {
+                opts.name = try helpers.takeValue(ctx, &args, opt, start_usage);
             } else if (opt.is("pg-config", null)) {
                 opts.pg_config = try helpers.takeValue(ctx, &args, opt, start_usage);
             } else if (opt.is("share", null)) {
@@ -231,10 +234,20 @@ fn startCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     const pg = try pgconfig.resolve(ctx, paths.pg_config);
     var dev = try cluster.initDev(ctx, paths.root, pg, paths.share, paths.lib, opts.port);
     try cluster.devStart(ctx, &dev);
-    try ctx.stdout.print(
-        "pguana: psql -h {s} -p {d} -U postgres -d postgres\n",
-        .{ dev.socket_dir, dev.port },
-    );
+    if (paths.name.len > 0) {
+        const port = try cluster.devPort(ctx, &dev);
+        const db_name = try ctx.arena.print("{s}_dev", .{paths.name});
+        try run_cmd.ensureDevDatabase(ctx, &dev, port, db_name);
+        try ctx.stdout.print(
+            "pguana: psql -h {s} -p {d} -U postgres -d {s}\n",
+            .{ dev.socket_dir, port, db_name },
+        );
+    } else {
+        try ctx.stdout.print(
+            "pguana: psql -h {s} -p {d} -U postgres -d postgres\n",
+            .{ dev.socket_dir, dev.port },
+        );
+    }
     return 0;
 }
 

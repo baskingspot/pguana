@@ -94,9 +94,9 @@ pub const ExtensionOptions = struct {
 };
 
 /// The module name the runtime uses to find the translated PostgreSQL headers.
-const raw_import_name = "pguana_raw";
+const c_import_name = "pguana_c";
 
-fn createRawModule(
+fn createCModule(
     b: *std.Build,
     pguana_b: *std.Build,
     pg: PgConfig,
@@ -115,7 +115,7 @@ fn createRawModule(
         break :blk b.addWriteFiles().add("pguana_extra.h", list.items);
     };
     const translator: Translator = .init(tc_dep, .{
-        .name = "pguana_raw",
+        .name = "pguana_c",
         .c_source_file = header,
         .target = options.target,
         .optimize = options.optimize,
@@ -228,13 +228,13 @@ pub fn build(b: *std.Build) !void {
             "pg_config to use (default: $PG_CONFIG, else pg_config on PATH)",
         );
         const pg: PgConfig = .discover(b, pg_config);
-        const raw_mod = createRawModule(b, b, pg, .{
+        const c_mod = createCModule(b, b, pg, .{
             .name = "pguana",
             .root_source_file = b.path("src/root.zig"),
             .target = target,
             .optimize = optimize,
         });
-        pguana_mod.addImport(raw_import_name, raw_mod);
+        pguana_mod.addImport(c_import_name, c_mod);
     }
 
     const cli_mod = createCliModule(b, b, target, optimize);
@@ -273,9 +273,9 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     });
     const pguana_b = dep.builder;
     const pguana_mod = dep.module("pguana");
-    const raw_mod = createRawModule(b, pguana_b, pg, options);
-    if (pguana_mod.import_table.get(raw_import_name) == null) {
-        pguana_mod.addImport(raw_import_name, raw_mod);
+    const c_mod = createCModule(b, pguana_b, pg, options);
+    if (pguana_mod.import_table.get(c_import_name) == null) {
+        pguana_mod.addImport(c_import_name, c_mod);
     }
 
     const user_mod = b.createModule(.{
@@ -484,6 +484,8 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
             "start",
             "--root",
             root_path,
+            "--name",
+            options.name,
             "--pg-config",
             pg.program,
             "--share",

@@ -5,7 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 
 const pguana = @import("pguana");
-const raw = pguana.raw;
+const c = pguana.c;
 
 pub const extension = pguana.extension(.{
     .functions = .{
@@ -40,23 +40,23 @@ fn bgworkerLoaded() bool {
 
 fn init() !void {
     pguana.bgworker.requirePreload("bgworker");
-    var worker: raw.BackgroundWorker = std.mem.zeroes(raw.BackgroundWorker);
-    _ = try pguana.printCString(&worker.bgw_name, "pguana background worker");
-    _ = try pguana.printCString(&worker.bgw_type, "pguana background worker");
-    worker.bgw_flags = raw.BGWORKER_SHMEM_ACCESS | raw.BGWORKER_BACKEND_DATABASE_CONNECTION;
-    worker.bgw_start_time = @intCast(raw.BgWorkerStart_RecoveryFinished);
+    var worker: c.BackgroundWorker = std.mem.zeroes(c.BackgroundWorker);
+    _ = try pguana.print(&worker.bgw_name, "pguana background worker");
+    _ = try pguana.print(&worker.bgw_type, "pguana background worker");
+    worker.bgw_flags = c.BGWORKER_SHMEM_ACCESS | c.BGWORKER_BACKEND_DATABASE_CONNECTION;
+    worker.bgw_start_time = @intCast(c.BgWorkerStart_RecoveryFinished);
     worker.bgw_restart_time = 1;
-    _ = try pguana.printCString(&worker.bgw_library_name, "bgworker");
-    _ = try pguana.printCString(&worker.bgw_function_name, "background_worker_main");
-    worker.bgw_main_arg = raw.Int32GetDatum(42);
+    _ = try pguana.print(&worker.bgw_library_name, "bgworker");
+    _ = try pguana.print(&worker.bgw_function_name, "background_worker_main");
+    worker.bgw_main_arg = c.Int32GetDatum(42);
     worker.bgw_notify_pid = 0;
-    raw.RegisterBackgroundWorker(&worker);
+    c.RegisterBackgroundWorker(&worker);
 }
 
-fn backgroundWorkerMain(arg: raw.Datum) callconv(.c) void {
+fn backgroundWorkerMain(arg: c.Datum) callconv(.c) void {
     _ = arg;
-    raw.BackgroundWorkerUnblockSignals();
-    raw.BackgroundWorkerInitializeConnection("postgres", null, 0);
+    c.BackgroundWorkerUnblockSignals();
+    c.BackgroundWorkerInitializeConnection("postgres", null, 0);
     while (true) {
         pguana.bgworker.wait(100);
         pguana.txn.transaction(insertTick) catch {
@@ -98,7 +98,7 @@ fn testWorkerWrites() !void {
             break :blk readLogCount() catch 0;
         };
         if (count > 0) return;
-        raw.pg_usleep(50_000);
+        c.pg_usleep(50_000);
     }
     return error.WorkerNeverWrote;
 }

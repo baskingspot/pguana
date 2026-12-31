@@ -109,26 +109,8 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const port = try cluster.devPort(ctx, &dev);
 
     const db_name = try ctx.arena.print("{s}_dev", .{paths.name});
-    const db_ident = try helpers.quoteIdent(ctx.arena, db_name);
     const ext_ident = try helpers.quoteIdent(ctx.arena, paths.name);
-
-    {
-        var client = try connectTo(ctx, &dev, port, "postgres");
-        defer client.deinit();
-        const sql = try ctx.arena.print("CREATE DATABASE {s}", .{db_ident});
-        var outcome = try client.query(ctx.gpa, sql);
-        defer outcome.deinit();
-        if (outcome.error_info) |*err| {
-            const duplicate = if (err.sqlstate) |state|
-                state == .duplicate_database
-            else
-                false;
-            if (!duplicate) {
-                try wire.printError(ctx.stderr, "CREATE DATABASE failed", err);
-                return error.Reported;
-            }
-        }
-    }
+    try ensureDevDatabase(ctx, &dev, port, db_name);
 
     if (!opts.keep) {
         var client = try connectTo(ctx, &dev, port, db_name);
@@ -171,6 +153,31 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
     const replace_err = std.process.replace(ctx.io, .{ .argv = argv.items });
     try helpers.report(ctx, "cannot exec psql: {s}", .{@errorName(replace_err)});
     return 1;
+}
+
+/// Create `db_name` on the dev cluster if it does not exist.
+pub fn ensureDevDatabase(
+    ctx: *Context,
+    dev: *const cluster.Dev,
+    port: u16,
+    db_name: []const u8,
+) !void {
+    const db_ident = try helpers.quoteIdent(ctx.arena, db_name);
+    var client = try connectTo(ctx, dev, port, "postgres");
+    defer client.deinit();
+    const sql = try ctx.arena.print("CREATE DATABASE {s}", .{db_ident});
+    var outcome = try client.query(ctx.gpa, sql);
+    defer outcome.deinit();
+    if (outcome.error_info) |*err| {
+        const duplicate = if (err.sqlstate) |state|
+            state == .duplicate_database
+        else
+            false;
+        if (!duplicate) {
+            try wire.printError(ctx.stderr, "CREATE DATABASE failed", err);
+            return error.Reported;
+        }
+    }
 }
 
 fn connectTo(

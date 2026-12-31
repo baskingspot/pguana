@@ -3,7 +3,7 @@
 //! array-parameter forms.
 
 const pguana = @import("pguana");
-const raw = pguana.raw;
+const c = pguana.c;
 
 pub fn noop() i32 {
     return 42;
@@ -16,8 +16,8 @@ pub fn add(a: i32, b: i32) i32 {
 pub fn countChars(text: []const u8, target: []const u8) i32 {
     if (target.len != 1) return 0;
     var n: i32 = 0;
-    for (text) |c| {
-        if (c == target[0]) n += 1;
+    for (text) |ch| {
+        if (ch == target[0]) n += 1;
     }
     return n;
 }
@@ -54,7 +54,7 @@ pub fn benchAllocPrint(b: *pguana.Bench) !void {
 
 pub fn benchGuardCall(b: *pguana.Bench) !void {
     while (b.loop()) {
-        try pguana.guard.call(raw.pg_usleep, .{0});
+        try pguana.guard.call(c.pg_usleep, .{0});
     }
 }
 

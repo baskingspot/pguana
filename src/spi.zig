@@ -5,7 +5,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-const raw = @import("pguana_raw");
+const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
@@ -32,9 +32,9 @@ pub const ParamKind = enum {
 
 /// An explicitly typed bind parameter built by `pguana.param`.
 pub const Param = struct {
-    datum: raw.Datum,
+    datum: c.Datum,
     isnull: bool,
-    oid: raw.Oid,
+    oid: c.Oid,
 };
 
 /// Bind a value with an explicit PostgreSQL type. Overrides the type
@@ -61,7 +61,7 @@ pub fn param(comptime kind: ParamKind, value: anytype) Param {
             if (@TypeOf(value) != bool) {
                 @compileError("pguana: param(.bool) expects a bool");
             }
-            break :blk .{ .datum = raw.BoolGetDatum(value), .isnull = false, .oid = oid };
+            break :blk .{ .datum = c.BoolGetDatum(value), .isnull = false, .oid = oid };
         },
         .int2 => intParam(i16, oid, value),
         .int4 => intParam(i32, oid, value),
@@ -74,33 +74,33 @@ pub fn param(comptime kind: ParamKind, value: anytype) Param {
     };
 }
 
-fn intParam(comptime T: type, oid: raw.Oid, value: anytype) Param {
+fn intParam(comptime T: type, oid: c.Oid, value: anytype) Param {
     switch (@typeInfo(@TypeOf(value))) {
         .int, .comptime_int => {},
         else => @compileError("pguana: an integer param expects an integer value"),
     }
     const v: T = @intCast(value);
-    const datum: raw.Datum = switch (T) {
-        i16 => raw.Int16GetDatum(v),
-        i32 => raw.Int32GetDatum(v),
-        i64 => raw.Int64GetDatum(v),
-        u32 => raw.ObjectIdGetDatum(v),
+    const datum: c.Datum = switch (T) {
+        i16 => c.Int16GetDatum(v),
+        i32 => c.Int32GetDatum(v),
+        i64 => c.Int64GetDatum(v),
+        u32 => c.ObjectIdGetDatum(v),
         else => unreachable,
     };
     return .{ .datum = datum, .isnull = false, .oid = oid };
 }
 
-fn floatParam(comptime T: type, oid: raw.Oid, value: anytype) Param {
+fn floatParam(comptime T: type, oid: c.Oid, value: anytype) Param {
     const v: T = switch (@typeInfo(@TypeOf(value))) {
         .float, .comptime_float => @floatCast(value),
         .int, .comptime_int => @floatFromInt(value),
         else => @compileError("pguana: a float param expects a number"),
     };
-    const datum = if (T == f32) raw.Float4GetDatum(v) else raw.Float8GetDatum(v);
+    const datum = if (T == f32) c.Float4GetDatum(v) else c.Float8GetDatum(v);
     return .{ .datum = datum, .isnull = false, .oid = oid };
 }
 
-fn bytesParam(comptime kind: ParamKind, oid: raw.Oid, value: anytype) Param {
+fn bytesParam(comptime kind: ParamKind, oid: c.Oid, value: anytype) Param {
     const bytes = coerceBytes(value);
     const ptr: [*]const u8 = if (bytes.len == 0) "" else bytes.ptr;
     const len: c_int = @intCast(bytes.len);
@@ -127,29 +127,29 @@ fn coerceBytes(value: anytype) []const u8 {
     @compileError("pguana: a text or bytea param expects a byte slice or string literal");
 }
 
-fn oidForKind(kind: ParamKind) raw.Oid {
+fn oidForKind(kind: ParamKind) c.Oid {
     return @intCast(switch (kind) {
-        .bool => raw.BOOLOID,
-        .int2 => raw.INT2OID,
-        .int4 => raw.INT4OID,
-        .int8 => raw.INT8OID,
-        .float4 => raw.FLOAT4OID,
-        .float8 => raw.FLOAT8OID,
-        .text => raw.TEXTOID,
-        .bytea => raw.BYTEAOID,
-        .oid => raw.OIDOID,
+        .bool => c.BOOLOID,
+        .int2 => c.INT2OID,
+        .int4 => c.INT4OID,
+        .int8 => c.INT8OID,
+        .float4 => c.FLOAT4OID,
+        .float8 => c.FLOAT8OID,
+        .text => c.TEXTOID,
+        .bytea => c.BYTEAOID,
+        .oid => c.OIDOID,
     });
 }
 
 pub const Conn = struct {
     finished: bool,
-    caller_context: raw.MemoryContext,
+    caller_context: c.MemoryContext,
 
     pub fn finish(self: *Conn) void {
         if (self.finished) return;
         self.finished = true;
         // ziglint-ignore: Z026 -- cleanup drops SPI_finish errors; the caller error wins
-        _ = guard.call(raw.SPI_finish, .{}) catch {};
+        _ = guard.call(c.SPI_finish, .{}) catch {};
     }
 
     /// Execute a read-write statement that returns no rows (DML, DDL,
@@ -158,7 +158,7 @@ pub const Conn = struct {
         _ = self;
         const status = try execute(sql, params, false);
         try checkStatus("SPI exec", status);
-        return raw.SPI_processed;
+        return c.SPI_processed;
     }
 
     /// Execute a read-write statement and return a cursor over its result
@@ -222,13 +222,13 @@ pub const Conn = struct {
             @compileError("pguana: SPI parameters must be a tuple");
         }
         const n = info.@"struct".field_names.len;
-        var values: [n]raw.Datum = undefined;
-        var type_oids: [n]raw.Oid = undefined;
+        var values: [n]c.Datum = undefined;
+        var type_oids: [n]c.Oid = undefined;
         var nulls: [n]u8 = undefined;
         try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
         const gpa = mem.allocator;
         const sql_z = try gpa.dupeSentinel(u8, sql, 0);
-        const portal = try guard.call(raw.SPI_cursor_open_with_args, .{
+        const portal = try guard.call(c.SPI_cursor_open_with_args, .{
             null,
             sql_z.ptr,
             @intCast(n),
@@ -238,7 +238,7 @@ pub const Conn = struct {
             true,
             0,
         });
-        if (portal == null) return spiStatusError("SPI_cursor_open_with_args", raw.SPI_result);
+        if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
         return .{
             .portal = portal,
             .closed = false,
@@ -256,7 +256,7 @@ pub const Conn = struct {
             @compileError("pguana: prepare argument types must be a tuple");
         }
         const n = info.@"struct".field_names.len;
-        var oids: [n]raw.Oid = undefined;
+        var oids: [n]c.Oid = undefined;
         inline for (info.@"struct".field_names, 0..) |fname, i| {
             const item = @field(arg_types, fname);
             if (@TypeOf(item) == type) {
@@ -272,12 +272,12 @@ pub const Conn = struct {
         }
         const gpa = mem.allocator;
         const sql_z = try gpa.dupeSentinel(u8, sql, 0);
-        const plan = try guard.call(raw.SPI_prepare, .{
+        const plan = try guard.call(c.SPI_prepare, .{
             sql_z.ptr,
             @intCast(n),
             if (n == 0) null else oids[0..].ptr,
         });
-        if (plan == null) return spiStatusError("SPI_prepare", raw.SPI_result);
+        if (plan == null) return spiStatusError("SPI_prepare", c.SPI_result);
         return .{
             .plan = plan,
             .freed = false,
@@ -289,17 +289,17 @@ pub const Conn = struct {
 
 /// A cursor over a query result opened with `Conn.openCursor`.
 pub const Cursor = struct {
-    portal: raw.Portal,
+    portal: c.Portal,
     closed: bool,
-    caller_context: raw.MemoryContext,
+    caller_context: c.MemoryContext,
 
     /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
     /// rows. The rows live until the next fetch or until the cursor closes.
     pub fn fetch(self: *Cursor, count: usize) Error!Rows {
-        try guard.call(raw.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
+        try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
         return .{
-            .table = if (raw.SPI_tuptable == null) null else @ptrCast(raw.SPI_tuptable),
-            .count = @intCast(raw.SPI_processed),
+            .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
+            .count = @intCast(c.SPI_processed),
             .index = 0,
             .caller_context = self.caller_context,
         };
@@ -309,31 +309,31 @@ pub const Cursor = struct {
         if (self.closed) return;
         self.closed = true;
         // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
-        _ = guard.call(raw.SPI_cursor_close, .{self.portal}) catch {};
+        _ = guard.call(c.SPI_cursor_close, .{self.portal}) catch {};
     }
 };
 
 /// A prepared SPI plan. Execute it with `query`, `queryAs`, or `exec`; free
 /// it with `free`, or let the owning connection's `finish` drop it.
 pub const Stmt = struct {
-    plan: raw.SPIPlanPtr,
+    plan: c.SPIPlanPtr,
     freed: bool,
     nargs: usize,
-    caller_context: raw.MemoryContext,
+    caller_context: c.MemoryContext,
 
     pub fn free(self: *Stmt) void {
         if (self.freed) return;
         self.freed = true;
         if (self.plan == null) return;
         // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
-        _ = guard.call(raw.SPI_freeplan, .{self.plan}) catch {};
+        _ = guard.call(c.SPI_freeplan, .{self.plan}) catch {};
     }
 
     /// Execute the plan read-write and return the number of rows affected.
     pub fn exec(self: *Stmt, params: anytype) Error!u64 {
         const status = try self.run(params, false);
         try checkStatus("SPI statement exec", status);
-        return raw.SPI_processed;
+        return c.SPI_processed;
     }
 
     /// Execute the plan read-write and return a cursor over its result rows.
@@ -371,13 +371,13 @@ pub const Stmt = struct {
                 .{ self.nargs, n },
             );
         }
-        var values: [n]raw.Datum = undefined;
-        var type_oids: [n]raw.Oid = undefined;
+        var values: [n]c.Datum = undefined;
+        var type_oids: [n]c.Oid = undefined;
         var nulls: [n]u8 = undefined;
         try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
         if (n > 0) {
             inline for (0..n) |i| {
-                const expected = try guard.call(raw.SPI_getargtypeid, .{ self.plan, @intCast(i) });
+                const expected = try guard.call(c.SPI_getargtypeid, .{ self.plan, @intCast(i) });
                 if (expected != type_oids[i]) {
                     return err.raiseFmt(
                         .datatype_mismatch,
@@ -387,7 +387,7 @@ pub const Stmt = struct {
                 }
             }
         }
-        return guard.call(raw.SPI_execute_plan, .{
+        return guard.call(c.SPI_execute_plan, .{
             self.plan,
             if (n == 0) null else values[0..].ptr,
             if (n == 0) null else nulls[0..].ptr,
@@ -408,17 +408,17 @@ fn firstValue(comptime T: type, rows: *Rows) Error!One(T) {
 }
 
 pub fn connect() Error!Conn {
-    const saved_context = raw.CurrentMemoryContext;
-    const status = try guard.call(raw.SPI_connect, .{});
-    if (status != raw.SPI_OK_CONNECT) return spiStatusError("SPI_connect", status);
+    const saved_context = c.CurrentMemoryContext;
+    const status = try guard.call(c.SPI_connect, .{});
+    if (status != c.SPI_OK_CONNECT) return spiStatusError("SPI_connect", status);
     return .{ .finished = false, .caller_context = saved_context };
 }
 
 pub const Rows = struct {
-    table: ?*raw.SPITupleTable,
+    table: ?*c.SPITupleTable,
     count: usize,
     index: usize,
-    caller_context: raw.MemoryContext,
+    caller_context: c.MemoryContext,
 
     pub fn next(self: *Rows) bool {
         if (self.index >= self.count) return false;
@@ -436,9 +436,9 @@ pub const Rows = struct {
 };
 
 pub const Row = struct {
-    table: ?*raw.SPITupleTable,
+    table: ?*c.SPITupleTable,
     index: usize,
-    caller_context: raw.MemoryContext,
+    caller_context: c.MemoryContext,
 
     /// Copy a 0-based column. Scalar values are returned by value; text,
     /// bytea, arrays, and `Text`/`Bytea` values are copied into the memory
@@ -466,7 +466,7 @@ pub const Row = struct {
         const tuple = table.vals[self.index];
         const desc = table.tupdesc;
         var isnull = false;
-        const datum = try guard.call(raw.SPI_getbinval, .{
+        const datum = try guard.call(c.SPI_getbinval, .{
             tuple,
             desc,
             @intCast(col + 1),
@@ -488,7 +488,7 @@ pub const Row = struct {
         const natts: usize = @intCast(desc[0].natts);
         var i: usize = 0;
         while (i < natts) : (i += 1) {
-            const fname = try guard.call(raw.SPI_fname, .{ desc, @intCast(i + 1) });
+            const fname = try guard.call(c.SPI_fname, .{ desc, @intCast(i + 1) });
             if (fname == null) continue;
             if (std.mem.eql(u8, std.mem.span(fname), name)) return i;
         }
@@ -501,7 +501,7 @@ pub const Row = struct {
 fn copyInto(
     comptime T: type,
     value: T,
-    context: raw.MemoryContext,
+    context: c.MemoryContext,
     gpa: Allocator,
 ) Error!T {
     if (T == []const u8) {
@@ -535,9 +535,9 @@ fn copyInto(
 
 fn copyBytes(
     bytes: []const u8,
-    context: raw.MemoryContext,
+    context: c.MemoryContext,
     comptime is_text: bool,
-) Error!raw.Datum {
+) Error!c.Datum {
     const ptr: [*]const u8 = if (bytes.len == 0) "" else bytes.ptr;
     const len: c_int = @intCast(bytes.len);
     const prev = mem.switchTo(context);
@@ -549,7 +549,7 @@ fn copyBytes(
     return datum;
 }
 
-fn decodeColumn(comptime T: type, datum: raw.Datum, isnull: bool) Error!T {
+fn decodeColumn(comptime T: type, datum: c.Datum, isnull: bool) Error!T {
     const info = @typeInfo(T);
     if (info == .optional) {
         if (isnull) return null;
@@ -565,12 +565,12 @@ fn decodeColumn(comptime T: type, datum: raw.Datum, isnull: bool) Error!T {
 fn makeRows(
     comptime what: []const u8,
     status: c_int,
-    caller_context: raw.MemoryContext,
+    caller_context: c.MemoryContext,
 ) Error!Rows {
     try checkStatus(what, status);
     return .{
-        .table = if (raw.SPI_tuptable == null) null else @ptrCast(raw.SPI_tuptable),
-        .count = @intCast(raw.SPI_processed),
+        .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
+        .count = @intCast(c.SPI_processed),
         .index = 0,
         .caller_context = caller_context,
     };
@@ -594,8 +594,8 @@ fn collectRows(comptime T: type, rows: *Rows, gpa: Allocator) Error![]T {
 
 fn encodeArgs(
     params: anytype,
-    values: []raw.Datum,
-    type_oids: []raw.Oid,
+    values: []c.Datum,
+    type_oids: []c.Oid,
     nulls: []u8,
 ) Error!void {
     const info = @typeInfo(@TypeOf(params));
@@ -607,7 +607,7 @@ fn encodeArgs(
     }
 }
 
-fn encodeArg(value: anytype, value_out: *raw.Datum, oid_out: *raw.Oid, null_out: *u8) Error!void {
+fn encodeArg(value: anytype, value_out: *c.Datum, oid_out: *c.Oid, null_out: *u8) Error!void {
     const T = @TypeOf(value);
     if (T == Param) {
         value_out.* = value.datum;
@@ -644,15 +644,15 @@ fn execute(sql: []const u8, params: anytype, read_only: bool) Error!c_int {
         @compileError("pguana: SPI parameters must be a tuple");
     }
     const n = info.@"struct".field_names.len;
-    var values: [n]raw.Datum = undefined;
-    var type_oids: [n]raw.Oid = undefined;
+    var values: [n]c.Datum = undefined;
+    var type_oids: [n]c.Oid = undefined;
     var nulls: [n]u8 = undefined;
     try encodeArgs(params, values[0..], type_oids[0..], nulls[0..]);
 
     const gpa = mem.allocator;
     const sql_z = try gpa.dupeSentinel(u8, sql, 0);
 
-    return guard.call(raw.SPI_execute_with_args, .{
+    return guard.call(c.SPI_execute_with_args, .{
         sql_z.ptr,
         @intCast(n),
         if (n == 0) null else type_oids[0..].ptr,
@@ -669,7 +669,7 @@ fn checkStatus(comptime what: []const u8, status: c_int) Error!void {
 }
 
 fn spiStatusError(comptime what: []const u8, status: c_int) Error {
-    const name = guard.call(raw.SPI_result_code_string, .{status}) catch null;
+    const name = guard.call(c.SPI_result_code_string, .{status}) catch null;
     const reason: []const u8 = if (name == null) "unknown SPI error" else std.mem.span(name);
     var buf: [192]u8 = undefined;
     const message = std.mem.print(

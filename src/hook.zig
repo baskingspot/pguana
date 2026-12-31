@@ -1,7 +1,7 @@
 //! PostgreSQL hook helpers.
 
 /// The non-optional function type behind a hook global's type, for example
-/// `pguana.hookFn(pguana.raw.ProcessUtility_hook_type)`.
+/// `pguana.hookFn(pguana.c.ProcessUtility_hook_type)`.
 // ziglint-ignore: Z005 -- the public API name is pguana.hookFn, see docs/slop/api.md
 pub fn hookFn(comptime HookType: type) type {
     const child = switch (@typeInfo(HookType)) {
