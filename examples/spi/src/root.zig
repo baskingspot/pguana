@@ -242,8 +242,150 @@ pub const tests = pguana.tests(.{
                 .message_contains = "user request",
             },
         }),
+        pguana.case("two cursors keep their own rows", testTwoCursors, .{}),
+        pguana.case("finish skips a rolled-back cursor", testCursorRollbackFinish, .{}),
+        pguana.case("original error outranks cleanup errors", testOriginalErrorWins, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "original error",
+            },
+        }),
+        pguana.case("rejects AnyArray of a scalar", testAnyArrayMismatch, .{
+            .expect_error = .{
+                .sqlstate = .datatype_mismatch,
+                .message_contains = "does not match",
+            },
+        }),
+        pguana.case("reads domains and text-family values", testDomainAndTextFamily, .{}),
+        pguana.case("earlier poison survives a failed subtransaction", testPoisonSurvives, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "inner failure",
+            },
+        }),
+        pguana.case("a later error replaces a handled subtransaction error", testStaleError, .{
+            .expect_error = .{
+                .sqlstate = .raise_exception,
+                .message_contains = "later error",
+            },
+        }),
     },
 });
+
+fn testTwoCursors() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var c1 = try conn.openCursor("SELECT g::bigint FROM generate_series(1, 4) g", .{});
+    defer c1.close();
+    var c2 = try conn.openCursor("SELECT g::bigint FROM generate_series(10, 14) g", .{});
+    defer c2.close();
+    var r1 = try c1.fetch(2);
+    var r2 = try c2.fetch(2);
+    var first: usize = 0;
+    while (r1.next()) : (first += 1) {
+        try testing.expectEqual(@as(i64, @intCast(first + 1)), try r1.row().get(i64, 0));
+    }
+    try testing.expectEqual(@as(usize, 2), first);
+    var second: usize = 0;
+    while (r2.next()) : (second += 1) {
+        try testing.expectEqual(@as(i64, @intCast(second + 10)), try r2.row().get(i64, 0));
+    }
+    try testing.expectEqual(@as(usize, 2), second);
+    var r1b = try c1.fetch(2);
+    var rest: usize = 0;
+    while (r1b.next()) : (rest += 1) {
+        try testing.expectEqual(@as(i64, @intCast(rest + 3)), try r1b.row().get(i64, 0));
+    }
+    try testing.expectEqual(@as(usize, 2), rest);
+}
+
+const AlwaysFail = struct {
+    pub fn call(_: AlwaysFail) !void {
+        return pguana.err.raise(.raise_exception, "inner failure", .{});
+    }
+};
+
+fn testPoisonSurvives() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
+    _ = conn.exec("INSERT INTO pguana_uq VALUES (1), (1)", .{}) catch 0;
+    pguana.txn.subtransaction(AlwaysFail{}) catch |e| switch (e) {
+        error.PgError => {},
+        error.OutOfMemory => return e,
+    };
+}
+
+fn testStaleError() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
+    try testing.expectError(
+        error.PgError,
+        pguana.txn.subtransaction(FailingInsert{}),
+    );
+    return pguana.err.raise(.raise_exception, "later error", .{});
+}
+
+const SpiConn = @typeInfo(
+    @typeInfo(@TypeOf(pguana.spi.connect)).@"fn".return_type.?,
+).error_union.payload;
+
+const CursorOpener = struct {
+    conn: *SpiConn,
+    pub fn call(self: CursorOpener) !void {
+        _ = try self.conn.openCursor("SELECT 1", .{});
+        return pguana.err.raise(.raise_exception, "rollback cursor", .{});
+    }
+};
+
+fn testCursorRollbackFinish() !void {
+    var conn = try pguana.spi.connect();
+    try testing.expectError(
+        error.PgError,
+        pguana.txn.subtransaction(CursorOpener{ .conn = &conn }),
+    );
+    pguana.err.clear();
+    conn.finish();
+}
+
+fn cleanupError() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.exec("SELECT 1/0", .{}) catch 0;
+}
+
+fn testOriginalErrorWins() !void {
+    defer cleanupError();
+    return pguana.err.raise(.raise_exception, "original error", .{});
+}
+
+fn testAnyArrayMismatch() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.queryOne(pguana.AnyArray, "SELECT 1", .{});
+}
+
+fn testDomainAndTextFamily() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE DOMAIN pguana_text_domain AS text", .{});
+    const domain = (try conn.execRowsOne(
+        []const u8,
+        "SELECT 'domain'::pguana_text_domain",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("domain", domain);
+    const names = (try conn.queryOne(
+        []const []const u8,
+        "SELECT ARRAY['a','b']::varchar[]",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(usize, 2), names.len);
+    try testing.expectEqualStrings("b", names[1]);
+    const json = (try conn.queryOne([]const u8, "SELECT '{\"a\":1}'::json", .{})).?;
+    try testing.expectEqualStrings("{\"a\":1}", json);
+}
 
 fn testCancelRethrows() !void {
     var conn = try pguana.spi.connect();

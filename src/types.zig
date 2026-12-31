@@ -6,6 +6,7 @@ const mem = std.mem;
 const testing = std.testing;
 
 const c = @import("pguana_c");
+const extension_info = @import("pguana_extension");
 
 const custom = @import("custom.zig");
 const err = @import("err.zig");
@@ -581,13 +582,15 @@ pub fn oidForWith(comptime T: type, comptime Registry: type) err.Error!c.Oid {
             return guard.call(shim.pguana_type_oid, .{ name.ptr, @intCast(name.len) });
         }
         const oid = try guard.call(shim.pguana_extension_type_oid, .{
+            extension_info.name.ptr,
+            @intCast(extension_info.name.len),
             name.ptr,
             @intCast(name.len),
         });
         if (oid == 0) {
             return err.raiseFmt(
                 .undefined_object,
-                "custom type \"{s}\" is not owned by exactly one extension",
+                "custom type \"{s}\" is not found in this extension",
                 .{name},
             );
         }
@@ -660,6 +663,7 @@ pub fn decodeArgWith(
                 .{},
             );
         }
+        try checkOidWith(T, oid, Registry);
     }
     return decodeDatumWith(T, shim.pguana_arg_value(fcinfo, idx), oid, Registry);
 }
@@ -668,9 +672,58 @@ pub fn decodeArg(comptime T: type, fcinfo: c.FunctionCallInfo, idx: c_int) err.E
     return decodeArgWith(T, fcinfo, idx, custom.Empty);
 }
 
+fn textFamily(oid: c.Oid) bool {
+    return oid == @as(c.Oid, @intCast(c.TEXTOID)) or
+        oid == @as(c.Oid, @intCast(c.VARCHAROID)) or
+        oid == @as(c.Oid, @intCast(c.BPCHAROID)) or
+        oid == @as(c.Oid, @intCast(c.JSONOID));
+}
+
+fn textLike(comptime T: type) bool {
+    return T == []const u8 or T == []u8 or T == Text;
+}
+
+fn oidsCompatible(a: c.Oid, b: c.Oid) bool {
+    if (a == b) return true;
+    return textFamily(a) and textFamily(b);
+}
+
+fn resolveBaseOid(oid: c.Oid) err.Error!c.Oid {
+    return guard.call(shim.pguana_base_type, .{oid});
+}
+
+fn checkArrayElement(
+    comptime T: type,
+    actual_elem: c.Oid,
+    comptime Registry: type,
+) err.Error!void {
+    const E = if (comptime isArrayView(T))
+        T.pguana_array_elem
+    else
+        @typeInfo(T).pointer.child;
+    const Elem = if (comptime @typeInfo(E) == .optional)
+        @typeInfo(E).optional.child
+    else
+        E;
+    if (comptime textLike(Elem)) {
+        if (textFamily(actual_elem)) return;
+        const base = try resolveBaseOid(actual_elem);
+        if (textFamily(base)) return;
+        return typeMismatch(Elem, actual_elem);
+    }
+    const expected = if (comptime Registry.has(Elem))
+        try oidForWith(Elem, Registry)
+    else
+        oidFor(Elem);
+    if (actual_elem == expected) return;
+    const base = try resolveBaseOid(actual_elem);
+    if (base == expected) return;
+    return typeMismatch(Elem, actual_elem);
+}
+
 /// Verify that an actual SQL type OID can be read as `T`. Text accepts the
-/// text family (text, varchar, bpchar); scalar and array types require their
-/// exact OID. Custom manifest types are resolved by their own codec.
+/// text family and domains over it; arrays check their element type; custom
+/// manifest types resolve in the extension's own schema.
 pub fn checkOidWith(
     comptime T: type,
     oid: c.Oid,
@@ -680,34 +733,33 @@ pub fn checkOidWith(
     if (comptime @typeInfo(T) == .optional) {
         return checkOidWith(@typeInfo(T).optional.child, oid, Registry);
     }
-    if (T == AnyElement or T == AnyArray or T == FnCall or T == void) return;
-    if (T == []const u8 or T == []u8 or T == Text) {
-        if (oid == @as(c.Oid, @intCast(c.TEXTOID)) or
-            oid == @as(c.Oid, @intCast(c.VARCHAROID)) or
-            oid == @as(c.Oid, @intCast(c.BPCHAROID)))
-        {
-            return;
-        }
+    if (T == AnyElement or T == FnCall or T == void) return;
+    if (T == AnyArray) {
+        if (shim.pguana_array_element_type(oid) != 0) return;
         return typeMismatch(T, oid);
     }
-    if (comptime Registry.has(T)) return;
-    if (comptime isArrayView(T) or isArrayType(T)) {
-        const expected = try oidForWith(T, Registry);
-        if (oid != expected) return typeMismatch(T, oid);
-        return;
+    if (comptime textLike(T)) {
+        if (textFamily(oid)) return;
+        const base = try resolveBaseOid(oid);
+        if (textFamily(base)) return;
+        return typeMismatch(T, oid);
     }
-    if (oid != oidFor(T)) return typeMismatch(T, oid);
-}
-
-fn textFamily(oid: c.Oid) bool {
-    return oid == @as(c.Oid, @intCast(c.TEXTOID)) or
-        oid == @as(c.Oid, @intCast(c.VARCHAROID)) or
-        oid == @as(c.Oid, @intCast(c.BPCHAROID));
-}
-
-fn oidsCompatible(a: c.Oid, b: c.Oid) bool {
-    if (a == b) return true;
-    return textFamily(a) and textFamily(b);
+    if (comptime Registry.has(T)) {
+        const expected = try oidForWith(T, Registry);
+        if (oid == expected) return;
+        const base = try resolveBaseOid(oid);
+        if (base == expected) return;
+        return typeMismatch(T, oid);
+    }
+    if (comptime isArrayView(T) or isArrayType(T)) {
+        const actual_elem = shim.pguana_array_element_type(oid);
+        if (actual_elem == 0) return typeMismatch(T, oid);
+        return checkArrayElement(T, actual_elem, Registry);
+    }
+    if (oid == oidFor(T)) return;
+    const base = try resolveBaseOid(oid);
+    if (base == oidFor(T)) return;
+    return typeMismatch(T, oid);
 }
 
 fn typeMismatch(comptime T: type, actual: c.Oid) err.Error {

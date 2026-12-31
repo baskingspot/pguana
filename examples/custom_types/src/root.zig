@@ -332,6 +332,12 @@ pub const tests = pguana.tests(.{
         pguana.case("binds custom types through SPI", testSpiCustomTypes, .{}),
         pguana.case("resolves custom types off search_path", testCustomTypeSearchPath, .{}),
         pguana.case("returns a set of composites", testSetOfComposite, .{}),
+        pguana.case("rejects a wrong SQL type for a custom value", testCustomTypeMismatch, .{
+            .expect_error = .{
+                .sqlstate = .datatype_mismatch,
+                .message_contains = "does not match",
+            },
+        }),
     },
 });
 
@@ -436,6 +442,12 @@ fn testSpiCustomTypes() !void {
     });
     const count = (try conn.execRowsOne(i64, "SELECT count(*) FROM mood_notes", .{})).?;
     try testing.expectEqual(@as(i64, 1), count);
+}
+
+fn testCustomTypeMismatch() !void {
+    var conn = try pguana.spi.connectWith(extension.Registry);
+    defer conn.finish();
+    _ = try conn.queryOne(Point, "SELECT 1", .{});
 }
 
 fn testSetOfComposite() !void {

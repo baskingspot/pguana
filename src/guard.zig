@@ -19,9 +19,19 @@ pub fn cancelPending() bool {
     return shim.pguana_is_cancel_pending();
 }
 
-/// Clear the poisoned mark after a subtransaction rollback or top-level abort.
+/// Clear the poisoned mark after a subtransaction rollback.
 pub fn clearPoison() void {
     shim.pguana_clear_poison();
+}
+
+/// Restore the poisoned mark saved before a nested operation.
+pub fn setPoisoned(value: bool) void {
+    shim.pguana_set_poisoned(value);
+}
+
+/// Clear both error flags after a top-level transaction abort.
+pub fn clearAllFlags() void {
+    shim.pguana_clear_all_flags();
 }
 
 pub fn call(
@@ -113,8 +123,10 @@ pub fn callRecoverable(
             return 0;
         }
     };
+    const was_poisoned = shim.pguana_is_poisoned();
     if (shim.pguana_try(Thunk.run, &ctx) != 0) {
-        if (!shim.pguana_is_cancel_pending()) shim.pguana_clear_poison();
+        if (shim.pguana_is_cancel_pending()) return error.PgError;
+        shim.pguana_set_poisoned(was_poisoned);
         return error.PgError;
     }
     return ctx.result;

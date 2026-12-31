@@ -55,8 +55,18 @@ pub extern fn pguana_type_input_text(
 ) c.Datum;
 
 pub extern fn pguana_type_oid(name: [*]const u8, len: c_int) c.Oid;
-pub extern fn pguana_extension_type_oid(name: [*]const u8, len: c_int) c.Oid;
+pub extern fn pguana_extension_type_oid(
+    extname: [*]const u8,
+    extlen: c_int,
+    typename: [*]const u8,
+    typelen: c_int,
+) c.Oid;
 pub extern fn pguana_datum_copy(d: c.Datum, oid: c.Oid) c.Datum;
+pub extern fn pguana_base_type(oid: c.Oid) c.Oid;
+pub extern fn pguana_portal_by_name(name: [*:0]const u8) ?*anyopaque;
+pub extern fn pguana_portal_name(portal: *anyopaque) ?[*:0]const u8;
+pub extern fn pguana_cursor_fetch(portal: *anyopaque, forward: bool, count: c_long) void;
+pub extern fn pguana_cursor_close(portal: *anyopaque) void;
 
 pub extern fn pguana_fn_arg_type(fcinfo: c.FunctionCallInfo, argnum: c_int) c.Oid;
 pub extern fn pguana_fn_ret_type(fcinfo: c.FunctionCallInfo) c.Oid;
@@ -93,6 +103,15 @@ pub extern fn pguana_slot_set(
     detail: ?[*:0]const u8,
     hint: ?[*:0]const u8,
 ) void;
+pub extern fn pguana_slot_setn(
+    sqlstate: u64,
+    message: [*]const u8,
+    message_len: c_int,
+    detail: ?[*]const u8,
+    detail_len: c_int,
+    hint: ?[*]const u8,
+    hint_len: c_int,
+) void;
 pub extern fn pguana_slot_clear() void;
 pub extern fn pguana_slot_sqlstate() [*:0]const u8;
 pub extern fn pguana_slot_message() [*:0]const u8;
@@ -101,6 +120,8 @@ pub extern fn pguana_slot_hint() [*:0]const u8;
 pub extern fn pguana_is_poisoned() bool;
 pub extern fn pguana_is_cancel_pending() bool;
 pub extern fn pguana_clear_poison() void;
+pub extern fn pguana_set_poisoned(value: bool) void;
+pub extern fn pguana_clear_all_flags() void;
 
 pub extern fn pguana_now_ns() i64;
 

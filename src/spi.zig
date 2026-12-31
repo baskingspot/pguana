@@ -16,6 +16,8 @@ const types = @import("types.zig");
 
 pub const Error = err.Error;
 
+const tuple_table_ptr_t = @typeInfo(@TypeOf(c.SPI_freetuptable)).@"fn".param_types[0].?;
+
 /// A PostgreSQL type for an explicitly tagged `param`. Use it when the Zig
 /// value's inferred type is not the type the statement needs, or for a NULL
 /// whose type cannot be inferred from a bare `null`.
@@ -143,7 +145,7 @@ fn oidForKind(kind: ParamKind) c.Oid {
 }
 
 const CursorSlot = struct {
-    portal: c.Portal,
+    name: [:0]u8,
     open: bool = true,
 };
 
@@ -162,8 +164,10 @@ pub fn Conn(comptime Registry: type) type {
             for (self.cursor_slots.items) |slot| {
                 if (!slot.open) continue;
                 slot.open = false;
-                // ziglint-ignore: Z026 -- cleanup drops cursor close errors; the caller error wins
-                _ = guard.call(c.SPI_cursor_close, .{slot.portal}) catch {};
+                if (shim.pguana_portal_by_name(slot.name.ptr)) |portal| {
+                    // ziglint-ignore: Z026 -- cleanup drops cursor close errors
+                    _ = guard.call(shim.pguana_cursor_close, .{portal}) catch {};
+                }
             }
             // ziglint-ignore: Z026 -- cleanup drops SPI_finish errors; the caller error wins
             _ = guard.call(c.SPI_finish, .{}) catch {};
@@ -284,12 +288,18 @@ pub fn Conn(comptime Registry: type) type {
             });
             if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
             const slot_gpa = mem.contextAllocator(self.caller_context);
+            const portal_opaque: *anyopaque = @ptrCast(portal);
+            const raw_name = shim.pguana_portal_name(portal_opaque) orelse
+                return err.raise(.internal_error, "cursor has no portal name", .{});
             const slot = try slot_gpa.create(CursorSlot);
-            slot.* = .{ .portal = portal, .open = true };
+            slot.* = .{
+                .name = try slot_gpa.dupeSentinel(u8, std.mem.span(raw_name), 0),
+                .open = true,
+            };
             try self.cursor_slots.append(slot_gpa, slot);
             return .{
-                .portal = portal,
                 .slot = slot,
+                .last_table = null,
                 .closed = false,
                 .caller_context = self.caller_context,
             };
@@ -346,20 +356,28 @@ pub fn Cursor(comptime Registry: type) type {
     return struct {
         const Self = @This();
 
-        portal: c.Portal,
         slot: *CursorSlot,
+        last_table: ?*c.SPITupleTable,
         closed: bool,
         caller_context: c.MemoryContext,
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
         /// rows. The rows live until the next fetch or until the cursor closes.
         pub fn fetch(self: *Self, count: usize) Error!Rows(Registry) {
-            if (c.SPI_tuptable != null) {
-                try guard.call(c.SPI_freetuptable, .{c.SPI_tuptable});
+            if (self.last_table) |table| {
+                self.last_table = null;
+                try guard.call(c.SPI_freetuptable, .{@as(tuple_table_ptr_t, @ptrCast(table))});
             }
-            try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
+            const portal = shim.pguana_portal_by_name(self.slot.name.ptr) orelse
+                return err.raise(.internal_error, "cursor portal is no longer open", .{});
+            try guard.call(shim.pguana_cursor_fetch, .{ portal, true, @intCast(count) });
+            const table: ?*c.SPITupleTable = if (c.SPI_tuptable == null)
+                null
+            else
+                @ptrCast(c.SPI_tuptable);
+            self.last_table = table;
             return .{
-                .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
+                .table = table,
                 .count = @intCast(c.SPI_processed),
                 .index = 0,
                 .caller_context = self.caller_context,
@@ -369,11 +387,18 @@ pub fn Cursor(comptime Registry: type) type {
         pub fn close(self: *Self) void {
             if (self.closed) return;
             self.closed = true;
-            if (!self.slot.open) return;
             self.slot.open = false;
             if (guard.isPoisoned() or guard.cancelPending()) return;
-            // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
-            _ = guard.call(c.SPI_cursor_close, .{self.portal}) catch {};
+            if (self.last_table) |table| {
+                self.last_table = null;
+                const table_ptr: tuple_table_ptr_t = @ptrCast(table);
+                // ziglint-ignore: Z026 -- cleanup drops tuple table release errors
+                _ = guard.call(c.SPI_freetuptable, .{table_ptr}) catch {};
+            }
+            if (shim.pguana_portal_by_name(self.slot.name.ptr)) |portal| {
+                // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
+                _ = guard.call(shim.pguana_cursor_close, .{portal}) catch {};
+            }
         }
     };
 }

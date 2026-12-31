@@ -10,7 +10,7 @@ const ext = @import("ext.zig");
 const tests_mod = @import("tests.zig");
 const types = @import("types.zig");
 
-/// The translated PostgreSQL 18 headers, built into the extension.
+/// The translated PostgreSQL 18 or 19 headers, built into the extension.
 pub const c = @import("pguana_c");
 /// `PG_VERSION_NUM` of the headers this extension was built against.
 pub const pg_version = c.PG_VERSION_NUM;

@@ -257,6 +257,7 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
                     if (nulls[i]) {
                         @field(out, fname) = null;
                     } else {
+                        try types.checkOidWith(Child, field_oids[i], RegistryType);
                         @field(out, fname) = try types.decodeDatumWith(
                             Child,
                             values[i],
@@ -272,6 +273,7 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
                             .{},
                         );
                     }
+                    try types.checkOidWith(ftype, field_oids[i], RegistryType);
                     @field(out, fname) = try types.decodeDatumWith(
                         ftype,
                         values[i],

@@ -31,15 +31,19 @@
 #include "access/xlogrecovery.h"
 #include "access/xlogutils.h"
 #include "commands/defrem.h"
+#include "commands/extension.h"
 #include "replication/logical.h"
 #include "replication/output_plugin.h"
 #include "replication/reorderbuffer.h"
 #include "replication/slot.h"
 #include "utils/pg_lsn.h"
+#include "utils/portal.h"
 #include "utils/rel.h"
 #include "catalog/dependency.h"
+#include "catalog/pg_extension.h"
 #include "catalog/pg_type.h"
 #include "utils/snapmgr.h"
+#include "utils/syscache.h"
 #include "utils/typcache.h"
 #include "parser/parse_type.h"
 
@@ -246,7 +250,7 @@ Oid pguana_fn_ret_type(FunctionCallInfo fcinfo) {
 }
 
 Oid pguana_array_element_type(Oid array_oid) {
-    return get_element_type(array_oid);
+    return get_element_type(getBaseType(array_oid));
 }
 
 void pguana_log(int level, const char *msg) {
@@ -285,37 +289,56 @@ Oid pguana_tupdesc_attr_typid(TupleDesc desc, int i) {
     return TupleDescAttr(desc, i)->atttypid;
 }
 
-/* Resolve a manifest custom type by name among extension-owned types, so a
- * hostile search_path cannot replace it with a lookalike. Returns InvalidOid
- * when the name is missing or ambiguous. */
-Oid pguana_extension_type_oid(const char *name, int len) {
-    char *buf = (char *) palloc((size_t) len + 1);
-    memcpy(buf, name, (size_t) len);
-    buf[len] = '\0';
-    Relation rel = table_open(TypeRelationId, AccessShareLock);
-    SysScanDesc scan = systable_beginscan(
-        rel,
-        InvalidOid,
-        false,
-        GetCatalogSnapshot(TypeRelationId),
-        0,
-        NULL
+/* Resolve a manifest custom type in the extension that owns this library,
+ * avoiding search_path and collisions with other extensions. */
+Oid pguana_extension_type_oid(
+    const char *extname,
+    int extlen,
+    const char *typename,
+    int typelen
+) {
+    char *ext_buf = (char *) palloc((size_t) extlen + 1);
+    memcpy(ext_buf, extname, (size_t) extlen);
+    ext_buf[extlen] = '\0';
+    Oid ext_oid = get_extension_oid(ext_buf, true);
+    pfree(ext_buf);
+    if (!OidIsValid(ext_oid)) return InvalidOid;
+    HeapTuple ext_tup = SearchSysCache1(EXTENSIONOID, ObjectIdGetDatum(ext_oid));
+    if (!HeapTupleIsValid(ext_tup)) return InvalidOid;
+    Form_pg_extension ext = (Form_pg_extension) GETSTRUCT(ext_tup);
+    Oid nsp = ext->extnamespace;
+    ReleaseSysCache(ext_tup);
+    char *type_buf = (char *) palloc((size_t) typelen + 1);
+    memcpy(type_buf, typename, (size_t) typelen);
+    type_buf[typelen] = '\0';
+    Oid oid = GetSysCacheOid2(
+        TYPENAMENSP,
+        Anum_pg_type_oid,
+        CStringGetDatum(type_buf),
+        ObjectIdGetDatum(nsp)
     );
-    Oid found = InvalidOid;
-    int matches = 0;
-    HeapTuple tup;
-    while (HeapTupleIsValid(tup = systable_getnext(scan))) {
-        Form_pg_type typ = (Form_pg_type) GETSTRUCT(tup);
-        if (namestrcmp(&typ->typname, buf) != 0) continue;
-        if (!OidIsValid(getExtensionOfObject(TypeRelationId, typ->oid))) continue;
-        found = typ->oid;
-        matches++;
-    }
-    systable_endscan(scan);
-    table_close(rel, AccessShareLock);
-    pfree(buf);
-    if (matches != 1) return InvalidOid;
-    return found;
+    pfree(type_buf);
+    return oid;
+}
+
+Oid pguana_base_type(Oid oid) {
+    return getBaseType(oid);
+}
+
+void *pguana_portal_by_name(const char *name) {
+    return (void *) GetPortalByName(name);
+}
+
+const char *pguana_portal_name(void *portal) {
+    return portal == NULL ? NULL : ((Portal) portal)->name;
+}
+
+void pguana_cursor_fetch(void *portal, bool forward, long count) {
+    SPI_cursor_fetch((Portal) portal, forward, count);
+}
+
+void pguana_cursor_close(void *portal) {
+    SPI_cursor_close((Portal) portal);
 }
 
 /* Resolve a SQL type name (possibly schema-qualified) to its OID. */
@@ -421,32 +444,57 @@ static struct {
     char hint[PGUANA_SLOT_LEN];
 } pguana_slot;
 
-static void pguana_copy_slot(char *dst, const char *src) {
-    if (src == NULL) {
-        dst[0] = '\0';
-        return;
-    }
-    size_t len = strlen(src);
-    if (len >= PGUANA_SLOT_LEN) {
-        int clipped = pg_mbcliplen(src, (int) len, PGUANA_SLOT_LEN - 1);
-        len = clipped > 0 ? (size_t) clipped : 0;
-    }
-    memcpy(dst, src, len);
-    dst[len] = '\0';
-}
-
+static MemoryContext pguana_error_context = NULL;
 static bool pguana_poisoned = false;
 static bool pguana_cancel_pending = false;
 static ErrorData *pguana_saved_error = NULL;
 
-static void pguana_free_saved_error(void) {
-    if (pguana_saved_error != NULL) {
-        FreeErrorData(pguana_saved_error);
-        pguana_saved_error = NULL;
+static void pguana_init_error_context(void) {
+    if (pguana_error_context == NULL) {
+        pguana_error_context = AllocSetContextCreateInternal(
+            TopMemoryContext,
+            "pguana error",
+            ALLOCSET_DEFAULT_MINSIZE,
+            ALLOCSET_DEFAULT_INITSIZE,
+            ALLOCSET_DEFAULT_MAXSIZE
+        );
     }
 }
 
-static void pguana_slot_store(int code, const char *message, const char *detail, const char *hint) {
+static void pguana_free_saved_error(void) {
+    pguana_saved_error = NULL;
+    if (pguana_error_context != NULL) {
+        MemoryContextReset(pguana_error_context);
+    }
+}
+
+static void pguana_copy_slot_n(char *dst, const char *src, int len) {
+    if (src == NULL || len <= 0) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t n = (size_t) len;
+    if (n >= PGUANA_SLOT_LEN) {
+        int clipped = pg_mbcliplen(src, (int) n, PGUANA_SLOT_LEN - 1);
+        n = clipped > 0 ? (size_t) clipped : 0;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void pguana_copy_slot(char *dst, const char *src) {
+    pguana_copy_slot_n(dst, src, src == NULL ? 0 : (int) strlen(src));
+}
+
+static void pguana_slot_store_n(
+    int code,
+    const char *message,
+    int message_len,
+    const char *detail,
+    int detail_len,
+    const char *hint,
+    int hint_len
+) {
     pguana_slot.code = code;
     if (code != 0) {
         const char *state = unpack_sql_state(code);
@@ -455,17 +503,35 @@ static void pguana_slot_store(int code, const char *message, const char *detail,
     } else {
         pguana_slot.sqlstate[0] = '\0';
     }
-    pguana_copy_slot(pguana_slot.message, message);
-    pguana_copy_slot(pguana_slot.detail, detail);
-    pguana_copy_slot(pguana_slot.hint, hint);
+    pguana_copy_slot_n(pguana_slot.message, message, message_len);
+    pguana_copy_slot_n(pguana_slot.detail, detail, detail_len);
+    pguana_copy_slot_n(pguana_slot.hint, hint, hint_len);
+}
+
+static void pguana_slot_store(int code, const char *message, const char *detail, const char *hint) {
+    pguana_slot_store_n(
+        code,
+        message,
+        message == NULL ? 0 : (int) strlen(message),
+        detail,
+        detail == NULL ? 0 : (int) strlen(detail),
+        hint,
+        hint == NULL ? 0 : (int) strlen(hint)
+    );
 }
 
 /* sqlstate is the five ASCII bytes packed big-endian, the tag of
  * pg.sqlstate.SqlState. */
-void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail, const char *hint) {
-    if (pguana_saved_error != NULL) {
-        pguana_free_saved_error();
-    }
+void pguana_slot_setn(
+    uint64_t sqlstate,
+    const char *message,
+    int message_len,
+    const char *detail,
+    int detail_len,
+    const char *hint,
+    int hint_len
+) {
+    pguana_free_saved_error();
     char bytes[5];
     bytes[0] = (char) ((sqlstate >> 32) & 0xff);
     bytes[1] = (char) ((sqlstate >> 24) & 0xff);
@@ -473,14 +539,24 @@ void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail,
     bytes[3] = (char) ((sqlstate >> 8) & 0xff);
     bytes[4] = (char) (sqlstate & 0xff);
     int code = MAKE_SQLSTATE(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
-    pguana_slot_store(code, message, detail, hint);
+    pguana_slot_store_n(code, message, message_len, detail, detail_len, hint, hint_len);
+}
+
+void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail, const char *hint) {
+    pguana_slot_setn(
+        sqlstate,
+        message,
+        message == NULL ? 0 : (int) strlen(message),
+        detail,
+        detail == NULL ? 0 : (int) strlen(detail),
+        hint,
+        hint == NULL ? 0 : (int) strlen(hint)
+    );
 }
 
 void pguana_slot_clear(void) {
-    if (pguana_saved_error != NULL) {
-        pguana_free_saved_error();
-    }
-    pguana_slot_store(0, NULL, NULL, NULL);
+    pguana_free_saved_error();
+    pguana_slot_store_n(0, NULL, 0, NULL, 0, NULL, 0);
     pguana_slot.sqlstate[0] = '\0';
 }
 
@@ -489,10 +565,14 @@ const char *pguana_slot_message(void) { return pguana_slot.message; }
 const char *pguana_slot_detail(void) { return pguana_slot.detail; }
 const char *pguana_slot_hint(void) { return pguana_slot.hint; }
 
-
 bool pguana_is_poisoned(void) { return pguana_poisoned; }
 bool pguana_is_cancel_pending(void) { return pguana_cancel_pending; }
 void pguana_clear_poison(void) { pguana_poisoned = false; }
+void pguana_set_poisoned(bool value) { pguana_poisoned = value; }
+void pguana_clear_all_flags(void) {
+    pguana_poisoned = false;
+    pguana_cancel_pending = false;
+}
 
 /* Raise the slot as a PostgreSQL ERROR. Does not return. */
 void pguana_raise_slot(void) {
@@ -551,10 +631,22 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     error_context_stack = prev_context;
     MemoryContextSwitchTo(prev_mc);
 
+    bool had_pending = pguana_slot.code != 0 || pguana_saved_error != NULL;
+    ErrorData *probe = CopyErrorData();
+    bool is_cancel = probe->sqlerrcode == ERRCODE_QUERY_CANCELED;
+    FreeErrorData(probe);
+    if (had_pending && !is_cancel) {
+        FlushErrorState();
+        pguana_poisoned = true;
+        return 1;
+    }
+    pguana_init_error_context();
     pguana_free_saved_error();
+    MemoryContext old_context = MemoryContextSwitchTo(pguana_error_context);
     ErrorData *edata = CopyErrorData();
+    MemoryContextSwitchTo(old_context);
     pguana_slot_store(edata->sqlerrcode, edata->message, edata->detail, edata->hint);
-    if (edata->sqlerrcode == ERRCODE_QUERY_CANCELED) {
+    if (is_cancel) {
         pguana_cancel_pending = true;
     }
     pguana_poisoned = true;
@@ -569,6 +661,7 @@ bool pguana_can_raise(void) {
 
 void pguana_panic(const char *message) {
     if (pguana_can_raise()) {
+        pguana_free_saved_error();
         pguana_slot_store(
             MAKE_SQLSTATE('X', 'X', '0', '0', '0'),
             message,

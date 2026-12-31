@@ -230,6 +230,11 @@ pub fn build(b: *std.Build) !void {
     });
     pguana_mod.addImport("stdx", stdx_dep.module("stdx"));
     pguana_mod.addImport("pg", pg_dep.module("pg"));
+    {
+        const ext_opts = b.addOptions();
+        ext_opts.addOption([]const u8, "name", "");
+        pguana_mod.addImport("pguana_extension", ext_opts.createModule());
+    }
 
     // The root package has no dependency to set up its raw bindings, so do it
     // here from the development shell's pg_config.
@@ -296,6 +301,11 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
     const c_mod = createCModule(b, pguana_b, pg, options);
     if (pguana_mod.import_table.get(c_import_name) == null) {
         pguana_mod.addImport(c_import_name, c_mod);
+    }
+    {
+        const ext_opts = b.addOptions();
+        ext_opts.addOption([]const u8, "name", options.name);
+        pguana_mod.addImport("pguana_extension", ext_opts.createModule());
     }
 
     const user_mod = b.createModule(.{

@@ -42,17 +42,19 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
         .context = c.CurrentMemoryContext,
         .owner = c.CurrentResourceOwner,
     };
+    const was_poisoned = guard.isPoisoned();
     try guard.call(c.BeginInternalSubTransaction, .{null});
     if (invokeCatching(func)) |value| {
         if (guard.isPoisoned() or guard.cancelPending()) {
             try rollback(saved);
+            guard.setPoisoned(was_poisoned);
             return error.PgError;
         }
         try release(saved);
         return value;
     } else |e| {
         try rollback(saved);
-        guard.clearPoison();
+        guard.setPoisoned(was_poisoned);
         return e;
     }
 }
@@ -86,14 +88,14 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
         if (guard.isPoisoned() or guard.cancelPending()) {
             c.PopActiveSnapshot();
             c.AbortCurrentTransaction();
-            guard.clearPoison();
+            guard.clearAllFlags();
             _ = mem.switchTo(saved_context);
             return error.PgError;
         }
         c.PopActiveSnapshot();
         guard.call(c.CommitTransactionCommand, .{}) catch |e| {
             c.AbortCurrentTransaction();
-            guard.clearPoison();
+            guard.clearAllFlags();
             _ = mem.switchTo(saved_context);
             return e;
         };
@@ -102,7 +104,7 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
     } else |e| {
         c.PopActiveSnapshot();
         c.AbortCurrentTransaction();
-        guard.clearPoison();
+        guard.clearAllFlags();
         _ = mem.switchTo(saved_context);
         return e;
     }

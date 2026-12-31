@@ -19,24 +19,19 @@ pub const RaiseOptions = struct {
     hint: ?[]const u8 = null,
 };
 
-fn nul(buf: []u8, s: []const u8) [*:0]const u8 {
-    const n = @min(s.len, buf.len - 1);
-    // buf[0 .. n + 1] always holds n bytes and the sentinel.
-    const z = mem.printSentinel(buf[0 .. n + 1], "{s}", .{s[0..n]}, 0) catch unreachable;
-    return z.ptr;
-}
-
 /// Record a PostgreSQL error report in the pending slot and return
 /// `error.PgError`. The function's own defers run; the wrapper re-raises the
 /// slot when the error reaches the boundary.
 pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
-    var message_buf: [shim.slot_len]u8 = undefined;
-    var detail_buf: [shim.slot_len]u8 = undefined;
-    var hint_buf: [shim.slot_len]u8 = undefined;
-    const message_z = nul(&message_buf, message);
-    const detail_z: ?[*:0]const u8 = if (options.detail) |d| nul(&detail_buf, d) else null;
-    const hint_z: ?[*:0]const u8 = if (options.hint) |h| nul(&hint_buf, h) else null;
-    shim.pguana_slot_set(@backingInt(code), message_z, detail_z, hint_z);
+    shim.pguana_slot_setn(
+        @backingInt(code),
+        message.ptr,
+        @intCast(message.len),
+        if (options.detail) |d| d.ptr else null,
+        if (options.detail) |d| @intCast(d.len) else 0,
+        if (options.hint) |h| h.ptr else null,
+        if (options.hint) |h| @intCast(h.len) else 0,
+    );
     return error.PgError;
 }
 
@@ -65,9 +60,15 @@ fn recordIntoSlot(e: anyerror) void {
         "unhandled Zig error: {s}",
         .{@errorName(e)},
     ) catch "unhandled Zig error";
-    var zbuf: [shim.slot_len]u8 = undefined;
-    const z = nul(&zbuf, message);
-    shim.pguana_slot_set(@backingInt(SqlState.internal_error), z, null, null);
+    shim.pguana_slot_setn(
+        @backingInt(SqlState.internal_error),
+        message.ptr,
+        @intCast(message.len),
+        null,
+        0,
+        null,
+        0,
+    );
 }
 
 /// Record an error and raise it immediately. Use this in callbacks that return
@@ -115,6 +116,7 @@ pub fn checkBoundary() void {
     if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) {
         rethrow(error.PgError);
     }
+    shim.pguana_slot_clear();
 }
 
 pub fn finish(comptime T: type, result: Error!T) T {
