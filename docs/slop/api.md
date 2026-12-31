@@ -43,7 +43,7 @@ Runtime:
 - `pguana.spi.connect()`, `pguana.spi.Error`, `pguana.param(code, value)`; a connection has `query`, `queryAs`, `exec`, `prepare`, `finish`; rows have `next`, `row`; a row has `get`, `getByName`, `borrow`, `borrowByName`
 - `pguana.err.raise()`, `pguana.err.raiseFmt()`, `pguana.err.current()`, `pguana.err.clear()`, `pguana.Error` (SQLSTATE codes are `pg.sqlstate.SqlState`)
 - `pguana.txn.subtransaction(fn)`
-- `pguana.guard.call(f, args)`, `pguana.raw`, `pguana.pg_version` (comptime integer, `PG_VERSION_NUM`)
+- `pguana.guard.call(f, args)`, `pguana.c`, `pguana.pg_version` (comptime integer, `PG_VERSION_NUM`)
 - `pguana.Text.bytes()`, `pguana.Bytea.bytes()`, `pguana.encoding.isUtf8()` (true when the database encoding is UTF8)
 - `pguana.SetOf(T).fromSlice/iterate`, `pguana.Table(Row).fromSlice/iterate`
 - `pguana.panic`
@@ -483,8 +483,8 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
 ```
 
 The Zig side is one generic entry point:
-`try pguana.guard.call(pguana.raw.table_open, .{ relid, 0 })` (with
-`relid: pguana.raw.Oid`) instantiates a comptime thunk for the target
+`try pguana.guard.call(pguana.c.table_open, .{ relid, 0 })` (with
+`relid: pguana.c.Oid`) instantiates a comptime thunk for the target
 function's signature, holds the arguments in a context struct, and returns
 `pguana.Error!Ret`. Fixed-arity functions only; true C varargs stay raw or get
 a named shim. The thunk has no cleanup to skip; the caller's Zig frames are
@@ -507,7 +507,7 @@ overflow panic in a safe build kills the statement, not the server.
 - Guarded calls turn longjmps into Zig errors; `try` and `defer` work.
 - The exported wrapper turns uncaught Zig errors into PostgreSQL errors.
 - Panics go straight to PostgreSQL ERROR.
-- `pguana.raw` calls are the unsafe escape hatch and may longjmp through Zig
+- `pguana.c` calls are the unsafe escape hatch and may longjmp through Zig
   frames.
 
 Catching `error.PgError` does not roll back a failed subtransaction.
@@ -601,13 +601,13 @@ Zig 0.17 removed `@cImport`; translation is a build step through the ZSF
 curated umbrella header of PostgreSQL 18+ server headers
 (`postgres.h`, `fmgr.h`, `miscadmin.h`, `varatt.h`, `access/table.h`, `utils/*`,
 `executor/spi.h`, `catalog/*`, `nodes/*`, ...) at build time, with include
-paths from the target's `pg_config`. The result is `pguana.raw`: the exact
+paths from the target's `pg_config`. The result is `pguana.c`: the exact
 translated C surface, `[*c]` pointers and C integer types included. The build
 helper takes `.extra_headers = &.{ "executor/executor.h" }` to widen the
 translation without hand-writing a translate-c step. A full header set is an
 opt-in; a missing header is a one-line addition to the curated list.
 
-`pguana.raw` is unsafe: any call can longjmp. Everything above it goes through
+`pguana.c` is unsafe: any call can longjmp. Everything above it goes through
 `pguana.guard.call(f, .{...})` or the safe layer built on it.
 
 Function-like C macros do not translate. pguana ships a small C shim
@@ -635,7 +635,7 @@ the generated build option supplies the comptime integer. Code writes
 `if (comptime pguana.pg_version >= 190000)`. One PostgreSQL major per build; no
 cargo-style feature matrix.
 
-What stays unsafe, by contract: `pguana.raw` calls, dereferencing PG nodes,
+What stays unsafe, by contract: `pguana.c` calls, dereferencing PG nodes,
 casting a `Datum` to an arbitrary type or OID, `@ptrCast` at the boundary,
 exporting a Zig callback to PostgreSQL without a guard (hooks, background
 worker mains), using a memory context you do not own, and calling PostgreSQL
@@ -776,7 +776,7 @@ files shipped by `package`; no migration generator.
 - Multiple PostgreSQL versions from one tree.
 - `pguana new` as a verb: a template repo covers project creation.
 - Aggregates, operators, casts, triggers, background workers as first-class
-  declarations. They go through `.sql` plus `pguana.raw`/guard until designed.
+  declarations. They go through `.sql` plus `pguana.c`/guard until designed.
 - In-backend benchmarks (`zig build bench`); host benchmarks use testingx.
 - Schema diffing / automatic migrations.
 - Cursors and prepared-statement caching beyond `prepare`.
@@ -846,7 +846,7 @@ from the proposal above:
   `pguana.alias` in the manifest `.types`; `pguana.sql` blocks and `.init`;
   triggers (`pguana.Trigger`, `TriggerTuple`, `TriggerResult`);
   `pguana.txn.subtransaction`; SPI (`prepare`, `execRows`, `borrow`,
-  `pguana.param`); `pguana.raw`, `pguana.guard.call`, the allocator,
+  `pguana.param`); `pguana.c`, `pguana.guard.call`, the allocator,
   `pguana.err`, in-backend tests, generated SQL, and the `pguana` command.
   Operators, casts, and aggregates are written in `.sql` blocks over the
   generated functions. Background workers, cursors, migrations, and packaging

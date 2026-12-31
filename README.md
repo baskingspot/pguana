@@ -18,15 +18,15 @@ pguana is incubating. It builds PostgreSQL 18 extensions with Zig 0.17.1.
 - [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
 - [SPI and transactions](https://baskingspot.dev/pguana/#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](https://baskingspot.dev/pguana/#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
-- [Raw PostgreSQL and hooks](https://baskingspot.dev/pguana/#raw-postgresql-and-hooks): `pguana.raw`, `pguana.guard.call`, and hook functions.
+- [C API and hooks](https://baskingspot.dev/pguana/#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
 - [Background workers](https://baskingspot.dev/pguana/#background-workers): preload checks, latch waits, and top-level transactions.
 - [Tests and benchmarks](https://baskingspot.dev/pguana/#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
 - [Packaging and install](https://baskingspot.dev/pguana/#packaging-and-install): `zig build package`, `install-pg`, and upgrade scripts.
 
 Not implemented:
 
-- Custom scan and executor nodes: use `pguana.raw` and `pguana.guard.call`, or wait for a wrapper.
-- WAL decoding: read WAL with `pguana.raw`.
+- Custom scan and executor nodes: use `pguana.c` and `pguana.guard.call`, or wait for a wrapper.
+- WAL decoding: read WAL with `pguana.c`.
 - Windows targets.
 
 ## Install

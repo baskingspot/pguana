@@ -8,7 +8,7 @@ All notable changes to pguana are recorded here. The format follows
 ### Added
 
 - `pguana.extension` and `pguana.function`: comptime manifest, argument names, defaults, volatility, parallel safety, STRICT inference, generated `CREATE FUNCTION` SQL, and the C ABI symbol exports.
-- `pguana.raw`, `pguana.guard.call`, and the C shim: PostgreSQL 18 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error.
+- `pguana.c`, `pguana.guard.call`, and the C shim: PostgreSQL 18 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error.
 - `pguana.allocator`, a singleton over `CurrentMemoryContext` like `std.heap.c_allocator`, using the NO_OOM palloc paths, plus memory context helpers.
 - `pguana.err.raise` and `raiseFmt`, taking any `pg.sqlstate.SqlState` code, with the per-backend error slot; a panic handler that reports to PostgreSQL instead of aborting the backend.
 - Scalar types: `Uuid`, `Date`, `Time`, `TimeTz`, `Timestamp`, `TimestampTz`, `Interval`, `Oid`, `Name` (`fromBytes` raises `name_too_long` past 63 bytes), `Char`, `Json`, `Jsonb`, `Numeric`.
@@ -19,12 +19,12 @@ All notable changes to pguana are recorded here. The format follows
 - `pguana.spi`: connect/finish, typed parameters and `pguana.param`, `query`, `queryOne`, `exec`, `execRows`, `execRowsOne`, `queryAs`, `execRowsAs`, `prepare` with `Stmt.queryOne`, `openCursor` with `Cursor.fetch`, `row.get`, `row.getByName` (a NULL column raises `null_value_not_allowed` unless the type is optional; an unknown column name raises `undefined_column`), `row.borrow`, `row.borrowByName`.
 - `TriggerTuple.columnCount`, `columnName`, and `columnText` for row introspection.
 - `pguana.txn.transaction(fn)` for top-level transactions in background workers, and `pguana.txn.freshSnapshot()`.
-- `pguana.bgworker.requirePreload`, `pguana.bgworker.wait`, `pguana.hookFn`, and `pguana.printCString` (a `std.mem.printSentinel(..., 0)` shorthand).
+- `pguana.bgworker.requirePreload`, `pguana.bgworker.wait`, `pguana.hookFn`, and `pguana.print` (a `std.mem.printSentinel(..., 0)` shorthand).
 - `pguana.tests` and `pguana.case` with the generated `pguana_test` schema and in-backend runner, an optional `.setup` hook, and `.postgresql_conf` lines. `zig build test` prints host test results; a failing in-backend case prints the backend output captured from the cluster log.
 - `pguana.tests` `.benchmarks` and `pguana.Bench`, with `pguana bench` and the `zig build bench` step: in-backend benchmark rows printed in Go benchmark format.
 - `pguana.symbol` and manifest `.exports`, to export extra C symbols such as a background worker entry point.
 - The `pguana` command on `baskingspot/cli` and `baskingspot/pg`: `run`, `test`, `bench`, `regress`, `start`, `stop`, `status`, `install`, `package`.
-- The build helper `pguana.build.extension` and its `zig build` steps: default install into `zig-out`, `schema`, `test`, `bench`, `run`, `regress`, `start`/`stop`/`status`, `package`, `install-pg`. `-Dpg-config=PATH` selects `pg_config`, `install-pg -- --destdir DIR` stages the install, `run` and `start` print the psql connection command, and `stop` is a no-op when the cluster is not running.
+- The build helper `pguana.build.extension` and its `zig build` steps: default install into `zig-out`, `schema`, `test`, `bench`, `run`, `regress`, `start`/`stop`/`status`, `package`, `install-pg`. `-Dpg-config=PATH` selects `pg_config`, `install-pg -- --destdir DIR` stages the install, `run` and `start` print the psql connection command (and `start` creates `<name>_dev` when needed), and `stop` is a no-op when the cluster is not running.
 - Arrays: `[]const T` and `[]const ?T` arguments and results for the built-in scalar element types.
 - `pguana.Array(T)`: a borrowed array view, passed in and out without copying, with `get`, `len`, and a zero-copy `slice()` for inline scalar element types.
 - `pguana.AnyElement` and `pguana.AnyArray` for `anyelement`/`anyarray`: `AnyElement.get(T)` and `AnyElement.from(T, value)`, `AnyArray.getAny`, `AnyArray.as(T)`, `AnyArray.get(T, i)`, and `AnyArray.fromSlice(T, items)`.
