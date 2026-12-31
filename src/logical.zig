@@ -7,6 +7,7 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 
 const c = @import("pguana_c");
+const stdx = @import("stdx");
 
 const custom = @import("custom.zig");
 const err = @import("err.zig");
@@ -224,7 +225,7 @@ pub const Options = struct {
             "option \"{s}\" requires a value",
             .{name},
         );
-        return std.fmt.parseInt(i64, value, 10) catch err.raiseFmt(
+        return stdx.fmt.atoi(i64, value) catch err.raiseFmt(
             .invalid_parameter_value,
             "invalid integer for option \"{s}\"",
             .{name},

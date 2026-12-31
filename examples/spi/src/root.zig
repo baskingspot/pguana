@@ -2,6 +2,7 @@
 //! spi example.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const pguana = @import("pguana");
@@ -275,6 +276,7 @@ pub const tests = pguana.tests(.{
                 .message_contains = "no_such_table",
             },
         }),
+        pguana.case("decodes toasted text through the slow path", testToastedText, .{}),
     },
 });
 
@@ -320,6 +322,23 @@ fn testPoisonSurvives() !void {
         error.PgError => {},
         error.OutOfMemory => return e,
     };
+}
+
+fn testToastedText() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE pguana_big_text (body text)", .{});
+    _ = try conn.exec(
+        "INSERT INTO pguana_big_text VALUES (repeat('abc', 40000))",
+        .{},
+    );
+    const body = (try conn.execRowsOne(
+        []const u8,
+        "SELECT body FROM pguana_big_text",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(usize, 120000), body.len);
+    try testing.expectEqualStrings("abc", body[body.len - 3 ..]);
 }
 
 fn testHandledError() !void {
@@ -531,7 +550,7 @@ fn testSpiReturnQuery() !void {
     while (try table.next()) |row| {
         row_count += 1;
         try testing.expect(row.oid > 0);
-        if (std.mem.eql(u8, row.name, "spi_example")) saw_example = true;
+        if (mem.eql(u8, row.name, "spi_example")) saw_example = true;
     }
     try testing.expect(row_count > 0);
     try testing.expect(saw_example);
@@ -731,8 +750,8 @@ fn testSpiStatusError() !void {
     try testing.expectError(error.PgError, result);
     const report = pguana.err.current();
     try testing.expectEqualStrings("XX000", report.sqlstate);
-    try testing.expect(std.mem.find(u8, report.message, "SPI query failed") != null);
-    try testing.expect(std.mem.find(u8, report.message, "SPI_ERROR_UNCONNECTED") != null);
+    try testing.expect(mem.find(u8, report.message, "SPI query failed") != null);
+    try testing.expect(mem.find(u8, report.message, "SPI_ERROR_UNCONNECTED") != null);
     pguana.err.clear();
 }
 
@@ -741,7 +760,7 @@ fn testSubtransactionRollback() !void {
     try testing.expectError(error.PgError, outcome);
     const report = pguana.err.current();
     try testing.expectEqualStrings("22012", report.sqlstate);
-    try testing.expect(std.mem.find(u8, report.message, "division by zero") != null);
+    try testing.expect(mem.find(u8, report.message, "division by zero") != null);
     pguana.err.clear();
 
     var conn = try pguana.spi.connect();

@@ -11,6 +11,7 @@ const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const cli = @import("cli");
+const stdx = @import("stdx");
 
 const cluster = @import("cluster.zig");
 const helpers = @import("helpers.zig");
@@ -97,7 +98,7 @@ pub fn parseBenchTime(spec: []const u8) !BenchTime {
     if (spec.len == 0) return error.InvalidBenchTime;
     const last = spec[spec.len - 1];
     if (last == 'x') {
-        const n = std.fmt.parseInt(u64, spec[0 .. spec.len - 1], 10) catch
+        const n = stdx.fmt.atoi(u64, spec[0 .. spec.len - 1]) catch
             return error.InvalidBenchTime;
         return .{ .iterations = n };
     }

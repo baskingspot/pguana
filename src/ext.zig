@@ -2,8 +2,10 @@
 //! defaults, comptime-validated SQL generation, and the C symbol exports.
 
 const std = @import("std");
+const fmt = std.fmt;
 const Io = std.Io;
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 const testing = std.testing;
 
 const c = @import("pguana_c");
@@ -37,10 +39,10 @@ fn renderDefault(comptime value: anytype) []const u8 {
     if (T == bool) return if (value) "true" else "false";
     const info = @typeInfo(T);
     if (info == .int or info == .comptime_int) {
-        return std.fmt.comptimePrint("{d}", .{value});
+        return fmt.comptimePrint("{d}", .{value});
     }
     if (info == .float or info == .comptime_float) {
-        return std.fmt.comptimePrint("{d}", .{value});
+        return fmt.comptimePrint("{d}", .{value});
     }
     if (info == .pointer) {
         const p = info.pointer;
@@ -164,7 +166,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
     };
     if (param_count[0] != args.len) {
         const noun = if (param_count[0] == 1) "parameter" else "parameters";
-        @compileError(std.fmt.comptimePrint(
+        @compileError(fmt.comptimePrint(
             "pguana: the function takes {d} SQL {s} but .args lists {d}",
             .{ param_count[0], noun, args.len },
         ));
@@ -242,9 +244,9 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
             if (leakproof_opt) out = out ++ " LEAKPROOF";
             if (security_opt == .definer) out = out ++ " SECURITY DEFINER";
             if (cost_opt) |cost_value| {
-                out = out ++ std.fmt.comptimePrint(" COST {d}", .{cost_value});
+                out = out ++ fmt.comptimePrint(" COST {d}", .{cost_value});
             }
-            if (rows_opt) |r| out = out ++ std.fmt.comptimePrint(" ROWS {d}", .{r});
+            if (rows_opt) |r| out = out ++ fmt.comptimePrint(" ROWS {d}", .{r});
             out = out ++ "\nAS 'MODULE_PATHNAME', '" ++ key ++ "';\n\n";
             return out;
         }
@@ -474,7 +476,7 @@ pub fn extension(comptime manifest: anytype) type {
 }
 
 fn expectContains(haystack: []const u8, needle: []const u8) !void {
-    try testing.expect(std.mem.find(u8, haystack, needle) != null);
+    try testing.expect(mem.find(u8, haystack, needle) != null);
 }
 
 test "default renders literals" {
@@ -496,10 +498,10 @@ test "sql blocks are emitted around generated functions" {
     var writer: Io.Writer = .fixed(&buf);
     try manifest_type.writeSchema(&writer);
     const out = writer.buffered();
-    try testing.expect(std.mem.find(u8, out, "CREATE TABLE t ();") != null);
-    try testing.expect(std.mem.find(u8, out, "CREATE TRIGGER") != null);
-    const table_pos = std.mem.find(u8, out, "CREATE TABLE t ();").?;
-    const trigger_pos = std.mem.find(u8, out, "CREATE TRIGGER").?;
+    try testing.expect(mem.find(u8, out, "CREATE TABLE t ();") != null);
+    try testing.expect(mem.find(u8, out, "CREATE TRIGGER") != null);
+    const table_pos = mem.find(u8, out, "CREATE TABLE t ();").?;
+    const trigger_pos = mem.find(u8, out, "CREATE TRIGGER").?;
     try testing.expect(table_pos < trigger_pos);
 }
 
@@ -523,10 +525,10 @@ test "function options render into the signature" {
     var writer: Io.Writer = .fixed(&buf);
     try manifest_type.writeSchema(&writer);
     const out = writer.buffered();
-    try testing.expect(std.mem.find(u8, out, "CREATE FUNCTION \"other\".\"fancy\"") != null);
-    try testing.expect(std.mem.find(u8, out, "\"values\" VARIADIC") != null);
-    try testing.expect(std.mem.find(u8, out, "IMMUTABLE PARALLEL SAFE STRICT") != null);
-    try testing.expect(std.mem.find(
+    try testing.expect(mem.find(u8, out, "CREATE FUNCTION \"other\".\"fancy\"") != null);
+    try testing.expect(mem.find(u8, out, "\"values\" VARIADIC") != null);
+    try testing.expect(mem.find(u8, out, "IMMUTABLE PARALLEL SAFE STRICT") != null);
+    try testing.expect(mem.find(
         u8,
         out,
         "LEAKPROOF SECURITY DEFINER COST 500 ROWS 10",
@@ -620,9 +622,9 @@ test "custom types emit DDL before functions" {
         "CREATE FUNCTION \"shift\"(\"p\" \"point\", \"dx\" double precision) RETURNS \"point\"",
     );
     try expectContains(out, "CREATE FUNCTION \"bump\"(\"t\" \"tag\") RETURNS \"tag\"");
-    const tag_pos = std.mem.find(u8, out, "CREATE TYPE \"tag\";").?;
-    const table_pos = std.mem.find(u8, out, "CREATE TABLE m (x mood);").?;
-    const fn_pos = std.mem.find(u8, out, "CREATE FUNCTION \"advance\"").?;
+    const tag_pos = mem.find(u8, out, "CREATE TYPE \"tag\";").?;
+    const table_pos = mem.find(u8, out, "CREATE TABLE m (x mood);").?;
+    const fn_pos = mem.find(u8, out, "CREATE FUNCTION \"advance\"").?;
     try testing.expect(tag_pos < table_pos);
     try testing.expect(table_pos < fn_pos);
 }

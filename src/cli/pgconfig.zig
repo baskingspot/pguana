@@ -8,6 +8,8 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
 
+const stdx = @import("stdx");
+
 const helpers = @import("helpers.zig");
 const Context = helpers.Context;
 
@@ -74,11 +76,11 @@ fn parseMajor(version: []const u8) ?u32 {
         if (ascii.isDigit(byte)) {
             if (start == null) start = index;
         } else if (start) |first| {
-            return std.fmt.parseInt(u32, version[first..index], 10) catch null;
+            return stdx.fmt.atoi(u32, version[first..index]) catch null;
         }
     }
     if (start) |first| {
-        return std.fmt.parseInt(u32, version[first..], 10) catch null;
+        return stdx.fmt.atoi(u32, version[first..]) catch null;
     }
     return null;
 }

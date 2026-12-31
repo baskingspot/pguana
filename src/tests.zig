@@ -4,6 +4,7 @@
 //! functions, and the metadata table the runner reads.
 
 const std = @import("std");
+const fmt = std.fmt;
 
 const pg = @import("pg");
 const c = @import("pguana_c");
@@ -44,11 +45,11 @@ pub fn testCase(
         pub const expect_message: ?[]const u8 = if (expect) |e| e.message_contains else null;
 
         pub fn symbol(comptime i: usize) []const u8 {
-            return std.fmt.comptimePrint("pguana_test_{d}", .{i});
+            return fmt.comptimePrint("pguana_test_{d}", .{i});
         }
 
         pub fn sqlFunctionName(comptime i: usize) []const u8 {
-            return std.fmt.comptimePrint("t{d}", .{i});
+            return fmt.comptimePrint("t{d}", .{i});
         }
 
         pub fn sqlDecl(comptime i: usize) []const u8 {
@@ -116,11 +117,11 @@ pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
         pub const call = func;
 
         pub fn symbol(comptime i: usize) []const u8 {
-            return std.fmt.comptimePrint("pguana_bench_{d}", .{i});
+            return fmt.comptimePrint("pguana_bench_{d}", .{i});
         }
 
         pub fn sqlFunctionName(comptime i: usize) []const u8 {
-            return std.fmt.comptimePrint("b{d}", .{i});
+            return fmt.comptimePrint("b{d}", .{i});
         }
 
         pub fn sqlDecl(comptime i: usize) []const u8 {
@@ -131,7 +132,7 @@ pub fn benchmark(comptime name: []const u8, comptime func: anytype) type {
 
         pub fn sqlInsert(comptime i: usize) []const u8 {
             return "INSERT INTO pguana_test.benchmarks (ord, name, func) VALUES (" ++
-                std.fmt.comptimePrint("{d}, ", .{i}) ++
+                fmt.comptimePrint("{d}, ", .{i}) ++
                 sqlgen.quoteString(bench_name) ++ ", " ++
                 sqlgen.quoteString(sqlFunctionName(i)) ++ ");\n";
         }

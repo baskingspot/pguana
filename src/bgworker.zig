@@ -2,6 +2,7 @@
 //! latch wait loop.
 
 const std = @import("std");
+const mem = std.mem;
 
 const c = @import("pguana_c");
 
@@ -15,7 +16,7 @@ const palloc = @import("palloc.zig");
 pub fn requirePreload(extension_name: []const u8) void {
     if (c.process_shared_preload_libraries_in_progress) return;
     var buf: [256]u8 = undefined;
-    const message = std.mem.print(
+    const message = mem.print(
         &buf,
         "{s} must be loaded via shared_preload_libraries",
         .{extension_name},
@@ -57,14 +58,14 @@ fn writeField(buf: []u8, text: []const u8) err.Error!void {
             .{ text.len, buf.len },
         );
     }
-    _ = std.mem.printSentinel(buf, "{s}", .{text}, 0) catch unreachable;
+    _ = mem.printSentinel(buf, "{s}", .{text}, 0) catch unreachable;
 }
 
 /// Register a background worker from `_PG_init`. The worker entry point is
 /// exported with `.exports = .{ .name = pguana.bgworker.main(fn) }` and
 /// matches `options.function_name`.
 pub fn register(options: Options) err.Error!void {
-    var worker: c.BackgroundWorker = std.mem.zeroes(c.BackgroundWorker);
+    var worker: c.BackgroundWorker = mem.zeroes(c.BackgroundWorker);
     try writeField(&worker.bgw_name, options.name);
     try writeField(&worker.bgw_type, options.worker_type orelse options.name);
     var flags: c_int = 0;

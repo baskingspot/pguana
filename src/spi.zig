@@ -3,7 +3,8 @@
 //! unwinds through ordinary Zig `try` and the caller's defers run.
 
 const std = @import("std");
-const Allocator = std.mem.Allocator;
+const mem = std.mem;
+const Allocator = mem.Allocator;
 
 const c = @import("pguana_c");
 
@@ -294,7 +295,7 @@ pub fn Conn(comptime Registry: type) type {
                 return err.raise(.internal_error, "cursor has no portal name", .{});
             const slot = try slot_gpa.create(CursorSlot);
             slot.* = .{
-                .name = try slot_gpa.dupeSentinel(u8, std.mem.span(raw_name), 0),
+                .name = try slot_gpa.dupeSentinel(u8, mem.span(raw_name), 0),
                 .open = true,
             };
             try self.cursor_slots.append(slot_gpa, slot);
@@ -634,10 +635,10 @@ pub fn Row(comptime Registry: type) type {
             var i: usize = 0;
             while (i < natts) : (i += 1) {
                 const fname = shim.pguana_tupdesc_attr_name(desc, @intCast(i)) orelse continue;
-                if (std.mem.eql(u8, std.mem.span(fname), name)) return i;
+                if (mem.eql(u8, mem.span(fname), name)) return i;
             }
             var buf: [128]u8 = undefined;
-            const message = std.mem.print(&buf, "no column named {s}", .{name}) catch
+            const message = mem.print(&buf, "no column named {s}", .{name}) catch
                 "no such column";
             return err.raise(.undefined_column, message, .{});
         }
@@ -834,9 +835,9 @@ fn checkStatus(comptime what: []const u8, status: c_int) Error!void {
 
 fn spiStatusError(comptime what: []const u8, status: c_int) Error {
     const name = guard.call(c.SPI_result_code_string, .{status}) catch null;
-    const reason: []const u8 = if (name == null) "unknown SPI error" else std.mem.span(name);
+    const reason: []const u8 = if (name == null) "unknown SPI error" else mem.span(name);
     var buf: [192]u8 = undefined;
-    const message = std.mem.print(
+    const message = mem.print(
         &buf,
         "{s} failed: {s} ({d})",
         .{ what, reason, status },

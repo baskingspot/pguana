@@ -6,7 +6,7 @@ const testing = std.testing;
 /// Format `text` into `buf` with a NUL terminator, returning the
 /// null-terminated slice. Shorthand for
 /// `std.mem.printSentinel(buf, "{s}", .{text}, 0)`.
-pub fn print(buf: []u8, text: []const u8) std.mem.PrintError![:0]u8 {
+pub inline fn print(buf: []u8, text: []const u8) std.mem.PrintError![:0]u8 {
     return std.mem.printSentinel(buf, "{s}", .{text}, 0);
 }
 

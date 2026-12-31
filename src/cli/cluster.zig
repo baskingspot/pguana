@@ -10,6 +10,8 @@ const mem = std.mem;
 const Allocator = mem.Allocator;
 const testing = std.testing;
 
+const stdx = @import("stdx");
+
 const helpers = @import("helpers.zig");
 const Context = helpers.Context;
 const pgconfig = @import("pgconfig.zig");
@@ -399,7 +401,7 @@ fn parsePostmasterPort(content: []const u8) ?u16 {
     _ = lines.next() orelse return null;
     _ = lines.next() orelse return null;
     const port_line = lines.next() orelse return null;
-    return std.fmt.parseInt(u16, mem.trim(u8, port_line, " \t\r"), 10) catch null;
+    return stdx.fmt.atoi(u16, mem.trim(u8, port_line, " \t\r")) catch null;
 }
 
 test "configBlock writes the expected settings" {
