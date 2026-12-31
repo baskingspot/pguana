@@ -12,7 +12,7 @@ pub const Error = error{ PgError, OutOfMemory };
 
 /// SQLSTATE codes. Same enum as pg's wire codec, so a code raised here is the
 /// code a client sees, with no second table.
-pub const Code = pg.sqlstate.SqlState;
+const SqlState = pg.sqlstate.SqlState;
 
 pub const RaiseOptions = struct {
     detail: ?[]const u8 = null,
@@ -29,19 +29,18 @@ fn nul(buf: []u8, s: []const u8) [*:0]const u8 {
 /// Record a PostgreSQL error report in the pending slot and return
 /// `error.PgError`. The function's own defers run; the wrapper re-raises the
 /// slot when the error reaches the boundary.
-pub fn raise(code: Code, message: []const u8, options: RaiseOptions) Error {
+pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
     var message_buf: [shim.slot_len]u8 = undefined;
     var detail_buf: [shim.slot_len]u8 = undefined;
     var hint_buf: [shim.slot_len]u8 = undefined;
     const message_z = nul(&message_buf, message);
     const detail_z: ?[*:0]const u8 = if (options.detail) |d| nul(&detail_buf, d) else null;
     const hint_z: ?[*:0]const u8 = if (options.hint) |h| nul(&hint_buf, h) else null;
-    const wire = code.code();
-    shim.pguana_slot_set(&wire, message_z, detail_z, hint_z);
+    shim.pguana_slot_set(&(code.code()), message_z, detail_z, hint_z);
     return error.PgError;
 }
 
-pub fn raiseFmt(comptime code: Code, comptime fmt: []const u8, args: anytype) Error {
+pub fn raiseFmt(comptime code: SqlState, comptime fmt: []const u8, args: anytype) Error {
     var buf: [shim.slot_len]u8 = undefined;
     const message = mem.print(&buf, fmt, args) catch fmt;
     return raise(code, message, .{});
@@ -57,8 +56,8 @@ pub fn record(e: anyerror) Error {
 fn recordIntoSlot(e: anyerror) void {
     if (e == error.PgError) return;
     if (e == error.OutOfMemory) {
-        const wire = Code.out_of_memory.code();
-        shim.pguana_slot_set(&wire, "out of memory", null, null);
+        const code: SqlState = .out_of_memory;
+        shim.pguana_slot_set(code.code(), "out of memory", null, null);
         return;
     }
     var buf: [shim.slot_len]u8 = undefined;
@@ -69,8 +68,8 @@ fn recordIntoSlot(e: anyerror) void {
     ) catch "unhandled Zig error";
     var zbuf: [shim.slot_len]u8 = undefined;
     const z = nul(&zbuf, message);
-    const wire = Code.internal_error.code();
-    shim.pguana_slot_set(&wire, z, null, null);
+    const code: SqlState = .internal_error;
+    shim.pguana_slot_set(code.code(), z, null, null);
 }
 
 /// Re-raise the pending slot as a PostgreSQL ERROR. Does not return.

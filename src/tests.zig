@@ -5,6 +5,7 @@
 
 const std = @import("std");
 
+const pg = @import("pg");
 const raw = @import("pguana_raw");
 
 const err = @import("err.zig");
@@ -12,7 +13,7 @@ const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
 
 pub const ExpectError = struct {
-    sqlstate: ?err.Code = null,
+    sqlstate: ?pg.sqlstate.SqlState = null,
     message_contains: ?[]const u8 = null,
 };
 
@@ -75,7 +76,7 @@ pub fn testCase(
     };
 }
 
-fn sqlState(comptime code: err.Code) []const u8 {
+fn sqlState(comptime code: pg.sqlstate.SqlState) []const u8 {
     const wire = code.code();
     const frozen = wire;
     return &frozen;

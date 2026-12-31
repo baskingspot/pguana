@@ -378,7 +378,7 @@ test "an error response becomes structured fields" {
 
     const err = try decodeError(message.error_response, arena.allocator());
     try testing.expectEqualStrings("ERROR", err.severity.?);
-    try testing.expectEqual(pg.sqlstate.SqlState.unique_violation, err.sqlstate.?);
+    try testing.expectEqual(.unique_violation, err.sqlstate.?);
     try testing.expectEqualStrings("duplicate key", err.message.?);
     try testing.expectEqualStrings("key (id)=(1)", err.detail.?);
     try testing.expectEqualStrings("retry", err.hint.?);
@@ -393,7 +393,7 @@ test "the unlocalized severity fills in when severity is absent" {
 
     const err = try decodeError(message.error_response, arena.allocator());
     try testing.expectEqualStrings("FATAL", err.severity.?);
-    try testing.expectEqual(pg.sqlstate.SqlState.invalid_password, err.sqlstate.?);
+    try testing.expectEqual(.invalid_password, err.sqlstate.?);
 }
 
 test "a simple query encodes with pg's frontend codec" {

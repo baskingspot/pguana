@@ -8,7 +8,6 @@ const mem = std.mem;
 const testing = std.testing;
 
 const cli = @import("cli");
-const pg = @import("pg");
 
 const cluster = @import("cluster.zig");
 const helpers = @import("helpers.zig");
@@ -121,7 +120,7 @@ pub fn command(ctx: *Context, tokens: []const []const u8) !u8 {
         defer outcome.deinit();
         if (outcome.error_info) |*err| {
             const duplicate = if (err.sqlstate) |state|
-                state == pg.sqlstate.SqlState.duplicate_database
+                state == .duplicate_database
             else
                 false;
             if (!duplicate) {
