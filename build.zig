@@ -265,6 +265,11 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
             "pg-config",
             "pg_config to use (default: $PG_CONFIG, else pg_config on PATH)",
         );
+    const keep_extension = b.option(
+        bool,
+        "keep",
+        "keep the dev extension instead of dropping and recreating it on zig build run",
+    ) orelse false;
     const pg: PgConfig = .discover(b, pg_config_option);
 
     const dep = b.dependency("pguana", .{
@@ -469,6 +474,7 @@ pub fn extension(b: *std.Build, options: ExtensionOptions) !void {
         "--lib",
         lib_path,
     });
+    if (keep_extension) run_cmd.addArg("--keep");
     run_cmd.addArg("--");
     run_cmd.addPassthruArgs();
     run_cmd.step.dependOn(&lib_install.step);

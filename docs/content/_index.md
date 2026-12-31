@@ -33,7 +33,7 @@ In an extension project whose `build.zig.zon` has a valid fingerprint, add pguan
 zig fetch --save git+https://github.com/baskingspot/pguana
 ```
 
-`zig fetch` writes the pinned commit and hash into `.dependencies.pguana` in `build.zig.zon`. pguana is not tagged yet; the git form is the install form until the first release. For a local checkout, use a relative path instead:
+`zig fetch` writes `.dependencies.pguana.url` (with the pinned commit in the `#...` fragment) and `.dependencies.pguana.hash` into `build.zig.zon`. pguana is not tagged yet; the git form is the install form until the first release. For a local checkout, use a relative path instead:
 
 ```zig
 .dependencies = .{
@@ -77,7 +77,7 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
-Write `build.zig`, `build.zig.zon`, and `src/root.zig`, then run `zig build schema` once. Zig stops and prints `use this value: 0x...` for `.fingerprint`. Add that line to `build.zig.zon`, run `zig fetch --save git+https://github.com/baskingspot/pguana`, and run `zig build schema` again.
+Write `build.zig`, `build.zig.zon`, and `src/root.zig`, then run `zig build schema` once. Zig stops with `missing top-level 'fingerprint' field; suggested value: 0x...`. Add `.fingerprint = 0x...,` to `build.zig.zon`, run `zig fetch --save git+https://github.com/baskingspot/pguana`, and run `zig build schema` again.
 
 Declare the extension in `src/root.zig`:
 
@@ -108,7 +108,7 @@ zig build run      # dev cluster in .pguana, refresh the extension, open psql
 zig build package  # stage dist/<name>-<version>/ and a tarball
 ```
 
-`zig build test` runs ordinary Zig `test` blocks and in-backend cases. `zig build run` starts a dev cluster on port 55432 with its socket under `.pguana/socket`, creates the `<name>_dev` database, and drops and recreates the extension unless `--keep` is passed. The cluster stays running after psql exits; connect with
+`zig build test` runs ordinary Zig `test` blocks and in-backend cases. `zig build run` starts a dev cluster on port 55432 with its socket under `.pguana/socket`, creates the `<name>_dev` database, and drops and recreates the extension unless `-Dkeep=true` is passed (`zig build run -Dkeep=true -- -c "SELECT greet('Zig')"`). The cluster stays running after psql exits; connect with
 
 ```sh
 psql -h "$PWD/.pguana/socket" -p 55432 -U postgres -d <name>_dev
@@ -222,7 +222,7 @@ const count = (try conn.queryOne(i64, "SELECT count(*) FROM notes WHERE body = $
 Parameters are a tuple of typed Zig values or `pguana.param(.int8, value)` when the SQL type must be explicit or the value is `null`. The common query methods are:
 
 - `query` returns `Rows` for a read-only query; `execRows` returns `Rows` for a read-write statement, needed to see rows written earlier in the same backend call.
-- `queryOne(T, sql, params)` and `execRowsOne(T, sql, params)` return the first column of the first row, or `null` when there is no row. When `T` is optional, a NULL column is also `null`; otherwise NULL raises `null_value_not_allowed`.
+- `queryOne(T, sql, params)` and `execRowsOne(T, sql, params)` return the first column of the first row. The return type is `!?T`, or `!?U` when `T` is `?U`; a missing row is `null`, and when `T` is optional a SQL NULL column is also `null`. When `T` is not optional, a NULL column raises `null_value_not_allowed`. `Stmt.queryOne` follows the same rule.
 - `queryAs(T, sql, params)` and `execRowsAs(T, sql, params)` collect rows into `[]T`, matching result columns to struct fields by name. The rows are copied into the memory context that was current before `connect`.
 - `exec(sql, params)` runs a statement that returns no rows and returns the affected row count.
 - `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs`; free it with `stmt.free()` or let `conn.finish()` clean it up.
@@ -376,7 +376,7 @@ fn testGreet() !void {
 
 `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`.
 
-Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes.
+Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes.
 
 Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
 
