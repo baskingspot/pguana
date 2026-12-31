@@ -169,7 +169,7 @@ Operators, casts, aggregates, and triggers over generated functions live in ordi
 Function parameters and results use ordinary Zig types:
 
 - `bool`, `i16`, `i32`, `i64`, `f32`, `f64` map to the matching PostgreSQL types.
-- `[]const u8` is `text`, copied at the boundary. `pguana.Text` and `pguana.Bytea` are borrowed datum views with `.bytes()`.
+- `[]const u8` is `text`; function argument bytes are borrowed for the call. `[]u8` is a mutable copy in the current memory context. `pguana.Text` and `pguana.Bytea` are borrowed datum views with `.bytes()`; SPI `Row.get` copies them into the caller context, while `Row.borrow` aliases SPI memory.
 - `pguana.Uuid`, `pguana.Date`, `pguana.Time`, `pguana.TimeTz`, `pguana.Timestamp`, `pguana.TimestampTz`, `pguana.Interval`, `pguana.Oid`, `pguana.Name`, `pguana.Char`, `pguana.Json`, `pguana.Jsonb`, `pguana.Numeric`, `pguana.Lsn` (`pg_lsn`), and `pguana.Xid` (`xid`) cover the remaining built-in scalar types.
 - `?T` maps to a nullable SQL type; SQL NULL decodes as `null` and `null` encodes as SQL NULL.
 - `[]const T` and `[]const ?T` are copied arrays of the built-in element types. `pguana.Array(T)` is a borrowed array view with `len`, `isEmpty`, `get`, and a zero-copy `slice()` for inline scalar element types.
@@ -241,7 +241,7 @@ For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 const text = try pguana.guard.call(c.get_namespace_name, .{namespace_oid});
 ```
 
-`guard.call` puts a PostgreSQL exception frame around the C call, so `ereport(ERROR)` longjmps back as `error.PgError` and ordinary Zig `defer`s run. Catch the error and inspect `pguana.err.current()` for SQLSTATE, message, detail, and hint; call `pguana.err.clear()` when you swallow it.
+`guard.call` puts a PostgreSQL exception frame around the C call, so `ereport(ERROR)` longjmps back as `error.PgError` and ordinary Zig `defer`s run. Catch the error and inspect `pguana.err.current()` for SQLSTATE, message, detail, and hint. A caught PostgreSQL error poisons the transaction: the function boundary re-raises it unless a `pguana.txn.subtransaction` rolls it back first. Catch errors you intend to recover from around a subtransaction, then call `pguana.err.clear()` after the rollback. A query cancel (57014) is always re-raised. `pguana.err.fail` and a Zig panic raise directly, so defers inside the callback do not run.
 
 # SPI and transactions
 
@@ -253,12 +253,12 @@ defer conn.finish();
 const count = (try conn.queryOne(i64, "SELECT count(*) FROM notes WHERE body = $1", .{body})) orelse 0;
 ```
 
-Parameters are a tuple of typed Zig values; an optional Zig value holding `null` binds SQL NULL directly. Use `pguana.param(.int8, value)` when the SQL type must be explicit, or for a bare `null` whose Zig type cannot be inferred:
+Parameters are a tuple of typed Zig values; an optional Zig value holding `null` binds SQL NULL directly. Use `try pguana.param(.int8, value)` when the SQL type must be explicit, or for a bare `null` whose Zig type cannot be inferred:
 
 ```zig
 const title: ?[]const u8 = null;
 _ = try conn.exec("INSERT INTO notes (body) VALUES ($1)", .{title});
-_ = try conn.queryOne(bool, "SELECT ($1::bigint IS NULL)::boolean", .{pguana.param(.int8, null)});
+_ = try conn.queryOne(bool, "SELECT ($1::bigint IS NULL)::boolean", .{try pguana.param(.int8, null)});
 ```
 
 The common query methods are:
@@ -276,7 +276,7 @@ Functions that only read through SPI should usually set `.volatility = .stable`;
 
 A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
 
-`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable:
+`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. It is also the only place a caught PostgreSQL error can be cleared; an error caught with `guard.call` outside a subtransaction aborts the function at its boundary:
 
 ```zig
 pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
