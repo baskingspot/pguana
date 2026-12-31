@@ -813,7 +813,7 @@ fn onStartup(
     if (!is_init) try options.rejectUnknown(&.{"include-xids"});
     return .{
         .include_xids = if (is_init) true else try options.getBool("include-xids", true),
-        .scratch = pguana.mem.createContext("plugin scratch"),
+        .scratch = pguana.palloc.createContext("plugin scratch"),
     };
 }
 
@@ -833,10 +833,10 @@ fn onChange(
     change: logical.Change,
 ) !void {
     _ = txn;
-    const old = pguana.mem.switchTo(state.scratch);
+    const old = pguana.palloc.switchTo(state.scratch);
     defer {
-        _ = pguana.mem.switchTo(old);
-        pguana.mem.resetContext(state.scratch);
+        _ = pguana.palloc.switchTo(old);
+        pguana.palloc.resetContext(state.scratch);
     }
     // Format one line into ctx with rel.name(), rel.schemaName(), change.newTuple().
     var out = std.Io.Writer.Allocating.init(pguana.allocator);
@@ -1267,7 +1267,7 @@ M1 will not include:
 
 - pguana: `README.md`, `docs/content/_index.md` (guide), `docs/slop/api.md`
   (design), `AGENTS.md`, `include/pguana.h`, `src/shim.c`, `src/root.zig`,
-  `src/ext.zig`, `src/guard.zig`, `src/mem.zig`, `src/txn.zig`, `src/err.zig`,
+  `src/ext.zig`, `src/guard.zig`, `src/palloc.zig`, `src/txn.zig`, `src/err.zig`,
   `src/tests.zig`, `src/cli/cluster.zig`, `src/cli/test_runner.zig`,
   `src/cli/regress.zig`, `build.zig`.
 - PostgreSQL 18.7 installed headers: `replication/output_plugin.h`,

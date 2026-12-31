@@ -10,7 +10,7 @@ const c = @import("pguana_c");
 const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
-const mem = @import("mem.zig");
+const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
@@ -242,7 +242,7 @@ pub fn Conn(comptime Registry: type) type {
             params: anytype,
         ) Error![]T {
             var rows = try self.query(sql, params);
-            return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
         }
 
         /// Run a read-write query and copy its rows into a slice of `T`, matching
@@ -255,7 +255,7 @@ pub fn Conn(comptime Registry: type) type {
             params: anytype,
         ) Error![]T {
             var rows = try self.execRows(sql, params);
-            return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
         }
 
         /// Open a read-only cursor over a query. Fetch rows in batches with
@@ -275,7 +275,7 @@ pub fn Conn(comptime Registry: type) type {
             var type_oids: [n]c.Oid = undefined;
             var nulls: [n]u8 = undefined;
             try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
-            const gpa = mem.allocator;
+            const gpa = palloc.allocator;
             const sql_z = try gpa.dupeSentinel(u8, sql, 0);
             const portal = try guard.call(c.SPI_cursor_open_with_args, .{
                 null,
@@ -288,7 +288,7 @@ pub fn Conn(comptime Registry: type) type {
                 0,
             });
             if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
-            const slot_gpa = mem.contextAllocator(self.caller_context);
+            const slot_gpa = palloc.contextAllocator(self.caller_context);
             const portal_opaque: *anyopaque = @ptrCast(portal);
             const raw_name = shim.pguana_portal_name(portal_opaque) orelse
                 return err.raise(.internal_error, "cursor has no portal name", .{});
@@ -334,7 +334,7 @@ pub fn Conn(comptime Registry: type) type {
                     );
                 }
             }
-            const gpa = mem.allocator;
+            const gpa = palloc.allocator;
             const sql_z = try gpa.dupeSentinel(u8, sql, 0);
             const plan = try guard.call(c.SPI_prepare, .{
                 sql_z.ptr,
@@ -450,7 +450,7 @@ pub fn Stmt(comptime Registry: type) type {
         /// matching struct fields to columns by name.
         pub fn queryAs(self: *Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.query(params);
-            return collectRows(Registry, T, &rows, mem.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
         }
 
         fn run(self: *Self, params: anytype, read_only: bool) Error!c_int {
@@ -684,8 +684,8 @@ fn decodeCopied(
         return err.raise(.null_value_not_allowed, "column is NULL", .{});
     }
     try types.checkOidWith(T, oid, Registry);
-    const prev = mem.switchTo(caller_context);
-    defer _ = mem.switchTo(prev);
+    const prev = palloc.switchTo(caller_context);
+    defer _ = palloc.switchTo(prev);
     const copied = if (comptime needsDatumCopy(T))
         try guard.call(shim.pguana_datum_copy, .{ datum, oid })
     else
@@ -813,7 +813,7 @@ fn execute(comptime Registry: type, sql: []const u8, params: anytype, read_only:
     var nulls: [n]u8 = undefined;
     try encodeArgs(Registry, params, values[0..], type_oids[0..], nulls[0..]);
 
-    const gpa = mem.allocator;
+    const gpa = palloc.allocator;
     const sql_z = try gpa.dupeSentinel(u8, sql, 0);
 
     return guard.call(c.SPI_execute_with_args, .{

@@ -70,11 +70,11 @@ pub const err = @import("err.zig");
 pub const Error = err.Error;
 pub const guard = @import("guard.zig");
 pub const log = @import("log.zig");
-pub const mem = @import("mem.zig");
-pub const allocator = mem.allocator;
-pub const contextAllocator = mem.contextAllocator;
-pub const currentContext = mem.currentContext;
-pub const MemoryContext = mem.MemoryContext;
+pub const palloc = @import("palloc.zig");
+pub const allocator = palloc.allocator;
+pub const contextAllocator = palloc.contextAllocator;
+pub const currentContext = palloc.currentContext;
+pub const MemoryContext = palloc.MemoryContext;
 pub const panic = @import("panic.zig").panic;
 pub const txn = @import("txn.zig");
 

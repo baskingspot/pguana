@@ -7,7 +7,7 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
-const mem = @import("mem.zig");
+const palloc = @import("palloc.zig");
 
 /// Raise an error unless PostgreSQL is loading shared preload libraries. Call
 /// this first in `_PG_init` for an extension that registers a background
@@ -131,7 +131,7 @@ pub fn main(comptime impl: anytype) type {
 pub fn connect(database: ?[]const u8, user: ?[]const u8) err.Error!void {
     c.pqsignal(c.SIGHUP, c.SignalHandlerForConfigReload);
     c.BackgroundWorkerUnblockSignals();
-    const gpa = mem.allocator;
+    const gpa = palloc.allocator;
     const db_z: ?[:0]u8 = if (database) |name| try gpa.dupeSentinel(u8, name, 0) else null;
     defer if (db_z) |z| gpa.free(z);
     const user_z: ?[:0]u8 = if (user) |name| try gpa.dupeSentinel(u8, name, 0) else null;

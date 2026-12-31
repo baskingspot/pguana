@@ -8,7 +8,7 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
-const mem = @import("mem.zig");
+const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
 const types = @import("types.zig");
@@ -338,7 +338,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
         }
 
         fn callEncode(value: T) err.Error![]const u8 {
-            return invokeUser(@field(options, "encode"), .{ value, mem.allocator }, []const u8);
+            return invokeUser(@field(options, "encode"), .{ value, palloc.allocator }, []const u8);
         }
 
         fn callDecode(bytes: []const u8) err.Error!T {
@@ -349,7 +349,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             if (comptime hasSet(options, "textIn")) {
                 return invokeUser(@field(options, "textIn"), .{text}, T);
             }
-            const payload = try hexDecode(text, mem.allocator);
+            const payload = try hexDecode(text, palloc.allocator);
             return callDecode(payload);
         }
 
@@ -357,12 +357,12 @@ pub fn base(comptime T: type, comptime options: anytype) type {
             if (comptime hasSet(options, "textOut")) {
                 return invokeUser(
                     @field(options, "textOut"),
-                    .{ value, mem.allocator },
+                    .{ value, palloc.allocator },
                     []const u8,
                 );
             }
             const payload = try callEncode(value);
-            return hexEncode(payload, mem.allocator);
+            return hexEncode(payload, palloc.allocator);
         }
 
         fn ioDecl(
@@ -563,7 +563,7 @@ pub fn alias(comptime T: type, comptime options: anytype) type {
             _ = RegistryType;
             const text = try invokeUser(
                 @field(options, "format"),
-                .{ value, mem.allocator },
+                .{ value, palloc.allocator },
                 []const u8,
             );
             const ptr: [*]const u8 = if (text.len == 0) "" else text.ptr;

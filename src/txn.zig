@@ -5,7 +5,7 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
-const mem = @import("mem.zig");
+const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 
 const Saved = struct {
@@ -91,23 +91,23 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
             c.PopActiveSnapshot();
             c.AbortCurrentTransaction();
             guard.clearAllFlags();
-            _ = mem.switchTo(saved_context);
+            _ = palloc.switchTo(saved_context);
             return error.PgError;
         }
         c.PopActiveSnapshot();
         guard.call(c.CommitTransactionCommand, .{}) catch |e| {
             c.AbortCurrentTransaction();
             guard.clearAllFlags();
-            _ = mem.switchTo(saved_context);
+            _ = palloc.switchTo(saved_context);
             return e;
         };
-        _ = mem.switchTo(saved_context);
+        _ = palloc.switchTo(saved_context);
         return value;
     } else |e| {
         c.PopActiveSnapshot();
         c.AbortCurrentTransaction();
         guard.clearAllFlags();
-        _ = mem.switchTo(saved_context);
+        _ = palloc.switchTo(saved_context);
         return e;
     }
 }
@@ -194,7 +194,7 @@ fn rollback(saved: Saved) err.Error!void {
 }
 
 fn restore(saved: Saved) void {
-    _ = mem.switchTo(saved.context);
+    _ = palloc.switchTo(saved.context);
     c.CurrentResourceOwner = saved.owner;
 }
 

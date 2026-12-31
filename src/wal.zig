@@ -9,7 +9,7 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
-const palloc = @import("mem.zig");
+const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
