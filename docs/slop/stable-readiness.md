@@ -34,8 +34,14 @@ boundary clearing an outer pending error, a handled subtransaction error
 masking a later PostgreSQL error, and aliasing when wrapping `err.current()`.
 `0eb4e60` fixed the first two rounds' findings and `a519590` scopes error state
 to call boundaries with a propagating/handled distinction, a long-lived error
-context, and temporary copies in the slot store. A final focused probe checks
-those four paths.
+context, and temporary copies in the slot store. A third focused probe verified
+the stale-slot, handled-subtransaction, wrapping, and nested success/raise/trigger
+paths, then found that a nested call recovering from its own error or panicking
+could still overwrite the outer error, and that a longjmp through a hook leaked
+the boundary depth. `4341ad8` makes `err.clear`, `mark_handled`, panic, and
+boundary clearing respect the slot's owner depth, and makes `pguana_try`
+restore the saved boundary depth. `examples/errors` and `examples/hooks` cover
+each path.
 
 ## Evidence so far
 
@@ -56,8 +62,8 @@ those four paths.
 
 ## Gates before calling the API stable
 
-1. Finish the independent verification pass over the audit findings and rerun
-   both `just ci` jobs after any residual fix.
+1. Rerun both `just ci` jobs after the final boundary fixes; the independent
+   verification rounds have covered the audit findings and their regressions.
 2. Freeze the supported surface: decide whether `pguana.wal` and
    `pguana.logical` are stable or explicitly experimental; document that
    aggregates, casts, operators, and triggers can use SQL blocks; keep custom
