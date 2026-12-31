@@ -16,7 +16,7 @@ round-trip, leaving the function wrapper and body. `bench_spi` calls
 `SPI_execute("SELECT 1", true, 0)` in a loop, so every iteration parses and
 analyzes a statement and runs the installed `post_parse_analyze` hook. The
 config benchmark uses `EXPLAIN (ANALYZE, TIMING OFF)` over
-`generate_series(1, 2000) g, LATERAL pg_strict_config()`.
+`generate_series(1, 50000) g, LATERAL pg_strict_config()`.
 
 Each number is nanoseconds per call, minimum of five runs after a warm-up. All
 three extensions were built in release mode: C with `gcc -O3`, pgrx with its
@@ -26,11 +26,11 @@ PostgreSQL 18.7 clusters with `shared_preload_libraries` loading `pg_strict`.
 
 | Benchmark | C (ns) | pgrx (ns) | pguana (ns) | pguana / C | pguana / pgrx |
 |---|---:|---:|---:|---:|---:|
-| `pg_strict_version()` (0 args) | 9.07 | 24.00 | 14.17 | 1.56 | 0.59 |
-| `pg_strict_validate_update(text)` | 633.91 | 698.31 | 649.86 | 1.03 | 0.93 |
-| `pg_strict_check_where_clause(text, text)` | 656.89 | 724.40 | 663.05 | 1.01 | 0.92 |
-| `bench_spi("SELECT 1")` with hook installed | 1842.62 | 1879.42 | 1873.22 | 1.02 | 1.00 |
-| `pg_strict_config()` SRF (LATERAL, 2000 calls) | 156.00 | 205.00 | 161.00 | 1.03 | 0.79 |
+| `pg_strict_version()` (0 args) | 9.39 | 22.89 | 16.61 | 1.77 | 0.73 |
+| `pg_strict_validate_update(text)` | 626.59 | 701.35 | 645.94 | 1.03 | 0.92 |
+| `pg_strict_check_where_clause(text, text)` | 666.26 | 725.25 | 660.72 | 0.99 | 0.91 |
+| `bench_spi("SELECT 1")` with hook installed | 1890.85 | 1900.10 | 1868.89 | 0.99 | 0.98 |
+| `pg_strict_config()` SRF (LATERAL, 50000 calls) | 152.30 | 143.72 | 141.86 | 0.93 | 0.99 |
 
 The SQL-level checks match: `pg_strict_check_where_clause` returns false for a
 missing WHERE and true with one on all three implementations, and
@@ -48,12 +48,14 @@ missing WHERE and true with one on all three implementations, and
 | Raw parser access | direct C | `unsafe` `pg_sys` + `PgTryBuilder` | `pguana.c` + `guard.callRecoverable` |
 | Tests | external SQL | pgrx test framework | in-backend `pguana.tests` + regress |
 
-pguana's wrapper overhead is within 1–3% of C on the parse-heavy calls, SPI,
-and SRF rows, and faster than pgrx on the same paths. The only larger ratio is
-the 0-argument call, where the absolute cost is 14 ns versus 9 ns. pgrx pays
-for its Rust wrapper and `#[pg_guard]` boundary; pguana's generated function
-wrapper is a direct decode/call/encode. Both are dominated by PostgreSQL's own
-`pg_parse_query` in the parse benchmarks.
+pguana's wrapper overhead is within a few percent of C on the parse-heavy
+calls, SPI, and SRF rows, and faster than pgrx on the parse paths. The only
+larger ratio is the 0-argument call, where the absolute cost is about 17 ns
+versus 9 ns; pguana is still faster than pgrx's 23 ns there. pgrx pays for its
+Rust wrapper and `#[pg_guard]` boundary; pguana's generated function wrapper
+is a direct decode/call/encode. Both are dominated by PostgreSQL's own
+`pg_parse_query` in the parse benchmarks, and the last three rows are close
+enough to be sensitive to run-to-run noise.
 
 pgrx's build needs `cargo pgrx init` and a matched `cargo-pgrx`, `bindgen`, and
 clang/libclang setup; the pgrx build here also needed the Nix compiler hardening

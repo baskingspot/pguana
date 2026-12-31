@@ -27,6 +27,16 @@ context restoration, config reload signals, hidden shim symbol visibility, and
 non-backend-thread guards. `pguana.guc` landed in `e3a96ad`/`10ae636`, and
 `00ae66d` adds control file options and `.fini`.
 
+A second independent review at `d6f7dd8` confirmed the crash, poison, cancel,
+type-check, cursor, custom-type, domain, UTF-8, and GUC fixes, and found four
+error-reporting regressions: a stale slot after raising, a successful nested
+boundary clearing an outer pending error, a handled subtransaction error
+masking a later PostgreSQL error, and aliasing when wrapping `err.current()`.
+`0eb4e60` fixed the first two rounds' findings and `a519590` scopes error state
+to call boundaries with a propagating/handled distinction, a long-lived error
+context, and temporary copies in the slot store. A final focused probe checks
+those four paths.
+
 ## Evidence so far
 
 - CI is green on PostgreSQL 18 and 19 for both `just ci` jobs, including all
