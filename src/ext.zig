@@ -293,7 +293,7 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
         pub fn exportSymbolsWith(comptime key: []const u8, comptime Registry: type) void {
             const W = struct {
                 fn callWrapper(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return Self.invokeWith(fcinfo, Registry) catch |e| err.rethrow(e);
+                    return err.finish(c.Datum, Self.invokeWith(fcinfo, Registry));
                 }
 
                 fn finfoWrapper() callconv(.c) *const c.Pg_finfo_record {
@@ -409,9 +409,10 @@ pub fn extension(comptime manifest: anytype) type {
                 const init_fn = manifest.init;
                 const R = @typeInfo(@TypeOf(init_fn)).@"fn".return_type.?;
                 if (@typeInfo(R) == .error_union) {
-                    init_fn() catch |e| err.rethrow(e);
+                    _ = err.finish(void, init_fn());
                 } else {
                     init_fn();
+                    err.checkBoundary();
                 }
             }
         }
@@ -596,12 +597,12 @@ test "custom types emit DDL before functions" {
     try expectContains(out, "CREATE FUNCTION \"tag_in\"(cstring) RETURNS \"tag\"");
     try expectContains(out, "AS 'MODULE_PATHNAME', 'tag_in';");
     try expectContains(out, "INTERNALLENGTH = variable");
-    try expectContains(out, "CREATE FUNCTION \"advance\"(\"m\" mood) RETURNS mood");
+    try expectContains(out, "CREATE FUNCTION \"advance\"(\"m\" \"mood\") RETURNS \"mood\"");
     try expectContains(
         out,
-        "CREATE FUNCTION \"shift\"(\"p\" point, \"dx\" double precision) RETURNS point",
+        "CREATE FUNCTION \"shift\"(\"p\" \"point\", \"dx\" double precision) RETURNS \"point\"",
     );
-    try expectContains(out, "CREATE FUNCTION \"bump\"(\"t\" tag) RETURNS tag");
+    try expectContains(out, "CREATE FUNCTION \"bump\"(\"t\" \"tag\") RETURNS \"tag\"");
     const tag_pos = std.mem.find(u8, out, "CREATE TYPE \"tag\";").?;
     const table_pos = std.mem.find(u8, out, "CREATE TABLE m (x mood);").?;
     const fn_pos = std.mem.find(u8, out, "CREATE FUNCTION \"advance\"").?;

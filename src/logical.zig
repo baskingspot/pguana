@@ -8,6 +8,7 @@ const Allocator = mem.Allocator;
 
 const c = @import("pguana_c");
 
+const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const palloc = @import("mem.zig");
@@ -36,6 +37,9 @@ const truncate_params = @typeInfo(@typeInfo(
 const message_params = @typeInfo(@typeInfo(
     @typeInfo(c.LogicalDecodeMessageCB).optional.child,
 ).pointer.child).@"fn".param_types;
+const filter_params = @typeInfo(@typeInfo(
+    @typeInfo(c.LogicalDecodeFilterByOriginCB).optional.child,
+).pointer.child).@"fn".param_types;
 const init_params = @typeInfo(@typeInfo(
     @typeInfo(c.LogicalOutputPluginInit).optional.child,
 ).pointer.child).@"fn".param_types;
@@ -46,6 +50,7 @@ const c_txn_t = begin_params[1].?;
 const c_change_t = change_params[3].?;
 const c_relations_t = truncate_params[3].?;
 const c_chars_t = message_params[4].?;
+const c_origin_t = filter_params[1].?;
 const c_callbacks_t = init_params[0].?;
 
 pub const OutputType = enum { binary, textual };
@@ -64,6 +69,7 @@ pub const Option = struct {
 // ast-grep-ignore: public-struct-field-default -- handle over the decoding context, built by pguana
 pub const Context = struct {
     raw: *c.LogicalDecodingContext,
+    prepared: bool,
 
     pub fn options(self: *Context) Options {
         const list = self.raw.output_plugin_options;
@@ -85,9 +91,17 @@ pub const Context = struct {
 
     pub fn prepareWrite(self: *Context, last_write: bool) err.Error!void {
         try guard.call(shim.pguana_logical_prepare_write, .{ self.raw, last_write });
+        self.prepared = true;
     }
 
     pub fn append(self: *Context, bytes: []const u8) err.Error!void {
+        if (!self.prepared) {
+            return err.raise(
+                .raise_exception,
+                "logical output append requires prepareWrite first",
+                .{},
+            );
+        }
         if (bytes.len == 0) return;
         try guard.call(shim.pguana_logical_append, .{
             self.raw,
@@ -116,7 +130,15 @@ pub const Context = struct {
     }
 
     pub fn write(self: *Context, last_write: bool) err.Error!void {
+        if (!self.prepared) {
+            return err.raise(
+                .raise_exception,
+                "logical output write requires prepareWrite first",
+                .{},
+            );
+        }
         try guard.call(shim.pguana_logical_write, .{ self.raw, last_write });
+        self.prepared = false;
     }
 
     pub fn emit(self: *Context, bytes: []const u8) err.Error!void {
@@ -413,16 +435,30 @@ pub const Tuple = struct {
                 .{},
             );
         }
+        if (col >= self.columnCount()) {
+            return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
+        }
+        const oid = shim.pguana_tupdesc_attr_typid(self.desc, @intCast(col));
+        if (oid == 0) {
+            return err.raise(.internal_error, "column has no type OID", .{});
+        }
         const info = @typeInfo(T);
         if (info == .optional) {
             if (value.is_null) return null;
-            const decoded = try types.decodeDatum(info.optional.child, value.datum);
+            try types.checkOidWith(info.optional.child, oid, custom.Empty);
+            const decoded = try types.decodeDatumWith(
+                info.optional.child,
+                value.datum,
+                oid,
+                custom.Empty,
+            );
             return decoded;
         }
         if (value.is_null) {
             return err.raise(.null_value_not_allowed, "column is NULL", .{});
         }
-        return types.decodeDatum(T, value.datum);
+        try types.checkOidWith(T, oid, custom.Empty);
+        return types.decodeDatumWith(T, value.datum, oid, custom.Empty);
     }
 
     pub fn getByName(self: Tuple, comptime T: type, name: []const u8) err.Error!T {
@@ -635,18 +671,34 @@ fn requireChange(raw: c_change_t) *c.ReorderBufferChange {
     return @ptrCast(raw);
 }
 
+fn beginCallbackContext() palloc.MemoryContext {
+    return palloc.createContext("pguana logical callback");
+}
+
 fn callVoid(comptime f: anytype, args: anytype) void {
+    const scratch = beginCallbackContext();
+    const previous = palloc.switchTo(scratch);
     const result = @call(.auto, f, args);
+    _ = palloc.switchTo(previous);
+    palloc.deleteContext(scratch);
     if (@typeInfo(@TypeOf(result)) == .error_union) {
         result catch |e| err.rethrow(e);
     }
+    err.checkBoundary();
 }
 
 fn callBool(comptime f: anytype, args: anytype) bool {
+    const scratch = beginCallbackContext();
+    const previous = palloc.switchTo(scratch);
     const result = @call(.auto, f, args);
+    _ = palloc.switchTo(previous);
+    palloc.deleteContext(scratch);
     if (@typeInfo(@TypeOf(result)) == .error_union) {
-        return result catch |e| err.rethrow(e);
+        const value = result catch |e| err.rethrow(e);
+        err.checkBoundary();
+        return value;
     }
+    err.checkBoundary();
     return result;
 }
 
@@ -772,7 +824,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             is_init: bool,
         ) callconv(.c) void {
             const raw = requireContext(raw_ctx);
-            var ctx: Context = .{ .raw = raw };
+            var ctx: Context = .{ .raw = raw, .prepared = false };
             var options: OutputOptions = .{};
             if (c_options != null) {
                 const raw_opts: *c.OutputPluginOptions = @ptrCast(c_options);
@@ -791,6 +843,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
                 }
                 break :blk result;
             };
+            err.checkBoundary();
             const allocator = palloc.contextAllocator(raw.context);
             const pointer = allocator.create(State) catch |e| err.rethrow(e);
             pointer.* = state;
@@ -810,7 +863,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             c_txn: c_txn_t,
         ) callconv(.c) void {
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
             callVoid(begin_fn, .{ state, &ctx, txn });
         }
@@ -822,7 +875,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             c_change: c_change_t,
         ) callconv(.c) void {
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
             const relation = requireRelation(raw_relation);
             const change: Change = .{
@@ -841,7 +894,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
         ) callconv(.c) void {
             if (comptime !has_truncate) return;
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
             const count: usize = if (nrelations > 0) @intCast(nrelations) else 0;
             const rel_slice: []const Relation = if (count == 0)
@@ -859,7 +912,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             commit_lsn: c.XLogRecPtr,
         ) callconv(.c) void {
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const txn = requireTxn(c_txn);
             callVoid(commit_fn, .{ state, &ctx, txn, Lsn{ .value = @intCast(commit_lsn) } });
         }
@@ -875,7 +928,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
         ) callconv(.c) void {
             if (comptime !has_message) return;
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             const prefix_slice: []const u8 = if (prefix == null)
                 ""
             else
@@ -896,18 +949,19 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
 
         fn filterByOriginTrampoline(
             raw_ctx: c_context_t,
-            origin_id: c.RepOriginId,
+            origin_id: c_origin_t,
         ) callconv(.c) bool {
             if (comptime !has_skip_origin) return false;
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
-            return callBool(config.skip_origin, .{ state, &ctx, @intCast(origin_id) });
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
+            const origin: u32 = @intCast(origin_id);
+            return callBool(config.skip_origin, .{ state, &ctx, origin });
         }
 
         fn shutdownTrampoline(raw_ctx: c_context_t) callconv(.c) void {
             if (comptime !has_shutdown) return;
             const state = requireState(State, raw_ctx);
-            var ctx: Context = .{ .raw = requireContext(raw_ctx) };
+            var ctx: Context = .{ .raw = requireContext(raw_ctx), .prepared = false };
             callVoid(config.shutdown, .{ state, &ctx });
         }
     };

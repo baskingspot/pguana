@@ -6,6 +6,7 @@ const c = @import("pguana_c");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const mem = @import("mem.zig");
+const shim = @import("shim.zig");
 
 const Saved = struct {
     context: c.MemoryContext,
@@ -33,18 +34,25 @@ const Saved = struct {
 /// paths.
 ///
 /// Catch PostgreSQL errors at this boundary, not inside `func`: swallowing an
-/// error without rolling back leaves the subtransaction aborted.
+/// error without rolling back leaves the transaction poisoned. A rollback is
+/// the only operation that clears the poison flag. Errors raised directly with
+/// `err.fail` or a panic do not run Zig defers inside `func`.
 pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
     const saved: Saved = .{
         .context = c.CurrentMemoryContext,
         .owner = c.CurrentResourceOwner,
     };
     try guard.call(c.BeginInternalSubTransaction, .{null});
-    if (invoke(func)) |value| {
+    if (invokeCatching(func)) |value| {
+        if (guard.isPoisoned() or guard.cancelPending()) {
+            try rollback(saved);
+            return error.PgError;
+        }
         try release(saved);
         return value;
     } else |e| {
         try rollback(saved);
+        guard.clearPoison();
         return e;
     }
 }
@@ -65,21 +73,37 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
 /// pguana.txn.transaction(tick) catch pguana.err.clear();
 /// ```
 ///
-/// A swallowed PostgreSQL error leaves its report in the pending slot; clear
-/// it with `pguana.err.clear` when the error does not propagate.
+/// An error aborts the transaction before returning. A swallowed PostgreSQL
+/// error inside `func` aborts the transaction at the boundary and returns
+/// `error.PgError`; clear the report with `pguana.err.clear` when it does not
+/// propagate.
 pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
+    const saved_context = c.CurrentMemoryContext;
+    c.SetCurrentStatementStartTimestamp();
     c.StartTransactionCommand();
     c.PushActiveSnapshot(c.GetTransactionSnapshot());
-    if (invoke(func)) |value| {
+    if (invokeCatching(func)) |value| {
+        if (guard.isPoisoned() or guard.cancelPending()) {
+            c.PopActiveSnapshot();
+            c.AbortCurrentTransaction();
+            guard.clearPoison();
+            _ = mem.switchTo(saved_context);
+            return error.PgError;
+        }
         c.PopActiveSnapshot();
         guard.call(c.CommitTransactionCommand, .{}) catch |e| {
             c.AbortCurrentTransaction();
+            guard.clearPoison();
+            _ = mem.switchTo(saved_context);
             return e;
         };
+        _ = mem.switchTo(saved_context);
         return value;
     } else |e| {
         c.PopActiveSnapshot();
         c.AbortCurrentTransaction();
+        guard.clearPoison();
+        _ = mem.switchTo(saved_context);
         return e;
     }
 }
@@ -106,6 +130,39 @@ pub const Snapshot = struct {
 pub fn freshSnapshot() Snapshot {
     c.PushActiveSnapshot(c.GetTransactionSnapshot());
     return .{ .active = true };
+}
+
+fn invokeCatching(func: anytype) CallResult(@TypeOf(func)) {
+    const F = @TypeOf(func);
+    if (comptime @typeInfo(F) == .@"fn") {
+        const Ctx = struct {
+            result: CallResult(F) = undefined,
+        };
+        var ctx: Ctx = .{};
+        const Thunk = struct {
+            fn run(p: *anyopaque) callconv(.c) c_int {
+                const ctx_ptr: *Ctx = @ptrCast(@alignCast(p));
+                ctx_ptr.result = invoke(func);
+                return 0;
+            }
+        };
+        if (shim.pguana_try(Thunk.run, &ctx) != 0) return error.PgError;
+        return ctx.result;
+    }
+    const Ctx = struct {
+        func: F,
+        result: CallResult(F) = undefined,
+    };
+    var ctx: Ctx = .{ .func = func };
+    const Thunk = struct {
+        fn run(p: *anyopaque) callconv(.c) c_int {
+            const ctx_ptr: *Ctx = @ptrCast(@alignCast(p));
+            ctx_ptr.result = invoke(ctx_ptr.func);
+            return 0;
+        }
+    };
+    if (shim.pguana_try(Thunk.run, &ctx) != 0) return error.PgError;
+    return ctx.result;
 }
 
 fn invoke(func: anytype) CallResult(@TypeOf(func)) {

@@ -42,7 +42,7 @@ pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
 
 pub fn raiseFmt(comptime code: SqlState, comptime fmt: []const u8, args: anytype) Error {
     var buf: [shim.slot_len]u8 = undefined;
-    const message = mem.print(&buf, fmt, args) catch fmt;
+    const message = mem.print(&buf, fmt, args) catch "error message too long";
     return raise(code, message, .{});
 }
 
@@ -105,5 +105,20 @@ pub fn current() Report {
 }
 
 pub fn clear() void {
+    if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) return;
     shim.pguana_slot_clear();
+}
+
+/// Finish an exported wrapper: re-raise a pending error, then refuse to
+/// return normally while a caught error still poisons the transaction.
+pub fn checkBoundary() void {
+    if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) {
+        rethrow(error.PgError);
+    }
+}
+
+pub fn finish(comptime T: type, result: Error!T) T {
+    const value = result catch |e| rethrow(e);
+    checkBoundary();
+    return value;
 }

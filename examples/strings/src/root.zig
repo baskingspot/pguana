@@ -43,8 +43,18 @@ pub const extension = pguana.extension(.{
             .volatility = .immutable,
             .parallel = .safe,
         }),
+        .shout = pguana.function(shout, .{
+            .args = .{"input"},
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
     },
 });
+
+fn shout(input: []u8) []u8 {
+    for (input) |*ch| ch.* = std.ascii.toUpper(ch.*);
+    return input;
+}
 
 fn returnStatic() []const u8 {
     return "This is a static string xxx";
@@ -108,6 +118,7 @@ pub const tests = pguana.tests(.{
         pguana.case("splits into an array", testSplit, .{}),
         pguana.case("splits into a set", testSplitSet, .{}),
         pguana.case("splits into a table", testSplitTable, .{}),
+        pguana.case("copies a mutable text argument", testMutableArgumentCopy, .{}),
         pguana.case("rejects a bad range", testSubstringError, .{
             .expect_error = .{
                 .sqlstate = .invalid_parameter_value,
@@ -116,6 +127,25 @@ pub const tests = pguana.tests(.{
         }),
     },
 });
+
+fn testMutableArgumentCopy() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE mutable_text (v text)", .{});
+    _ = try conn.exec("INSERT INTO mutable_text VALUES ('hello')", .{});
+    const out = (try conn.execRowsOne(
+        []const u8,
+        "SELECT shout(v) FROM mutable_text",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("HELLO", out);
+    const stored = (try conn.execRowsOne(
+        []const u8,
+        "SELECT v FROM mutable_text",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("hello", stored);
+}
 
 fn testReturnStatic() !void {
     try testing.expectEqualStrings("This is a static string xxx", returnStatic());

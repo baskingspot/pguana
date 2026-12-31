@@ -7,6 +7,7 @@ const mem = std.mem;
 
 const c = @import("pguana_c");
 
+const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const palloc = @import("mem.zig");
@@ -180,16 +181,31 @@ pub const TriggerTuple = struct {
     /// `T` raises `null_value_not_allowed`.
     pub fn get(self: TriggerTuple, comptime T: type, col: usize) !T {
         const field = try self.datum(col);
+        const oid = self.columnOid(col) orelse
+            return err.raise(.internal_error, "column has no type OID", .{});
         const info = @typeInfo(T);
         if (info == .optional) {
             if (field.isnull) return null;
-            const value = try types.decodeDatum(info.optional.child, field.datum);
+            try types.checkOidWith(info.optional.child, oid, custom.Empty);
+            const value = try types.decodeDatumWith(
+                info.optional.child,
+                field.datum,
+                oid,
+                custom.Empty,
+            );
             return value;
         }
         if (field.isnull) {
             return err.raise(.null_value_not_allowed, "column is NULL", .{});
         }
-        return types.decodeDatum(T, field.datum);
+        try types.checkOidWith(T, oid, custom.Empty);
+        return types.decodeDatumWith(T, field.datum, oid, custom.Empty);
+    }
+
+    fn columnOid(self: TriggerTuple, col: usize) ?c.Oid {
+        if (col >= self.columnCount()) return null;
+        const oid = shim.pguana_tupdesc_attr_typid(self.desc, @intCast(col));
+        return if (oid == 0) null else oid;
     }
 
     /// Decode a column by name.
@@ -203,6 +219,9 @@ pub const TriggerTuple = struct {
     /// Return a new tuple with a 0-based column replaced. `?T` with null sets
     /// the column to NULL. The new tuple is allocated in CurrentMemoryContext.
     pub fn set(self: TriggerTuple, comptime T: type, col: usize, value: T) !TriggerTuple {
+        const oid = self.columnOid(col) orelse
+            return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
+        try types.checkOidWith(T, oid, custom.Empty);
         const encoded = try types.encodeParam(T, value);
         return self.modify(col, encoded[0], encoded[1] != 0);
     }

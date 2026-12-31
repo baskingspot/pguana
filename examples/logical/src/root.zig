@@ -15,6 +15,7 @@ pub const extension = pguana.extension(.{
         .truncate = onTruncate,
         .commit = onCommit,
         .message = onMessage,
+        .skip_origin = onSkipOrigin,
         .shutdown = onShutdown,
     }),
     .sql = .{
@@ -190,6 +191,13 @@ fn onMessage(state: *State, ctx: *logical.Context, message: logical.Message) !vo
     });
     try ctx.append(message.payload);
     try finishRecord(ctx, state);
+}
+
+fn onSkipOrigin(state: *State, ctx: *logical.Context, origin_id: u32) bool {
+    _ = state;
+    _ = ctx;
+    _ = origin_id;
+    return false;
 }
 
 fn onShutdown(state: *State, ctx: *logical.Context) void {

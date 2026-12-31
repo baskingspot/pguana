@@ -3,6 +3,8 @@
 
 const c = @import("pguana_c");
 
+const err = @import("err.zig");
+
 /// The non-optional function type behind a hook global's type, for example
 /// `pguana.hookFn(pguana.c.ProcessUtility_hook_type)`.
 // ziglint-ignore: Z005 -- the public API name is pguana.hookFn, see docs/slop/api.md
@@ -126,6 +128,7 @@ pub const process_utility = struct {
         };
         if (active_hook) |hook| {
             hook(args);
+            err.checkBoundary();
         } else {
             args.next();
         }
@@ -202,6 +205,7 @@ pub const post_parse_analyze = struct {
         };
         if (active_hook) |hook| {
             hook(args);
+            err.checkBoundary();
         } else {
             args.next();
         }

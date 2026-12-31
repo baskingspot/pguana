@@ -16,11 +16,14 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/date.h"
+#include "utils/datum.h"
 #include "utils/elog.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
+#include "access/genam.h"
 #include "access/rmgr.h"
+#include "access/table.h"
 #include "access/xlog.h"
 #include "access/xlog_internal.h"
 #include "access/xlogreader.h"
@@ -34,20 +37,36 @@
 #include "replication/slot.h"
 #include "utils/pg_lsn.h"
 #include "utils/rel.h"
-#include "utils/typcache.h"
+#include "catalog/dependency.h"
+#include "catalog/pg_type.h"
+#include "utils/snapmgr.h"
 #include "utils/typcache.h"
 #include "parser/parse_type.h"
 
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include "mb/pg_wchar.h"
 #include <string.h>
 
 /* --- module magic and the v1 function record --------------------------- */
 
+static pthread_t pguana_backend_thread;
+static bool pguana_backend_thread_set = false;
+
+static bool pguana_on_backend_thread(void) {
+    return !pguana_backend_thread_set ||
+        pthread_equal(pthread_self(), pguana_backend_thread);
+}
+
 const Pg_magic_struct *pguana_magic(void) {
     static const Pg_magic_struct magic = PG_MODULE_MAGIC_DATA(.name = NULL);
+    if (!pguana_backend_thread_set) {
+        pguana_backend_thread = pthread_self();
+        pguana_backend_thread_set = true;
+    }
     return &magic;
 }
 
@@ -231,6 +250,11 @@ Oid pguana_array_element_type(Oid array_oid) {
 }
 
 void pguana_log(int level, const char *msg) {
+    if (!pguana_on_backend_thread()) {
+        fprintf(stderr, "pguana: log from a non-backend thread: %s\n", msg);
+        fflush(stderr);
+        return;
+    }
     switch (level) {
         case 0: elog(DEBUG1, "%s", msg); break;
         case 1: elog(LOG, "%s", msg); break;
@@ -261,6 +285,39 @@ Oid pguana_tupdesc_attr_typid(TupleDesc desc, int i) {
     return TupleDescAttr(desc, i)->atttypid;
 }
 
+/* Resolve a manifest custom type by name among extension-owned types, so a
+ * hostile search_path cannot replace it with a lookalike. Returns InvalidOid
+ * when the name is missing or ambiguous. */
+Oid pguana_extension_type_oid(const char *name, int len) {
+    char *buf = (char *) palloc((size_t) len + 1);
+    memcpy(buf, name, (size_t) len);
+    buf[len] = '\0';
+    Relation rel = table_open(TypeRelationId, AccessShareLock);
+    SysScanDesc scan = systable_beginscan(
+        rel,
+        InvalidOid,
+        false,
+        GetCatalogSnapshot(TypeRelationId),
+        0,
+        NULL
+    );
+    Oid found = InvalidOid;
+    int matches = 0;
+    HeapTuple tup;
+    while (HeapTupleIsValid(tup = systable_getnext(scan))) {
+        Form_pg_type typ = (Form_pg_type) GETSTRUCT(tup);
+        if (namestrcmp(&typ->typname, buf) != 0) continue;
+        if (!OidIsValid(getExtensionOfObject(TypeRelationId, typ->oid))) continue;
+        found = typ->oid;
+        matches++;
+    }
+    systable_endscan(scan);
+    table_close(rel, AccessShareLock);
+    pfree(buf);
+    if (matches != 1) return InvalidOid;
+    return found;
+}
+
 /* Resolve a SQL type name (possibly schema-qualified) to its OID. */
 Oid pguana_type_oid(const char *name, int len) {
     char *buf = (char *) palloc((size_t) len + 1);
@@ -271,6 +328,14 @@ Oid pguana_type_oid(const char *name, int len) {
     parseTypeString(buf, &oid, &typmod, NULL);
     pfree(buf);
     return oid;
+}
+
+Datum pguana_datum_copy(Datum d, Oid oid) {
+    int16 typLen;
+    bool typByVal;
+    char typAlign;
+    get_typlenbyvalalign(oid, &typLen, &typByVal, &typAlign);
+    return datumCopy(d, typByVal, typLen);
 }
 
 /* --- composite datums -------------------------------------------------- */
@@ -361,8 +426,24 @@ static void pguana_copy_slot(char *dst, const char *src) {
         dst[0] = '\0';
         return;
     }
-    strncpy(dst, src, PGUANA_SLOT_LEN - 1);
-    dst[PGUANA_SLOT_LEN - 1] = '\0';
+    size_t len = strlen(src);
+    if (len >= PGUANA_SLOT_LEN) {
+        int clipped = pg_mbcliplen(src, (int) len, PGUANA_SLOT_LEN - 1);
+        len = clipped > 0 ? (size_t) clipped : 0;
+    }
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+static bool pguana_poisoned = false;
+static bool pguana_cancel_pending = false;
+static ErrorData *pguana_saved_error = NULL;
+
+static void pguana_free_saved_error(void) {
+    if (pguana_saved_error != NULL) {
+        FreeErrorData(pguana_saved_error);
+        pguana_saved_error = NULL;
+    }
 }
 
 static void pguana_slot_store(int code, const char *message, const char *detail, const char *hint) {
@@ -382,6 +463,9 @@ static void pguana_slot_store(int code, const char *message, const char *detail,
 /* sqlstate is the five ASCII bytes packed big-endian, the tag of
  * pg.sqlstate.SqlState. */
 void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail, const char *hint) {
+    if (pguana_saved_error != NULL) {
+        pguana_free_saved_error();
+    }
     char bytes[5];
     bytes[0] = (char) ((sqlstate >> 32) & 0xff);
     bytes[1] = (char) ((sqlstate >> 24) & 0xff);
@@ -393,6 +477,9 @@ void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail,
 }
 
 void pguana_slot_clear(void) {
+    if (pguana_saved_error != NULL) {
+        pguana_free_saved_error();
+    }
     pguana_slot_store(0, NULL, NULL, NULL);
     pguana_slot.sqlstate[0] = '\0';
 }
@@ -402,8 +489,26 @@ const char *pguana_slot_message(void) { return pguana_slot.message; }
 const char *pguana_slot_detail(void) { return pguana_slot.detail; }
 const char *pguana_slot_hint(void) { return pguana_slot.hint; }
 
+
+bool pguana_is_poisoned(void) { return pguana_poisoned; }
+bool pguana_is_cancel_pending(void) { return pguana_cancel_pending; }
+void pguana_clear_poison(void) { pguana_poisoned = false; }
+
 /* Raise the slot as a PostgreSQL ERROR. Does not return. */
 void pguana_raise_slot(void) {
+    if (!pguana_on_backend_thread()) {
+        fprintf(stderr, "pguana: error raised from a non-backend thread\n");
+        fflush(stderr);
+        abort();
+    }
+    pguana_poisoned = false;
+    pguana_cancel_pending = false;
+    if (pguana_saved_error != NULL) {
+        ErrorData *edata = pguana_saved_error;
+        pguana_saved_error = NULL;
+        ReThrowError(edata);
+        pg_unreachable();
+    }
     if (errstart(ERROR, NULL)) {
         errcode(pguana_slot.code);
         errmsg_internal("%s", pguana_slot.message[0] ? pguana_slot.message : "pguana error");
@@ -423,6 +528,11 @@ void pguana_raise_slot(void) {
 typedef int (*pguana_thunk_fn)(void *ctx);
 
 int pguana_try(pguana_thunk_fn thunk, void *ctx) {
+    if (!pguana_on_backend_thread()) {
+        fprintf(stderr, "pguana: guarded call from a non-backend thread\n");
+        fflush(stderr);
+        abort();
+    }
     sigjmp_buf *prev_stack = PG_exception_stack;
     ErrorContextCallback *prev_context = error_context_stack;
     MemoryContext prev_mc = CurrentMemoryContext;
@@ -441,15 +551,20 @@ int pguana_try(pguana_thunk_fn thunk, void *ctx) {
     error_context_stack = prev_context;
     MemoryContextSwitchTo(prev_mc);
 
+    pguana_free_saved_error();
     ErrorData *edata = CopyErrorData();
     pguana_slot_store(edata->sqlerrcode, edata->message, edata->detail, edata->hint);
+    if (edata->sqlerrcode == ERRCODE_QUERY_CANCELED) {
+        pguana_cancel_pending = true;
+    }
+    pguana_poisoned = true;
     FlushErrorState();
-    FreeErrorData(edata);
+    pguana_saved_error = edata;
     return 1;
 }
 
 bool pguana_can_raise(void) {
-    return PG_exception_stack != NULL;
+    return pguana_on_backend_thread() && PG_exception_stack != NULL;
 }
 
 void pguana_panic(const char *message) {
@@ -468,6 +583,10 @@ void pguana_panic(const char *message) {
 }
 
 /* --- arrays ------------------------------------------------------------ */
+
+Datum pguana_array_detoast(Datum d) {
+    return PointerGetDatum(DatumGetArrayTypeP(d));
+}
 
 Oid pguana_array_oid(Oid elmtype) {
     return get_array_type(elmtype);
@@ -918,6 +1037,10 @@ char *pguana_logical_tuple_column_text(
         return NULL;
     }
     Form_pg_attribute attr = TupleDescAttr(desc, col);
+    if (attr->attisdropped || !OidIsValid(attr->atttypid)) {
+        *isnull = true;
+        return NULL;
+    }
     Oid typoutput;
     bool typisvarlena;
     getTypeOutputInfo(attr->atttypid, &typoutput, &typisvarlena);

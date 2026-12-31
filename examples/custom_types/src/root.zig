@@ -196,6 +196,10 @@ pub const extension = pguana.extension(.{
             .volatility = .immutable,
             .parallel = .safe,
         }),
+        .points_set = pguana.function(pointsSet, .{
+            .volatility = .immutable,
+            .parallel = .safe,
+        }),
     },
 });
 
@@ -291,16 +295,23 @@ fn numericEcho(value: pguana.Numeric) pguana.Numeric {
     return value;
 }
 
-fn jsonText(value: pguana.Json) []const u8 {
+fn jsonText(value: pguana.Json) ![]const u8 {
     return value.bytes();
 }
 
-fn jsonbText(value: pguana.Jsonb) []const u8 {
+fn jsonbText(value: pguana.Jsonb) ![]const u8 {
     return value.bytes();
 }
 
-fn numericText(value: pguana.Numeric) []const u8 {
+fn numericText(value: pguana.Numeric) ![]const u8 {
     return value.bytes();
+}
+
+fn pointsSet() !pguana.SetOf(Point) {
+    return pguana.SetOf(Point).fromSlice(&.{
+        .{ .x = 1, .y = 2 },
+        .{ .x = 3, .y = 4 },
+    });
 }
 
 fn ip4Echo(value: Ipv4) Ipv4 {
@@ -319,6 +330,8 @@ pub const tests = pguana.tests(.{
         pguana.case("binds scalar parameters through SPI", testScalarParams, .{}),
         pguana.case("parses an alias value", testIp4, .{}),
         pguana.case("binds custom types through SPI", testSpiCustomTypes, .{}),
+        pguana.case("resolves custom types off search_path", testCustomTypeSearchPath, .{}),
+        pguana.case("returns a set of composites", testSetOfComposite, .{}),
     },
 });
 
@@ -423,6 +436,26 @@ fn testSpiCustomTypes() !void {
     });
     const count = (try conn.execRowsOne(i64, "SELECT count(*) FROM mood_notes", .{})).?;
     try testing.expectEqual(@as(i64, 1), count);
+}
+
+fn testSetOfComposite() !void {
+    var conn = try pguana.spi.connectWith(extension.Registry);
+    defer conn.finish();
+    const Row = struct { x: f64, y: f64 };
+    const rows = try conn.queryAs(Row, "SELECT * FROM points_set()", .{});
+    try testing.expectEqual(@as(usize, 2), rows.len);
+    try testing.expectEqual(@as(f64, 1), rows[0].x);
+    try testing.expectEqual(@as(f64, 4), rows[1].y);
+}
+
+fn testCustomTypeSearchPath() !void {
+    var conn = try pguana.spi.connectWith(extension.Registry);
+    defer conn.finish();
+    _ = try conn.exec("CREATE SCHEMA hijack", .{});
+    _ = try conn.exec("CREATE TYPE hijack.mood AS ENUM ('x')", .{});
+    _ = try conn.exec("SET LOCAL search_path = hijack, pg_catalog", .{});
+    const mood = (try conn.queryOne(Mood, "SELECT $1", .{Mood.ok})).?;
+    try testing.expectEqual(Mood.ok, mood);
 }
 
 fn testScalarParams() !void {

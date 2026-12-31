@@ -55,6 +55,8 @@ pub extern fn pguana_type_input_text(
 ) c.Datum;
 
 pub extern fn pguana_type_oid(name: [*]const u8, len: c_int) c.Oid;
+pub extern fn pguana_extension_type_oid(name: [*]const u8, len: c_int) c.Oid;
+pub extern fn pguana_datum_copy(d: c.Datum, oid: c.Oid) c.Datum;
 
 pub extern fn pguana_fn_arg_type(fcinfo: c.FunctionCallInfo, argnum: c_int) c.Oid;
 pub extern fn pguana_fn_ret_type(fcinfo: c.FunctionCallInfo) c.Oid;
@@ -96,6 +98,9 @@ pub extern fn pguana_slot_sqlstate() [*:0]const u8;
 pub extern fn pguana_slot_message() [*:0]const u8;
 pub extern fn pguana_slot_detail() [*:0]const u8;
 pub extern fn pguana_slot_hint() [*:0]const u8;
+pub extern fn pguana_is_poisoned() bool;
+pub extern fn pguana_is_cancel_pending() bool;
+pub extern fn pguana_clear_poison() void;
 
 pub extern fn pguana_now_ns() i64;
 
@@ -131,6 +136,7 @@ pub extern fn pguana_array_get(
 pub extern fn pguana_raise_slot() noreturn;
 
 pub extern fn pguana_array_oid(elmtype: c.Oid) c.Oid;
+pub extern fn pguana_array_detoast(d: c.Datum) c.Datum;
 pub extern fn pguana_array_make(
     elems: ?[*]const c.Datum,
     nulls: ?[*]const bool,

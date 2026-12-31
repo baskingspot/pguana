@@ -76,7 +76,11 @@ fn boom(x: i32) !i32 {
 fn spiCount(text: []const u8, target: []const u8) !i64 {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    return (try conn.queryOne(i64, "SELECT count_chars($1, $2)", .{ text, target })) orelse 0;
+    return (try conn.queryOne(
+        i64,
+        "SELECT count_chars($1, $2)::bigint",
+        .{ text, target },
+    )) orelse 0;
 }
 
 fn spiPort() !i32 {

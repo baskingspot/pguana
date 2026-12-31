@@ -178,7 +178,10 @@ fn createLibraryModule(
     mod.addCMacro("_GNU_SOURCE", "1");
     mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir_server));
     mod.addIncludePath(b.graph.cwdRelativePath(pg.includedir));
-    mod.addCSourceFile(.{ .file = pguana_b.path("src/shim.c"), .flags = &.{} });
+    mod.addCSourceFile(.{
+        .file = pguana_b.path("src/shim.c"),
+        .flags = &.{"-fvisibility=hidden"},
+    });
     return mod;
 }
 

@@ -108,8 +108,10 @@ pub fn main(comptime impl: anytype) type {
             if (@typeInfo(ret) == .error_union) {
                 if (takes_arg) {
                     @call(.auto, impl, .{value}) catch |e| err.rethrow(e);
+                    err.checkBoundary();
                 } else {
                     @call(.auto, impl, .{}) catch |e| err.rethrow(e);
+                    err.checkBoundary();
                 }
             } else {
                 if (takes_arg) {
@@ -117,6 +119,7 @@ pub fn main(comptime impl: anytype) type {
                 } else {
                     @call(.auto, impl, .{});
                 }
+                err.checkBoundary();
             }
         }
     };
@@ -125,6 +128,7 @@ pub fn main(comptime impl: anytype) type {
 /// The integer passed as `options.main_arg` when the worker was registered.
 /// Read this from `pguana.c` (`Int32GetDatum`) only if a worker needs it.
 pub fn connect(database: ?[]const u8, user: ?[]const u8) err.Error!void {
+    c.pqsignal(c.SIGHUP, c.SignalHandlerForConfigReload);
     c.BackgroundWorkerUnblockSignals();
     const gpa = mem.allocator;
     const db_z: ?[:0]u8 = if (database) |name| try gpa.dupeSentinel(u8, name, 0) else null;

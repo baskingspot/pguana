@@ -26,6 +26,10 @@ pub const extension = pguana.extension(.{
         .log_messages = pguana.function(logMessages, .{
             .args = .{},
         }),
+        .parse_ok = pguana.function(parseOk, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
     },
 });
 
@@ -53,6 +57,16 @@ fn checkRange(value: i32) !i32 {
 
 fn causePanic() i32 {
     @panic("boom from Zig");
+}
+
+fn parseOk(sql: []const u8) !bool {
+    const sql_z = try pguana.allocator.allocSentinel(u8, sql.len, 0);
+    @memcpy(sql_z, sql);
+    _ = pguana.guard.callRecoverable(pguana.c.pg_parse_query, .{sql_z.ptr}) catch {
+        pguana.err.clear();
+        return false;
+    };
+    return true;
 }
 
 fn logMessages() i32 {
@@ -95,6 +109,7 @@ pub const tests = pguana.tests(.{
                 .message_contains = "boom from Zig",
             },
         }),
+        pguana.case("recovers a read-only parse error", testParseOk, .{}),
     },
 });
 
@@ -123,4 +138,13 @@ fn testNameTooLong() !void {
 
 fn testPanic() !void {
     _ = causePanic();
+}
+
+fn testParseOk() !void {
+    try testing.expect(try parseOk("SELECT 1"));
+    try testing.expect(!try parseOk("not sql"));
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const value = (try conn.queryOne(i32, "SELECT 1", .{})).?;
+    try testing.expectEqual(@as(i32, 1), value);
 }

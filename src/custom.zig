@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const c = @import("pguana_c");
 
 const err = @import("err.zig");
+const guard = @import("guard.zig");
 const mem = @import("mem.zig");
 const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
@@ -87,11 +88,16 @@ fn stringOption(comptime options: anytype, comptime name: []const u8) ?[]const u
 }
 
 fn invokeUser(comptime f: anytype, args: anytype, comptime R: type) err.Error!R {
-    const r = @call(.auto, f, args);
-    if (@typeInfo(@TypeOf(r)) == .error_union) {
-        return r catch |e| return err.record(e);
-    }
-    return r;
+    const Thunk = struct {
+        fn run(a: @TypeOf(args)) err.Error!R {
+            const r = @call(.auto, f, a);
+            if (@typeInfo(@TypeOf(r)) == .error_union) {
+                return r catch |e| return err.record(e);
+            }
+            return r;
+        }
+    };
+    return guard.callCatch(Thunk.run, .{args});
 }
 
 fn hexEncode(bytes: []const u8, allocator: Allocator) err.Error![]u8 {
@@ -449,26 +455,42 @@ pub fn base(comptime T: type, comptime options: anytype) type {
 
         pub fn exportSymbols(comptime key: []const u8) void {
             const W = struct {
+                fn run(
+                    comptime which: enum { in, out, recv, send },
+                    fcinfo: c.FunctionCallInfo,
+                ) err.Error!c.Datum {
+                    const Thunk = struct {
+                        fn call(fc: c.FunctionCallInfo) err.Error!c.Datum {
+                            return switch (which) {
+                                .in => Self.inImpl(fc),
+                                .out => Self.outImpl(fc),
+                                .recv => Self.recvImpl(fc),
+                                .send => Self.sendImpl(fc),
+                            };
+                        }
+                    };
+                    return guard.callCatch(Thunk.call, .{fcinfo});
+                }
                 fn inW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return Self.inImpl(fcinfo) catch |e| err.rethrow(e);
+                    return err.finish(c.Datum, run(.in, fcinfo));
                 }
                 fn inF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
                 fn outW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return Self.outImpl(fcinfo) catch |e| err.rethrow(e);
+                    return err.finish(c.Datum, run(.out, fcinfo));
                 }
                 fn outF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
                 fn recvW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return Self.recvImpl(fcinfo) catch |e| err.rethrow(e);
+                    return err.finish(c.Datum, run(.recv, fcinfo));
                 }
                 fn recvF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();
                 }
                 fn sendW(fcinfo: c.FunctionCallInfo) callconv(.c) c.Datum {
-                    return Self.sendImpl(fcinfo) catch |e| err.rethrow(e);
+                    return err.finish(c.Datum, run(.send, fcinfo));
                 }
                 fn sendF() callconv(.c) *const c.Pg_finfo_record {
                     return shim.pguana_finfo();

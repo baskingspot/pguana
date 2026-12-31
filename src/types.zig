@@ -18,9 +18,9 @@ const sqlgen = @import("sqlgen.zig");
 pub const Text = struct {
     datum: c.Datum,
 
-    pub fn bytes(self: Text) []const u8 {
+    pub fn bytes(self: Text) err.Error![]const u8 {
         var ptr: [*]const u8 = undefined;
-        const len = shim.pguana_text_bytes(self.datum, &ptr);
+        const len = try guard.call(shim.pguana_text_bytes, .{ self.datum, &ptr });
         return ptr[0..@intCast(len)];
     }
 };
@@ -29,9 +29,9 @@ pub const Text = struct {
 pub const Bytea = struct {
     datum: c.Datum,
 
-    pub fn bytes(self: Bytea) []const u8 {
+    pub fn bytes(self: Bytea) err.Error![]const u8 {
         var ptr: [*]const u8 = undefined;
-        const len = shim.pguana_bytea_bytes(self.datum, &ptr);
+        const len = try guard.call(shim.pguana_bytea_bytes, .{ self.datum, &ptr });
         return ptr[0..@intCast(len)];
     }
 };
@@ -174,7 +174,7 @@ pub fn Array(comptime T: type) type {
                 return null;
             }
             if (isnull) return null;
-            return try decodeDatumWith(T, value, oidFor(T), custom.Empty);
+            return try decodeDatumInner(T, value, oidFor(T), custom.Empty);
         }
 
         pub fn slice(self: Self) ?[]const T {
@@ -209,6 +209,7 @@ pub const AnyElement = struct {
     pub const pguana_sql_name = "anyelement";
 
     pub fn get(self: AnyElement, comptime T: type) err.Error!T {
+        try checkOidWith(T, self.oid, custom.Empty);
         return decodeDatumWith(T, self.datum, self.oid, custom.Empty);
     }
 
@@ -257,14 +258,7 @@ pub const AnyArray = struct {
     }
 
     pub fn as(self: AnyArray, comptime T: type) err.Error!Array(T) {
-        const want = oidFor(T);
-        if (shim.pguana_array_element_type(self.array_oid) != want) {
-            return err.raise(
-                .datatype_mismatch,
-                "anyarray element type does not match the requested array",
-                .{},
-            );
-        }
+        try checkOidWith(T, shim.pguana_array_element_type(self.array_oid), custom.Empty);
         return .{ .datum = self.datum };
     }
 
@@ -296,9 +290,13 @@ fn DatumView(comptime oid_const: c_int, comptime sql_name: []const u8) type {
 
         pub const pguana_sql_name = sql_name;
 
-        pub fn bytes(self: Self) []const u8 {
+        pub fn bytes(self: Self) err.Error![]const u8 {
             var ptr: [*]const u8 = undefined;
-            const len = shim.pguana_type_output_text(self.datum, @intCast(oid_const), &ptr);
+            const len = try guard.call(shim.pguana_type_output_text, .{
+                self.datum,
+                @intCast(oid_const),
+                &ptr,
+            });
             return ptr[0..@intCast(len)];
         }
     };
@@ -384,7 +382,11 @@ fn sqlTypeComptimeWith(comptime T: type, comptime Registry: type) []const u8 {
     switch (@typeInfo(T)) {
         .@"struct", .@"enum", .@"union", .@"opaque" => {
             if (@hasDecl(T, "pguana_sql_name")) return T.pguana_sql_name;
-            if (comptime Registry.has(T)) return Registry.sqlName(T);
+            if (comptime Registry.has(T)) {
+                const name = Registry.sqlName(T);
+                if (comptime Registry.desc(T).kind == .alias) return name;
+                return sqlgen.quoteIdent(name);
+            }
         },
         else => {},
     }
@@ -440,6 +442,7 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
         const Iter = struct {
             ctx: *anyopaque,
             next_fn: *const fn (*anyopaque) err.Error!?T,
+            deinit_fn: ?*const fn (*anyopaque) void,
         };
 
         pub fn fromSlice(items: []const T) Self {
@@ -458,8 +461,29 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
                     if (@typeInfo(@TypeOf(result)) == .error_union) return try result;
                     return result;
                 }
+                fn deinit(ctx: *anyopaque) void {
+                    const s: *State = @ptrCast(@alignCast(ctx));
+                    s.deinit();
+                }
             };
-            return .{ .source = .{ .iter = .{ .ctx = copy, .next_fn = Fn.next } } };
+            const has_deinit = comptime @hasDecl(State, "deinit");
+            return .{ .source = .{ .iter = .{
+                .ctx = copy,
+                .next_fn = Fn.next,
+                .deinit_fn = if (has_deinit) Fn.deinit else null,
+            } } };
+        }
+
+        /// Call the iterator state's `deinit` hook when present, and release
+        /// the iterator. Safe to call more than once.
+        pub fn deinit(self: *Self) void {
+            switch (self.source) {
+                .iter => |it| {
+                    if (it.deinit_fn) |cleanup| cleanup(it.ctx);
+                    self.source = .{ .slice = &.{} };
+                },
+                .slice => {},
+            }
         }
 
         pub fn next(self: *Self) err.Error!?T {
@@ -553,7 +577,21 @@ pub fn oidFor(comptime T: type) c.Oid {
 pub fn oidForWith(comptime T: type, comptime Registry: type) err.Error!c.Oid {
     if (comptime Registry.has(T)) {
         const name = comptime Registry.sqlName(T);
-        return guard.call(shim.pguana_type_oid, .{ name.ptr, @intCast(name.len) });
+        if (comptime Registry.desc(T).kind == .alias) {
+            return guard.call(shim.pguana_type_oid, .{ name.ptr, @intCast(name.len) });
+        }
+        const oid = try guard.call(shim.pguana_extension_type_oid, .{
+            name.ptr,
+            @intCast(name.len),
+        });
+        if (oid == 0) {
+            return err.raiseFmt(
+                .undefined_object,
+                "custom type \"{s}\" is not owned by exactly one extension",
+                .{name},
+            );
+        }
+        return oid;
     }
     const info = @typeInfo(T);
     if (info == .optional) return oidForWith(info.optional.child, Registry);
@@ -630,15 +668,81 @@ pub fn decodeArg(comptime T: type, fcinfo: c.FunctionCallInfo, idx: c_int) err.E
     return decodeArgWith(T, fcinfo, idx, custom.Empty);
 }
 
+/// Verify that an actual SQL type OID can be read as `T`. Text accepts the
+/// text family (text, varchar, bpchar); scalar and array types require their
+/// exact OID. Custom manifest types are resolved by their own codec.
+pub fn checkOidWith(
+    comptime T: type,
+    oid: c.Oid,
+    comptime Registry: type,
+) err.Error!void {
+    if (oid == 0) return;
+    if (comptime @typeInfo(T) == .optional) {
+        return checkOidWith(@typeInfo(T).optional.child, oid, Registry);
+    }
+    if (T == AnyElement or T == AnyArray or T == FnCall or T == void) return;
+    if (T == []const u8 or T == []u8 or T == Text) {
+        if (oid == @as(c.Oid, @intCast(c.TEXTOID)) or
+            oid == @as(c.Oid, @intCast(c.VARCHAROID)) or
+            oid == @as(c.Oid, @intCast(c.BPCHAROID)))
+        {
+            return;
+        }
+        return typeMismatch(T, oid);
+    }
+    if (comptime Registry.has(T)) return;
+    if (comptime isArrayView(T) or isArrayType(T)) {
+        const expected = try oidForWith(T, Registry);
+        if (oid != expected) return typeMismatch(T, oid);
+        return;
+    }
+    if (oid != oidFor(T)) return typeMismatch(T, oid);
+}
+
+fn textFamily(oid: c.Oid) bool {
+    return oid == @as(c.Oid, @intCast(c.TEXTOID)) or
+        oid == @as(c.Oid, @intCast(c.VARCHAROID)) or
+        oid == @as(c.Oid, @intCast(c.BPCHAROID));
+}
+
+fn oidsCompatible(a: c.Oid, b: c.Oid) bool {
+    if (a == b) return true;
+    return textFamily(a) and textFamily(b);
+}
+
+fn typeMismatch(comptime T: type, actual: c.Oid) err.Error {
+    return err.raiseFmt(
+        .datatype_mismatch,
+        "SQL type OID {d} does not match Zig type {s}",
+        .{ actual, @typeName(T) },
+    );
+}
+
 pub fn decodeDatumWith(
     comptime T: type,
     d: c.Datum,
     oid: c.Oid,
     comptime Registry: type,
 ) err.Error!T {
-    if (comptime isArrayView(T)) return .{ .datum = d };
+    const Thunk = struct {
+        fn run(datum: c.Datum, typoid: c.Oid) err.Error!T {
+            return decodeDatumInner(T, datum, typoid, Registry);
+        }
+    };
+    return guard.callCatch(Thunk.run, .{ d, oid });
+}
+
+fn decodeDatumInner(
+    comptime T: type,
+    d: c.Datum,
+    oid: c.Oid,
+    comptime Registry: type,
+) err.Error!T {
+    if (comptime isArrayView(T)) return .{ .datum = shim.pguana_array_detoast(d) };
     if (T == AnyElement) return .{ .datum = d, .oid = oid };
-    if (T == AnyArray) return .{ .datum = d, .array_oid = oid };
+    if (T == AnyArray) {
+        return .{ .datum = shim.pguana_array_detoast(d), .array_oid = oid };
+    }
     if (T == bool) return c.DatumGetBool(d);
     if (T == i16) return c.DatumGetInt16(d);
     if (T == i32) return c.DatumGetInt32(d);
@@ -681,7 +785,11 @@ pub fn decodeDatumWith(
         var ptr: [*]const u8 = undefined;
         const len = shim.pguana_text_bytes(d, &ptr);
         const slice = ptr[0..@intCast(len)];
-        if (T == []u8) return @constCast(slice);
+        if (T == []u8) {
+            const copy = try palloc.allocator.alloc(u8, slice.len);
+            @memcpy(copy, slice);
+            return copy;
+        }
         return slice;
     }
     if (T == Text) return .{ .datum = d };
@@ -706,8 +814,41 @@ pub fn encodeDatumWith(
     oid: c.Oid,
     comptime Registry: type,
 ) err.Error!c.Datum {
+    const Thunk = struct {
+        fn run(val: T, typoid: c.Oid) err.Error!c.Datum {
+            return encodeDatumInner(T, val, typoid, Registry);
+        }
+    };
+    return guard.callCatch(Thunk.run, .{ value, oid });
+}
+
+fn encodeDatumInner(
+    comptime T: type,
+    value: T,
+    oid: c.Oid,
+    comptime Registry: type,
+) err.Error!c.Datum {
     if (comptime isArrayView(T)) return value.datum;
-    if (T == AnyElement or T == AnyArray) return value.datum;
+    if (T == AnyElement) {
+        if (oid != 0 and !oidsCompatible(value.oid, oid)) {
+            return err.raise(
+                .datatype_mismatch,
+                "anyelement value type does not match the resolved SQL type",
+                .{},
+            );
+        }
+        return value.datum;
+    }
+    if (T == AnyArray) {
+        if (oid != 0 and value.array_oid != oid) {
+            return err.raise(
+                .datatype_mismatch,
+                "anyarray value type does not match the resolved SQL type",
+                .{},
+            );
+        }
+        return value.datum;
+    }
     if (T == bool) return c.BoolGetDatum(value);
     if (T == i16) return c.Int16GetDatum(value);
     if (T == i32) return c.Int32GetDatum(value);
@@ -773,13 +914,13 @@ fn decodeArrayWith(
             if (nulls[i]) {
                 out[i] = null;
             } else {
-                out[i] = try decodeDatumWith(Elem, elems[i], elm_oid, Registry);
+                out[i] = try decodeDatumInner(Elem, elems[i], elm_oid, Registry);
             }
         } else {
             if (nulls[i]) {
                 return err.raise(.invalid_parameter_value, "array element is NULL", .{});
             }
-            out[i] = try decodeDatumWith(E, elems[i], elm_oid, Registry);
+            out[i] = try decodeDatumInner(E, elems[i], elm_oid, Registry);
         }
     }
     return out;
@@ -805,14 +946,14 @@ fn encodeArrayWith(
     for (items, 0..) |item, i| {
         if (comptime optional_elem) {
             if (item) |v| {
-                datums[i] = try encodeDatumWith(Elem, v, elm_oid, Registry);
+                datums[i] = try encodeDatumInner(Elem, v, elm_oid, Registry);
                 nulls[i] = false;
             } else {
                 datums[i] = 0;
                 nulls[i] = true;
             }
         } else {
-            datums[i] = try encodeDatumWith(E, item, elm_oid, Registry);
+            datums[i] = try encodeDatumInner(E, item, elm_oid, Registry);
             nulls[i] = false;
         }
     }
@@ -833,12 +974,12 @@ pub fn encodeMaybeWith(
     const info = @typeInfo(T);
     if (info == .optional) {
         if (value) |v| {
-            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
+            const d = try encodeDatumInner(info.optional.child, v, oid, Registry);
             return .{ .d = d, .isnull = false };
         }
         return .{ .d = 0, .isnull = true };
     }
-    return .{ .d = try encodeDatumWith(T, value, oid, Registry), .isnull = false };
+    return .{ .d = try encodeDatumInner(T, value, oid, Registry), .isnull = false };
 }
 
 pub fn encodeMaybe(comptime T: type, value: T) err.Error!MaybeDatum {
@@ -863,7 +1004,9 @@ fn encodeSrfWith(
         "no result descriptor for the set-returning function",
         .{},
     );
-    const ncols: usize = if (comptime kind == .table)
+    const expands_composite = comptime kind == .setof and Registry.has(row_type) and
+        Registry.desc(row_type).kind == .composite;
+    const ncols: usize = if (comptime kind == .table or expands_composite)
         @typeInfo(row_type).@"struct".field_names.len
     else
         1;
@@ -874,11 +1017,17 @@ fn encodeSrfWith(
             .{},
         );
     }
+    const scratch = palloc.createContext("pguana srf row");
+    defer palloc.deleteContext(scratch);
+    const previous = palloc.currentContext();
+    defer _ = palloc.switchTo(previous);
     var rows = value;
+    defer rows.deinit();
     while (try rows.next()) |row| {
+        _ = palloc.switchTo(scratch);
         var datums: [ncols]c.Datum = undefined;
         var nulls: [ncols]bool = undefined;
-        if (comptime kind == .table) {
+        if (comptime kind == .table or expands_composite) {
             const info = @typeInfo(row_type).@"struct";
             inline for (info.field_names, info.field_types, 0..) |fname, ftype, i| {
                 const col_oid = shim.pguana_srf_column_type(desc_p, @intCast(i));
@@ -893,6 +1042,8 @@ fn encodeSrfWith(
             nulls[0] = encoded.isnull;
         }
         shim.pguana_srf_put(store_p, desc_p, &datums, &nulls);
+        _ = palloc.switchTo(previous);
+        palloc.resetContext(scratch);
     }
     return 0;
 }
@@ -950,7 +1101,7 @@ pub fn encodeParamWith(
     if (info == .optional) {
         if (value) |v| {
             const oid = try oidForWith(info.optional.child, Registry);
-            const d = try encodeDatumWith(info.optional.child, v, oid, Registry);
+            const d = try encodeDatumInner(info.optional.child, v, oid, Registry);
             return .{ d, 0 };
         }
         return .{ 0, 1 };

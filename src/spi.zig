@@ -47,7 +47,7 @@ pub const Param = struct {
 /// ```
 ///
 /// `null` and `?T` with a null payload bind a NULL of the named type.
-pub fn param(comptime kind: ParamKind, value: anytype) Param {
+pub fn param(comptime kind: ParamKind, value: anytype) Error!Param {
     const oid = oidForKind(kind);
     if (@TypeOf(value) == @TypeOf(null)) {
         return .{ .datum = 0, .isnull = true, .oid = oid };
@@ -69,8 +69,8 @@ pub fn param(comptime kind: ParamKind, value: anytype) Param {
         .int8 => intParam(i64, oid, value),
         .float4 => floatParam(f32, oid, value),
         .float8 => floatParam(f64, oid, value),
-        .text => bytesParam(.text, oid, value),
-        .bytea => bytesParam(.bytea, oid, value),
+        .text => try bytesParam(.text, oid, value),
+        .bytea => try bytesParam(.bytea, oid, value),
         .oid => intParam(u32, oid, value),
     };
 }
@@ -101,13 +101,13 @@ fn floatParam(comptime T: type, oid: c.Oid, value: anytype) Param {
     return .{ .datum = datum, .isnull = false, .oid = oid };
 }
 
-fn bytesParam(comptime kind: ParamKind, oid: c.Oid, value: anytype) Param {
+fn bytesParam(comptime kind: ParamKind, oid: c.Oid, value: anytype) Error!Param {
     const bytes = coerceBytes(value);
     const ptr: [*]const u8 = if (bytes.len == 0) "" else bytes.ptr;
     const len: c_int = @intCast(bytes.len);
     const datum = switch (kind) {
-        .text => shim.pguana_make_text(ptr, len),
-        .bytea => shim.pguana_make_bytea(ptr, len),
+        .text => try guard.call(shim.pguana_make_text, .{ ptr, len }),
+        .bytea => try guard.call(shim.pguana_make_bytea, .{ ptr, len }),
         else => unreachable,
     };
     return .{ .datum = datum, .isnull = false, .oid = oid };
@@ -142,16 +142,29 @@ fn oidForKind(kind: ParamKind) c.Oid {
     });
 }
 
+const CursorSlot = struct {
+    portal: c.Portal,
+    open: bool = true,
+};
+
 pub fn Conn(comptime Registry: type) type {
     return struct {
         const Self = @This();
 
         finished: bool,
         caller_context: c.MemoryContext,
+        cursor_slots: std.ArrayList(*CursorSlot),
 
         pub fn finish(self: *Self) void {
             if (self.finished) return;
             self.finished = true;
+            if (guard.isPoisoned() or guard.cancelPending()) return;
+            for (self.cursor_slots.items) |slot| {
+                if (!slot.open) continue;
+                slot.open = false;
+                // ziglint-ignore: Z026 -- cleanup drops cursor close errors; the caller error wins
+                _ = guard.call(c.SPI_cursor_close, .{slot.portal}) catch {};
+            }
             // ziglint-ignore: Z026 -- cleanup drops SPI_finish errors; the caller error wins
             _ = guard.call(c.SPI_finish, .{}) catch {};
         }
@@ -270,8 +283,13 @@ pub fn Conn(comptime Registry: type) type {
                 0,
             });
             if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
+            const slot_gpa = mem.contextAllocator(self.caller_context);
+            const slot = try slot_gpa.create(CursorSlot);
+            slot.* = .{ .portal = portal, .open = true };
+            try self.cursor_slots.append(slot_gpa, slot);
             return .{
                 .portal = portal,
+                .slot = slot,
                 .closed = false,
                 .caller_context = self.caller_context,
             };
@@ -329,12 +347,16 @@ pub fn Cursor(comptime Registry: type) type {
         const Self = @This();
 
         portal: c.Portal,
+        slot: *CursorSlot,
         closed: bool,
         caller_context: c.MemoryContext,
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
         /// rows. The rows live until the next fetch or until the cursor closes.
         pub fn fetch(self: *Self, count: usize) Error!Rows(Registry) {
+            if (c.SPI_tuptable != null) {
+                try guard.call(c.SPI_freetuptable, .{c.SPI_tuptable});
+            }
             try guard.call(c.SPI_cursor_fetch, .{ self.portal, true, @intCast(count) });
             return .{
                 .table = if (c.SPI_tuptable == null) null else @ptrCast(c.SPI_tuptable),
@@ -347,6 +369,9 @@ pub fn Cursor(comptime Registry: type) type {
         pub fn close(self: *Self) void {
             if (self.closed) return;
             self.closed = true;
+            if (!self.slot.open) return;
+            self.slot.open = false;
+            if (guard.isPoisoned() or guard.cancelPending()) return;
             // ziglint-ignore: Z026 -- cleanup drops SPI_cursor_close errors
             _ = guard.call(c.SPI_cursor_close, .{self.portal}) catch {};
         }
@@ -368,6 +393,7 @@ pub fn Stmt(comptime Registry: type) type {
             if (self.freed) return;
             self.freed = true;
             if (self.plan == null) return;
+            if (guard.isPoisoned() or guard.cancelPending()) return;
             // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
             _ = guard.call(c.SPI_freeplan, .{self.plan}) catch {};
         }
@@ -465,7 +491,11 @@ pub fn connectWith(comptime Registry: type) Error!Conn(Registry) {
     const saved_context = c.CurrentMemoryContext;
     const status = try guard.call(c.SPI_connect, .{});
     if (status != c.SPI_OK_CONNECT) return spiStatusError("SPI_connect", status);
-    return .{ .finished = false, .caller_context = saved_context };
+    return .{
+        .finished = false,
+        .caller_context = saved_context,
+        .cursor_slots = .empty,
+    };
 }
 
 pub fn Rows(comptime Registry: type) type {
@@ -501,14 +531,19 @@ pub fn Row(comptime Registry: type) type {
         index: usize,
         caller_context: c.MemoryContext,
 
-        /// Copy a 0-based column. Scalar values are returned by value; text,
-        /// bytea, arrays, and `Text`/`Bytea` values are copied into the memory
-        /// context that was current before `connect`, so they outlive the
-        /// connection. A NULL column raises unless `T` is optional.
+        /// Copy a 0-based column into the memory context that was current
+        /// before `connect`, so it outlives the connection. A NULL column
+        /// raises unless `T` is optional.
         pub fn get(self: Self, comptime T: type, col: usize) Error!T {
-            const borrowed = try self.borrow(T, col);
-            const gpa = mem.contextAllocator(self.caller_context);
-            return copyInto(T, borrowed, self.caller_context, gpa);
+            const field = try self.readField(col);
+            return decodeCopied(
+                Registry,
+                T,
+                field.datum,
+                field.isnull,
+                field.oid,
+                self.caller_context,
+            );
         }
 
         /// Copy a column by name into the memory context that was current before
@@ -521,11 +556,35 @@ pub fn Row(comptime Registry: type) type {
         /// and is valid only until the next SPI execution on the connection or
         /// `finish`; copy it with `get` to keep it longer.
         pub fn borrow(self: Self, comptime T: type, col: usize) Error!T {
+            const field = try self.readField(col);
+            return decodeColumn(Registry, T, field.datum, field.isnull, field.oid);
+        }
+
+        /// Borrow a column by name; same lifetime as `borrow`.
+        pub fn borrowByName(self: Self, comptime T: type, name: []const u8) Error!T {
+            return self.borrow(T, try self.findColumn(name));
+        }
+
+        const Field = struct {
+            datum: c.Datum,
+            isnull: bool,
+            oid: c.Oid,
+        };
+
+        fn readField(self: Self, col: usize) Error!Field {
             const table = self.table orelse {
                 return err.raise(.internal_error, "row has no SPI result table", .{});
             };
             const tuple = table.vals[self.index];
             const desc = table.tupdesc;
+            const natts: usize = @intCast(shim.pguana_tupdesc_natts(desc));
+            if (col >= natts) {
+                return err.raiseFmt(
+                    .invalid_parameter_value,
+                    "column {d} is out of range",
+                    .{col},
+                );
+            }
             var isnull = false;
             const datum = try guard.call(c.SPI_getbinval, .{
                 tuple,
@@ -533,13 +592,11 @@ pub fn Row(comptime Registry: type) type {
                 @intCast(col + 1),
                 &isnull,
             });
-            const column_oid = shim.pguana_tupdesc_attr_typid(desc, @intCast(col));
-            return decodeColumn(Registry, T, datum, isnull, column_oid);
-        }
-
-        /// Borrow a column by name; same lifetime as `borrow`.
-        pub fn borrowByName(self: Self, comptime T: type, name: []const u8) Error!T {
-            return self.borrow(T, try self.findColumn(name));
+            return .{
+                .datum = datum,
+                .isnull = isnull,
+                .oid = shim.pguana_tupdesc_attr_typid(desc, @intCast(col)),
+            };
         }
 
         fn findColumn(self: Self, name: []const u8) Error!usize {
@@ -550,8 +607,7 @@ pub fn Row(comptime Registry: type) type {
             const natts: usize = @intCast(shim.pguana_tupdesc_natts(desc));
             var i: usize = 0;
             while (i < natts) : (i += 1) {
-                const fname = try guard.call(c.SPI_fname, .{ desc, @intCast(i + 1) });
-                if (fname == null) continue;
+                const fname = shim.pguana_tupdesc_attr_name(desc, @intCast(i)) orelse continue;
                 if (std.mem.eql(u8, std.mem.span(fname), name)) return i;
             }
             var buf: [128]u8 = undefined;
@@ -562,55 +618,53 @@ pub fn Row(comptime Registry: type) type {
     };
 }
 
-fn copyInto(
-    comptime T: type,
-    value: T,
-    context: c.MemoryContext,
-    gpa: Allocator,
-) Error!T {
-    if (T == []const u8) {
-        const copied = try gpa.dupe(u8, value);
-        return copied;
-    }
-    if (T == types.Text) {
-        return .{ .datum = try copyBytes(value.bytes(), context, true) };
-    }
-    if (T == types.Bytea) {
-        return .{ .datum = try copyBytes(value.bytes(), context, false) };
-    }
-    const info = @typeInfo(T);
-    if (info == .optional) {
-        if (value) |v| {
-            const copied = try copyInto(info.optional.child, v, context, gpa);
-            return copied;
-        }
-        return null;
-    }
-    if (info == .pointer and info.pointer.size == .slice) {
-        const Child = info.pointer.child;
-        const out = try gpa.alloc(Child, value.len);
-        for (value, 0..) |item, i| {
-            out[i] = try copyInto(Child, item, context, gpa);
-        }
-        return out;
-    }
-    return value;
+fn isByValueType(comptime T: type) bool {
+    return T == bool or T == i16 or T == i32 or T == i64 or T == f32 or T == f64 or
+        T == types.Uuid or T == types.Date or T == types.Time or T == types.TimeTz or
+        T == types.Timestamp or T == types.TimestampTz or T == types.Interval or
+        T == types.Oid or T == types.Name or T == types.Char or T == types.Lsn or
+        T == types.Xid;
 }
 
-fn copyBytes(
-    bytes: []const u8,
-    context: c.MemoryContext,
-    comptime is_text: bool,
-) Error!c.Datum {
-    const ptr: [*]const u8 = if (bytes.len == 0) "" else bytes.ptr;
-    const len: c_int = @intCast(bytes.len);
-    const prev = mem.switchTo(context);
+fn needsDatumCopy(comptime T: type) bool {
+    if (T == []u8) return false;
+    const info = @typeInfo(T);
+    if (info == .optional) return needsDatumCopy(info.optional.child);
+    return !isByValueType(T);
+}
+
+fn decodeCopied(
+    comptime Registry: type,
+    comptime T: type,
+    datum: c.Datum,
+    isnull: bool,
+    oid: c.Oid,
+    caller_context: c.MemoryContext,
+) Error!T {
+    const info = @typeInfo(T);
+    if (info == .optional) {
+        if (isnull) return null;
+        const value = try decodeCopied(
+            Registry,
+            info.optional.child,
+            datum,
+            false,
+            oid,
+            caller_context,
+        );
+        return value;
+    }
+    if (isnull) {
+        return err.raise(.null_value_not_allowed, "column is NULL", .{});
+    }
+    try types.checkOidWith(T, oid, Registry);
+    const prev = mem.switchTo(caller_context);
     defer _ = mem.switchTo(prev);
-    const datum = if (is_text)
-        try guard.call(shim.pguana_make_text, .{ ptr, len })
+    const copied = if (comptime needsDatumCopy(T))
+        try guard.call(shim.pguana_datum_copy, .{ datum, oid })
     else
-        try guard.call(shim.pguana_make_bytea, .{ ptr, len });
-    return datum;
+        datum;
+    return types.decodeDatumWith(T, copied, oid, Registry);
 }
 
 fn decodeColumn(
@@ -629,6 +683,7 @@ fn decodeColumn(
     if (isnull) {
         return err.raise(.null_value_not_allowed, "column is NULL", .{});
     }
+    try types.checkOidWith(T, oid, Registry);
     return types.decodeDatumWith(T, datum, oid, Registry);
 }
 
