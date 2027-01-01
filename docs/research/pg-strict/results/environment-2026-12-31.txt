@@ -21,10 +21,10 @@ Build flags:
            (upstream Cargo.toml release profile: opt-level = 3, lto = "fat", codegen-units = 1, panic = "unwind")
   pguana:  zig build -Doptimize=ReleaseFast (build.zig sets .strip = options.optimize != .debug)
 
-Artifact sizes (bytes):
-  C pg_strict.so:      73368 unstripped, 67768 stripped (.text 14792, .data 872, .bss 32)
-  pguana pg_strict.so: 61656 stripped by default (.text 55693, .data 3256, .bss 3584)
-  pgrx pg_strict.so:   3667272 unstripped, 2233576 stripped (.text 2114874, .data 55656, .bss 432)
+Artifact sizes (bytes; text/data/bss from GNU size, .text from size -A):
+  C pg_strict.so:      73368 unstripped, 67768 stripped (.text 7000; text 14792, data 872, bss 32)
+  pguana pg_strict.so: 61656 stripped by default (.text 28420; text 55693, data 3256, bss 3584)
+  pgrx pg_strict.so:   3667272 unstripped, 2233576 stripped (.text 1396696; text 2114874, data 55656, bss 432)
 
 Build timings (seconds, same host):
   Cold compile (warm package cache, empty build cache):
