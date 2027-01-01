@@ -18,42 +18,10 @@ const nodes = @import("nodes.zig");
 const palloc = @import("palloc.zig");
 const types = @import("types.zig");
 
+pub const ObjectClass = @import("oid.zig").ObjectClass;
 pub const Oid = types.Oid;
 
 const depend_relid: Oid = .{ .value = @intCast(c.DependRelationId) };
-
-/// A PostgreSQL catalog relation that contains objects of a kind. Common
-/// object classes have names here; any catalog OID can be represented through
-/// `ObjectAddress.init`.
-pub const ObjectClass = enum(c.Oid) {
-    relation = c.RelationRelationId,
-    attribute = c.AttributeRelationId,
-    function = c.ProcedureRelationId,
-    type_object = c.TypeRelationId,
-    extension = c.ExtensionRelationId,
-    rewrite_rule = c.RewriteRelationId,
-    namespace = c.NamespaceRelationId,
-    role = c.AuthIdRelationId,
-    publication = c.PublicationRelationId,
-    event_trigger = c.EventTriggerRelationId,
-    collation = c.CollationRelationId,
-    operator = c.OperatorRelationId,
-    operator_class = c.OperatorClassRelationId,
-    operator_family = c.OperatorFamilyRelationId,
-    text_search_config = c.TSConfigRelationId,
-    text_search_dictionary = c.TSDictionaryRelationId,
-    _,
-
-    /// The catalog relation OID as a general `Oid`.
-    pub fn toOid(self: ObjectClass) Oid {
-        return .{ .value = @backingInt(self) };
-    }
-
-    /// The corresponding `ObjectClass` for any catalog OID.
-    pub fn fromOid(class_id: Oid) ObjectClass {
-        return @fromBackingInt(class_id.value);
-    }
-};
 
 /// A PostgreSQL `ObjectAddress`: a catalog class, an object OID, and an
 /// optional subobject number, such as a table column number.
@@ -93,6 +61,15 @@ pub const ObjectAddress = struct {
     /// object.
     pub fn relation(relid: Oid) ObjectAddress {
         return at(.relation, relid);
+    }
+
+    /// Read a reg* constant without a catalog lookup. Plain OIDs, SQL NULL
+    /// and the invalid OID do not identify an object.
+    pub fn fromConstant(literal: nodes.Constant) ?ObjectAddress {
+        const class_id = ObjectClass.fromRegType(literal.typeOid()) orelse return null;
+        const oid = literal.objectId() orelse return null;
+        if (!oid.isValid()) return null;
+        return at(class_id, oid);
     }
 
     /// Construct an address for a relation column.

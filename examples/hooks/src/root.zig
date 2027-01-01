@@ -257,6 +257,7 @@ const Probe = struct {
     operator: ?pguana.Oid = null,
     collation: ?pguana.Oid = null,
     table: ?pguana.Oid = null,
+    reference: ?pguana.ObjectAddress = null,
     number: ?i32 = null,
     null_int: bool = false,
     first_routine: ?pguana.Oid = null,
@@ -276,7 +277,10 @@ const Probe = struct {
             .collate_expr => self.collation = node.collationId(),
             .constant => {
                 const literal = node.cast(pguana.Constant).?;
-                if (literal.typeOid() == .regclass) self.table = literal.objectId();
+                if (pguana.ObjectAddress.fromConstant(literal)) |ref| {
+                    self.reference = ref;
+                    self.table = ref.object_id;
+                }
                 if (literal.typeOid() == .int4) {
                     if (literal.value()) |value| {
                         self.number = try value.get(i32);
@@ -336,6 +340,7 @@ fn testExpressions() !void {
         , .{});
     }
     try testing.expect(visitor.null_int);
+    try testing.expectEqual(pguana.ObjectClass.relation, visitor.reference.?.class());
     try testing.expectEqual(42, visitor.number.?);
     const expected = .{
         .{ visitor.aggregate, "SELECT 'count()'::regprocedure::oid" },

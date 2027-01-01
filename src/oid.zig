@@ -18,6 +18,55 @@ pub const Oid = struct {
     }
 };
 
+/// A PostgreSQL catalog relation that contains objects of a kind. Common
+/// object classes have names here; any catalog OID can be represented through
+/// `ObjectAddress.init`.
+pub const ObjectClass = enum(c.Oid) {
+    relation = c.RelationRelationId,
+    attribute = c.AttributeRelationId,
+    function = c.ProcedureRelationId,
+    type_object = c.TypeRelationId,
+    extension = c.ExtensionRelationId,
+    rewrite_rule = c.RewriteRelationId,
+    namespace = c.NamespaceRelationId,
+    role = c.AuthIdRelationId,
+    publication = c.PublicationRelationId,
+    event_trigger = c.EventTriggerRelationId,
+    collation = c.CollationRelationId,
+    operator = c.OperatorRelationId,
+    operator_class = c.OperatorClassRelationId,
+    operator_family = c.OperatorFamilyRelationId,
+    text_search_config = c.TSConfigRelationId,
+    text_search_dictionary = c.TSDictionaryRelationId,
+    _,
+
+    /// The catalog relation OID as a general `Oid`.
+    pub fn toOid(self: ObjectClass) Oid {
+        return .{ .value = @backingInt(self) };
+    }
+
+    /// The catalog named by a reg* type. A plain oid has no catalog.
+    pub fn fromRegType(id: TypeOid) ?ObjectClass {
+        return switch (id) {
+            .regclass => .relation,
+            .regproc, .regprocedure => .function,
+            .regoper, .regoperator => .operator,
+            .regtype => .type_object,
+            .regconfig => .text_search_config,
+            .regdictionary => .text_search_dictionary,
+            .regnamespace => .namespace,
+            .regrole => .role,
+            .regcollation => .collation,
+            else => null,
+        };
+    }
+
+    /// The corresponding `ObjectClass` for any catalog OID.
+    pub fn fromOid(class_id: Oid) ObjectClass {
+        return @fromBackingInt(class_id.value);
+    }
+};
+
 /// PostgreSQL built-in type OIDs, named by their SQL type names.
 /// Unknown and extension-defined type OIDs use the non-exhaustive backing
 /// value. Convert with `toOid()` and `fromOid()` to the general `Oid` type.
@@ -242,4 +291,12 @@ test "Oid and TypeOid round-trip" {
     const custom: Oid = .{ .value = 0xdeed_beef };
     try testing.expectEqual(custom, TypeOid.fromOid(custom).toOid());
     try testing.expectEqual(TypeOid.int4, TypeOid.fromOid(TypeOid.int4.toOid()));
+}
+
+test "reg aliases identify the catalog, not the SQL value type" {
+    try testing.expectEqual(ObjectClass.function, ObjectClass.fromRegType(.regprocedure).?);
+    try testing.expectEqual(ObjectClass.operator, ObjectClass.fromRegType(.regoper).?);
+    try testing.expectEqual(ObjectClass.role, ObjectClass.fromRegType(.regrole).?);
+    try testing.expect(ObjectClass.fromRegType(.oid) == null);
+    try testing.expect(ObjectClass.fromRegType(.regclassarray) == null);
 }

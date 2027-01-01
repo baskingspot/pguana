@@ -1175,6 +1175,8 @@ In a visitor, `node.expression()` returns a view for recognized value expression
 
 Use `node.cast(pguana.Constant)` for an analyzed literal. `literal.typeOid()` preserves the type even when `literal.value()` returns null for SQL NULL. For `regclass` and other object references, `literal.objectId()` returns the OID. An integer with the same value is not an object reference.
 
+`pguana.ObjectAddress.fromConstant(literal)` pairs a `reg*` OID with its catalog, without a lookup. A plain `oid`, SQL NULL or the invalid OID returns null. `pguana.ObjectClass.fromRegType(type_oid)` identifies the catalog from the type alone.
+
 The walk visits the query before its children. It includes subqueries and range table entries, but skips the payload of utility statements. The nodes belong to Postgres. Keep only the copied OID after the hook returns.
 
 For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.fail(.raise_exception, "message", .{})` (or `pguana.rethrow(pguana.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.

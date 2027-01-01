@@ -12,6 +12,7 @@ const guard = @import("guard.zig");
 const LockMode = @import("lock.zig").LockMode;
 const namespace = @import("namespace.zig");
 const RangeVar = namespace.RangeVar;
+const ObjectClass = @import("oid.zig").ObjectClass;
 const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
@@ -430,22 +431,9 @@ pub const Constant = struct {
     /// Use typeOid() to identify the catalog. Integers are not OIDs.
     pub fn objectId(self: Constant) ?types.Oid {
         const literal = self.value() orelse return null;
-        return switch (self.typeOid()) {
-            .oid,
-            .regproc,
-            .regprocedure,
-            .regoper,
-            .regoperator,
-            .regclass,
-            .regtype,
-            .regconfig,
-            .regdictionary,
-            .regnamespace,
-            .regrole,
-            .regcollation,
-            => .{ .value = @truncate(literal.datum) },
-            else => null,
-        };
+        const id = self.typeOid();
+        if (id != .oid and ObjectClass.fromRegType(id) == null) return null;
+        return .{ .value = @truncate(literal.datum) };
     }
 };
 
