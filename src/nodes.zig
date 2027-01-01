@@ -403,6 +403,13 @@ pub const Query = struct {
         return @fromBackingInt(self.raw.commandType);
     }
 
+    /// True when this query's join tree has a qualification. This does not
+    /// inspect subqueries or prove that the predicate restricts any rows.
+    pub fn hasWhereClause(self: Query) bool {
+        const tree = self.raw.jointree;
+        return tree != null and tree[0].quals != null;
+    }
+
     /// Borrow the utility statement, if present. Query.walk skips this subtree.
     pub fn utility(self: Query) ?Node {
         return Node.fromC(self.raw.utilityStmt);

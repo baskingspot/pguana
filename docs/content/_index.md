@@ -509,6 +509,8 @@ These checks cover allocations and frees through pguana's allocators, not arbitr
 
 # Errors
 
+In a long loop, call `try pguana.checkForInterrupts();` between batches. PostgreSQL processes pending interrupts at that point. A query cancellation returns `error.PgError` with SQLSTATE `57014`. Propagate the error so that Zig cleanup runs before control returns to PostgreSQL.
+
 A function may return `T` or `!T`. The error set is inferred; inside the function, return `error` values normally. To raise a PostgreSQL error with a specific SQLSTATE, use `pguana.raise` or `raiseFmt`:
 
 ```zig
@@ -578,7 +580,7 @@ pguana.subtransaction(Insert{ .title = title }) catch |e| {
 
 To inspect a report without clearing it, compare `pguana.currentError().sqlstate == .unique_violation`. The field is a `?pguana.SqlState`. It is null when no report is pending. The SQLSTATE is a copy. The message, detail and hint expire when the report changes.
 
-`pguana.inTransaction()` includes implicit transactions. `pguana.currentExtensionOid()` returns the OID of the extension whose install or update script runs now. It returns null outside a script. The result identifies the script, not the library that contains your function.
+`pguana.inTransaction()` includes implicit transactions. `pguana.inTransactionBlock()` is false for a standalone command. It is true inside `BEGIN`, an implicit multi-statement block or a subtransaction. `pguana.currentExtensionOid()` returns the OID of the extension whose install or update script runs now. It returns null outside a script. The result identifies the script, not the library that contains your function.
 
 `try pguana.advanceCommandCounter()` calls `CommandCounterIncrement` for code that changes catalogs directly. Ordinary SPI commands manage the counter themselves. This call does not commit the transaction or replace an active snapshot.
 
@@ -610,6 +612,8 @@ while (try scan.next()) |tuple| {
 ```
 
 `pguana.Relation.open(oid, lock_mode)` takes `pguana.Oid` and `pguana.LockMode` and raises a PostgreSQL error for a missing relation; `tryOpen` returns null instead. `close` uses the lock mode recorded at open. `Relation` also exposes `oid()`, `name()`, `columnCount()`, and `columnName(col)`. `catalogScan()` scans a system catalog with PostgreSQL's catalog snapshot and rejects non-catalog relations; close the scan before closing the relation. `catalogScanBy(cache, keys)` uses the cache's catalog index with the same typed key signature checks as syscache lookup. A scanned `Tuple` borrows the scan and exposes 0-based `get(T, col)`, `getByName(T, name)`, `columnCount()`, and `columnName(col)`.
+
+`Relation.persistence()` distinguishes permanent, unlogged and temporary relations. The temporary relation can belong to another session. `Relation.createdOrRewritten()` reports whether the current transaction created the relation or changed its storage locator. For example, `TRUNCATE` can change the locator without a change to the OID.
 
 `Relation.kind()` returns a `pguana.RelationKind`. `owner()` and `namespaceOid()` return OIDs. `viewOptions()` returns null for a table or materialized view. For a view, it returns the `security_invoker` and `security_barrier` flags. Both default to false.
 
@@ -955,7 +959,9 @@ The plugin above emits text and accepts only `include-xids`. The [full example](
 
 # C API and hooks
 
-`pguana.c` is the PostgreSQL server header surface, translated at build time from the headers the extension is compiled against (18 or 19). It is the escape hatch for APIs without a wrapper yet; treat every use in extension code as an API gap.
+`pguana.c` exposes the PostgreSQL 18 or 19 server headers that you build against. For version-specific internals, isolate direct access in a small typed function. Document the PostgreSQL invariant that makes the access valid. Use `pguana.guard.call` for calls that can raise `ERROR`.
+
+`pguana.block_size` is the size of a data page in bytes. `pguana.dataDirectory()` borrows the server path directly from `DataDir` and returns null before initialization. This access does not check SQL privileges. Do not return the path to unprivileged callers.
 
 ## Parse SQL
 
@@ -1201,7 +1207,7 @@ fn firstCall(args: *const pguana.hooks.post_parse_analyze.Args) !?pguana.Oid {
 }
 ```
 
-A `SELECT` can contain a `DELETE` in a `WITH` clause. The hook reports the outer command. In the visitor, use `node.cast(pguana.Query)` and read each `query.commandType()` separately.
+A `SELECT` can contain a `DELETE` in a `WITH` clause. The hook reports the outer command. In the visitor, use `node.cast(pguana.Query)` and read each `query.commandType()` and `query.hasWhereClause()` separately. A qualification such as `WHERE true` does not guarantee a selective predicate.
 
 Use `args.statement()` in a utility hook or `query.utility()` after analysis. Both return a borrowed `?pguana.Node`. For `EXPLAIN`, `CREATE TABLE AS` and `DECLARE CURSOR`, `node.innerStatement()` returns the enclosed statement. Check its tag before you treat it as an analyzed query.
 

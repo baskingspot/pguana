@@ -586,6 +586,10 @@ const char *pguana_slot_hint(void) {
 bool pguana_is_poisoned(void) {
     return pguana_poisoned;
 }
+bool pguana_interrupts_pending(void) {
+    return INTERRUPTS_PENDING_CONDITION();
+}
+
 bool pguana_is_cancel_pending(void) {
     return pguana_cancel_pending;
 }

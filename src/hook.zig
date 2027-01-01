@@ -208,9 +208,8 @@ pub const post_parse_analyze = struct {
 
         /// True when the analyzed query has a `WHERE` clause in its jointree.
         pub fn hasWhereClause(self: *const Args) bool {
-            if (self.query == null) return false;
-            const jointree = self.query[0].jointree;
-            return jointree != null and jointree[0].quals != null;
+            const query = self.analyzedQuery() orelse return false;
+            return query.hasWhereClause();
         }
     };
 

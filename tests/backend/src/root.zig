@@ -20,6 +20,10 @@ pub const extension = pguana.extension(.{
 pub const tests = pguana.tests(.{
     .setup_sql = "CREATE TABLE pguana_lock_target (id integer);",
     .cases = .{
+        pguana.case("backend settings match the server", testBackendSettings, .{}),
+        pguana.case("interrupt checks propagate cancellation", testInterrupt, .{
+            .expect_error = .{ .sqlstate = .query_canceled },
+        }),
         pguana.case("identifies the active installation script", testInstallation, .{}),
         pguana.case("discarded plans revalidate on execution", testDiscardPlans, .{}),
         pguana.case("function hooks preserve the previous slot", testHookChain, .{}),
@@ -857,6 +861,25 @@ fn testCatalogTupleIndexing() !void {
 
 fn installingExtension() ?pguana.Oid {
     return pguana.currentExtensionOid();
+}
+
+fn testBackendSettings() !void {
+    try pguana.checkForInterrupts();
+    const directory = try pguana.guc.get([]const u8, "data_directory");
+    try testing.expectEqualStrings(directory, pguana.dataDirectory().?);
+    try testing.expect(pguana.inTransactionBlock());
+    try testing.expectEqual(@as(i32, pguana.block_size), try pguana.guc.get(i32, "block_size"));
+}
+
+fn testInterrupt() !void {
+    // Set the same flags as the query cancel signal handler, without a timer.
+    pguana.c.QueryCancelPending = 1;
+    pguana.c.InterruptPending = 1;
+    pguana.checkForInterrupts() catch |e| {
+        try testing.expect(pguana.guard.cancelPending());
+        return e;
+    };
+    return error.ExpectedCancel;
 }
 
 fn testInstallation() !void {

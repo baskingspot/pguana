@@ -103,6 +103,7 @@ const char *pguana_slot_message(void);
 const char *pguana_slot_detail(void);
 const char *pguana_slot_hint(void);
 bool pguana_is_poisoned(void);
+bool pguana_interrupts_pending(void);
 bool pguana_is_cancel_pending(void);
 void pguana_set_poisoned(bool value);
 void pguana_clear_all_flags(void);

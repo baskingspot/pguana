@@ -25,7 +25,8 @@ Load only what the task needs:
 
 - For each new helper, check the pinned Zig standard library and pguana first. For example, use `std.mem.sliceTo` for a bounded NUL-terminated buffer. Keep SQL behavior separate from buffer management.
 - For each setting or build flag, test the behavior it controls in both states. Never ship an inert switch.
-- Use public pguana types and operations. Report any need for `pguana.c` as an API gap, even if tests pass. Do not disguise it with aliases or numeric constants. Never write `[*c]`.
+- Prefer public pguana types and operations. For unusual server internals, isolate `pguana.c` behind a typed function. Explain the version and lifetime assumptions. Never write `[*c]` or substitute numeric constants for PostgreSQL names.
+- In long loops, call `try pguana.checkForInterrupts();` between batches. Propagate cancellation.
 - If you encounter raw Postgres calls, [check the error boundary](references/backend.md#postgres-errors) before relying on `defer`. A Postgres `ERROR` can skip Zig cleanup. Use `pguana.guard.call` at the fallible call site.
 
 ## Verify through SQL

@@ -38,6 +38,14 @@ pub const RelationKind = enum(u8) {
     }
 };
 
+/// The pg_class.relpersistence code.
+pub const RelationPersistence = enum(u8) {
+    permanent = c.RELPERSISTENCE_PERMANENT,
+    unlogged = c.RELPERSISTENCE_UNLOGGED,
+    temporary = c.RELPERSISTENCE_TEMP,
+    _,
+};
+
 /// View properties from the relcache, with PostgreSQL's defaults.
 pub const ViewOptions = struct {
     security_invoker: bool,
@@ -90,6 +98,19 @@ pub const Relation = struct {
 
     pub fn kind(self: Relation) RelationKind {
         return @fromBackingInt(@as(u8, @bitCast(self.raw.*.rd_rel.*.relkind)));
+    }
+
+    /// A temporary relation can belong to another backend.
+    pub fn persistence(self: Relation) RelationPersistence {
+        return @fromBackingInt(@as(u8, @bitCast(self.raw.*.rd_rel.*.relpersistence)));
+    }
+
+    /// True if the current transaction created the relation or changed its
+    /// storage locator. This does not establish visibility or lock ownership.
+    pub fn createdOrRewritten(self: Relation) bool {
+        const rel = self.raw.*;
+        return rel.rd_createSubid != c.InvalidSubTransactionId or
+            rel.rd_firstRelfilelocatorSubid != c.InvalidSubTransactionId;
     }
 
     pub fn owner(self: Relation) types.Oid {

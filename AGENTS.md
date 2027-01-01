@@ -37,9 +37,9 @@ doc-deploy` publishes it with wrangler. The site is registered in
 
 ## API shape
 
-The acceptance criterion for examples and handwritten extension code is zero uses of `pguana.c`. A single use exposes a gap in the public API, even if all tests pass. This includes C types, constants, and calls through aliases.
+Keep public examples free of `pguana.c`. Add a typed operation for common extension tasks.
 
-Keep `pguana.c` available for exceptional cases and to identify gaps. If a port needs it, report the missing operation separately from functional test results. Do not hide the dependency behind a local shim, a hardcoded number, or a renamed C import.
+For uncommon PostgreSQL internals, isolate each `pguana.c` use behind a typed function. Document the version and lifetime assumptions. Guard each call that can raise `ERROR`. Do not hide a dependency behind a local shim, a hardcoded number or a renamed import.
 
 Put public types and operations at the root by default. Use `pguana.SqlState`, `pguana.raise` and `pguana.consumeError` in examples. Keep a namespace when it identifies the subsystem, as in `pguana.wal.Reader`. A separate source file does not justify a namespace.
 

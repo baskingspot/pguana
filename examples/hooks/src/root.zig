@@ -260,6 +260,7 @@ const Probe = struct {
     queries: usize = 0,
     first_command: ?pguana.Command = null,
     last_command: ?pguana.Command = null,
+    qualified_command: ?pguana.Command = null,
     functions: usize = 0,
     entries: usize = 0,
     relations: usize = 0,
@@ -281,6 +282,7 @@ const Probe = struct {
             self.queries += 1;
             if (self.first_command == null) self.first_command = query.commandType();
             self.last_command = query.commandType();
+            if (query.hasWhereClause()) self.qualified_command = query.commandType();
         }
         if (node.cast(pguana.RangeTableEntry)) |entry| {
             self.entries += 1;
@@ -356,6 +358,10 @@ fn testCommands() !void {
     try testing.expectEqual(2, visitor.queries);
     try testing.expectEqual(pguana.Command.select, visitor.first_command);
     try testing.expectEqual(pguana.Command.delete, visitor.last_command);
+    try testing.expectEqual(pguana.Command.delete, visitor.qualified_command);
+    visitor = .{};
+    _ = try conn.exec("SELECT id FROM hooks_items", .{});
+    try testing.expect(visitor.qualified_command == null);
 }
 
 fn testExpressions() !void {

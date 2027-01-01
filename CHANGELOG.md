@@ -10,6 +10,9 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Handle backend interrupts with `pguana.checkForInterrupts()`. Read the server path and data page size with `pguana.dataDirectory()` and `pguana.block_size`.
+- Inspect each analyzed query with `Query.hasWhereClause()`, including queries inside a `WITH` clause.
+- Inspect the transaction block with `pguana.inTransactionBlock()` and relation storage with `Relation.persistence()` and `Relation.createdOrRewritten()`.
 - Read the direct owner and namespace of a catalog object with `ObjectAddress.properties()`.
 - Map `reg*` literals to catalog addresses with `ObjectAddress.fromConstant`.
 - List direct inheritance children and partitions with `pguana.inheritanceChildren`.

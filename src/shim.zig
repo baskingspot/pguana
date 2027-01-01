@@ -171,6 +171,7 @@ pub extern fn pguana_slot_message() [*:0]const u8;
 pub extern fn pguana_slot_detail() [*:0]const u8;
 pub extern fn pguana_slot_hint() [*:0]const u8;
 pub extern fn pguana_is_poisoned() bool;
+pub extern fn pguana_interrupts_pending() bool;
 pub extern fn pguana_is_cancel_pending() bool;
 pub extern fn pguana_set_poisoned(value: bool) void;
 pub extern fn pguana_clear_all_flags() void;

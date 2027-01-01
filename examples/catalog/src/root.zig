@@ -109,7 +109,9 @@ fn typeByNameExists(type_name: []const u8, namespace_oid: pguana.Oid) !bool {
 }
 
 pub const tests = pguana.tests(.{
+    .setup_sql = "CREATE UNLOGGED TABLE catalog_fixture (id int);",
     .cases = .{
+        pguana.case("distinguishes new storage from persistence", testStorage, .{}),
         pguana.case("opens and closes a relation", testRelationName, .{}),
         pguana.case("lists only direct children and partitions", testInheritance, .{}),
         pguana.case("distinguishes view options from table options", testViews, .{}),
@@ -123,6 +125,23 @@ pub const tests = pguana.tests(.{
         }),
     },
 });
+
+fn testStorage() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const id = try pguana.relationOid(.{ .unqualified = "catalog_fixture" });
+    {
+        var rel: pguana.Relation = try .open(id, .access_share);
+        defer rel.close();
+        try testing.expect(rel.persistence() == .unlogged);
+        try testing.expect(!rel.createdOrRewritten());
+    }
+    _ = try conn.exec("TRUNCATE catalog_fixture", .{});
+    var rewritten: pguana.Relation = try .open(id, .access_share);
+    defer rewritten.close();
+    try testing.expect(rewritten.persistence() == .unlogged);
+    try testing.expect(rewritten.createdOrRewritten());
+}
 
 fn testViews() !void {
     var conn = try pguana.spi.connect();
@@ -138,6 +157,8 @@ fn testViews() !void {
         const id = try pguana.relationOid(.{ .unqualified = name });
         var rel: pguana.Relation = try .open(id, .access_share);
         defer rel.close();
+        try testing.expect(rel.persistence() == .temporary);
+        try testing.expect(rel.createdOrRewritten());
         try testing.expectEqual(pguana.role.currentUserId(), rel.owner());
         try testing.expectEqual(try pguana.namespaceOid("pg_temp"), rel.namespaceOid());
         var tuple = (try pguana.lookupSysCache(.rel_oid, .{id})).?;

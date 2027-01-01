@@ -5,6 +5,9 @@
 //! PostgreSQL header surface; `pguana.guard.call` runs a fallible C call with
 //! an exception frame so errors unwind as Zig errors.
 
+const std = @import("std");
+const mem = std.mem;
+const shim = @import("shim.zig");
 const custom = @import("custom.zig");
 const ext = @import("ext.zig");
 const tests_mod = @import("tests.zig");
@@ -14,6 +17,21 @@ const types = @import("types.zig");
 pub const c = @import("pguana_c");
 /// `PG_VERSION_NUM` of the headers this extension was built against.
 pub const pg_version = c.PG_VERSION_NUM;
+/// Size of a PostgreSQL data page in bytes (BLCKSZ), not the WAL block size.
+pub const block_size: usize = c.BLCKSZ;
+
+/// Borrow the server's data directory, or null before backend initialization.
+/// This reads DataDir directly. Do not expose the path to unprivileged SQL callers.
+pub fn dataDirectory() ?[:0]const u8 {
+    const path: [*:0]const u8 = @ptrCast(c.DataDir orelse return null);
+    return mem.span(path);
+}
+
+/// Service pending backend interrupts at a safe point in a long loop.
+/// Propagate errors so defers run before PostgreSQL handles cancellation.
+pub fn checkForInterrupts() Error!void {
+    if (shim.pguana_interrupts_pending()) try guard.call(c.ProcessInterrupts, .{});
+}
 
 // Extension declaration.
 pub const Arg = ext.Arg;
@@ -156,6 +174,7 @@ pub const functionOid = namespace.functionOid;
 pub const txn = @import("txn.zig");
 pub const Snapshot = txn.Snapshot;
 pub const inTransaction = txn.inTransaction;
+pub const inTransactionBlock = txn.inTransactionBlock;
 pub const currentExtensionOid = txn.currentExtensionOid;
 pub const advanceCommandCounter = txn.advanceCommandCounter;
 pub const discardPlans = txn.discardPlans;
@@ -248,6 +267,7 @@ pub const Relation = catalog.Relation;
 pub const InheritanceVisibility = catalog.InheritanceVisibility;
 pub const inheritanceChildren = catalog.inheritanceChildren;
 pub const RelationKind = catalog.RelationKind;
+pub const RelationPersistence = catalog.RelationPersistence;
 pub const ViewOptions = catalog.ViewOptions;
 pub const lookupSysCache = catalog.lookup;
 pub const CatalogScan = catalog.CatalogScan;

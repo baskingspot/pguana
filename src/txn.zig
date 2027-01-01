@@ -272,6 +272,12 @@ pub fn inTransaction() bool {
     return c.IsTransactionState();
 }
 
+/// PostgreSQL's IsTransactionBlock: true in an explicit block, an implicit
+/// multi-statement block or a subtransaction. False for a standalone command.
+pub fn inTransactionBlock() bool {
+    return c.IsTransactionBlock();
+}
+
 /// The extension whose installation or update script is active, otherwise
 /// null. This identifies the script, not the library that owns the caller.
 pub fn currentExtensionOid() ?Oid {
