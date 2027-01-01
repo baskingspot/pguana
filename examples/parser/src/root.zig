@@ -39,6 +39,14 @@ pub const extension = pguana.extension(.{
             .args = .{"sql"},
             .volatility = .stable,
         }),
+        .ddl_target = pguana.function(ddlTarget, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
+        .table_columns = pguana.function(tableColumns, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
     },
 });
 
@@ -148,6 +156,122 @@ fn qualifiedText(name: pguana.NameParts) ![]const u8 {
         try out.appendSlice(pguana.allocator, part);
     }
     return out.toOwnedSlice(pguana.allocator);
+}
+
+fn relationText(relation: pguana.RangeVar) ![]const u8 {
+    const name = relation.qualifiedName() orelse return "";
+    return name.quoted();
+}
+
+fn typeText(name: pguana.TypeName) ![]const u8 {
+    return qualifiedText(try name.qualifiedName());
+}
+
+fn expectRelation(relation: pguana.RangeVar, schema: ?[]const u8, name: []const u8) !void {
+    if (schema) |expected| {
+        try testing.expectEqualStrings(expected, relation.schemaName().?);
+    } else {
+        try testing.expect(relation.schemaName() == null);
+    }
+    try testing.expectEqualStrings(name, relation.relationName());
+}
+
+fn literalText(node: pguana.Node) !?[]const u8 {
+    const constant = node.cast(pguana.RawConstant) orelse return null;
+    return switch (try constant.value()) {
+        .null_value => "NULL",
+        .integer => |value| try pguana.allocator.print("{d}", .{value}),
+        .float => |text| text,
+        .boolean => |value| if (value) "true" else "false",
+        .string => |text| text,
+        .bit_string => |text| text,
+    };
+}
+
+fn columnDefaultLiteral(column: pguana.ColumnDef) !?[]const u8 {
+    if (column.rawDefault()) |expression| return literalText(expression);
+    var constraints = (try column.constraints()).iterator();
+    while (constraints.next()) |constraint| {
+        if (constraint.kind() != .default) continue;
+        const expression = constraint.rawExpression() orelse return null;
+        return literalText(expression);
+    }
+    return null;
+}
+
+fn statementRelation(stmt: pguana.Node) !?pguana.RangeVar {
+    if (stmt.cast(pguana.CreateStmt)) |create| {
+        const value = try create.relation();
+        return value;
+    }
+    if (stmt.cast(pguana.AlterTableStmt)) |alter| {
+        const value = try alter.relation();
+        return value;
+    }
+    if (stmt.cast(pguana.IndexStmt)) |index| {
+        const value = try index.relation();
+        return value;
+    }
+    if (stmt.cast(pguana.CreateTrigStmt)) |trigger| {
+        const value = try trigger.relation();
+        return value;
+    }
+    if (stmt.cast(pguana.CreatePolicyStmt)) |policy| {
+        const value = try policy.relation();
+        return value;
+    }
+    if (stmt.cast(pguana.AlterPolicyStmt)) |policy| {
+        const value = try policy.relation();
+        return value;
+    }
+    return null;
+}
+
+/// Table name targeted by a CREATE TABLE, ALTER TABLE, CREATE INDEX,
+/// CREATE TRIGGER or CREATE/ALTER POLICY statement.
+fn ddlTarget(sql: []const u8) !?[]const u8 {
+    const statements = try pguana.parse.raw(sql);
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const target = try statementRelation(stmt) orelse continue;
+        const name = target.qualifiedName() orelse return null;
+        const value = try name.quoted();
+        return value;
+    }
+    return null;
+}
+
+const ColumnRow = struct {
+    table_name: []const u8,
+    column_name: []const u8,
+    type_name: []const u8,
+    default_literal: ?[]const u8,
+};
+
+/// Columns and literal defaults of every CREATE TABLE in `sql`, the core
+/// input for a schema-diff tool.
+fn tableColumns(sql: []const u8) !pguana.Table(ColumnRow) {
+    const statements = try pguana.parse.raw(sql);
+    var rows: std.ArrayList(ColumnRow) = .empty;
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const create = stmt.cast(pguana.CreateStmt) orelse continue;
+        const table_name = try relationText(try create.relation());
+        var elements = (try create.tableElements()).iterator();
+        while (elements.next()) |element| {
+            const column = element.cast(pguana.ColumnDef) orelse continue;
+            const type_name = if (column.typeName()) |name| try typeText(name) else "";
+            try rows.append(pguana.allocator, .{
+                .table_name = table_name,
+                .column_name = try column.name(),
+                .type_name = type_name,
+                .default_literal = try columnDefaultLiteral(column),
+            });
+        }
+    }
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
 }
 
 fn functionSupport(sql: []const u8) !?[]const u8 {
@@ -282,20 +406,6 @@ fn routineText(routine: pguana.ObjectWithArgs) ![]const u8 {
     return out.toOwnedSlice(pguana.allocator);
 }
 
-fn relationText(relation: pguana.RangeVar) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    if (relation.catalogName()) |catalog| {
-        try out.appendSlice(pguana.allocator, catalog);
-        try out.append(pguana.allocator, '.');
-    }
-    if (relation.schemaName()) |schema| {
-        try out.appendSlice(pguana.allocator, schema);
-        try out.append(pguana.allocator, '.');
-    }
-    try out.appendSlice(pguana.allocator, relation.relationName());
-    return out.toOwnedSlice(pguana.allocator);
-}
-
 fn roleSpecText(role: pguana.RoleSpec) ![]const u8 {
     return switch (role.kind()) {
         .name => role.name() orelse return error.MissingRoleName,
@@ -362,6 +472,12 @@ pub const tests = pguana.tests(.{
                 .message_contains = "argument of sfunc must be a name",
             },
         }),
+        pguana.case("inspects CREATE TABLE columns and defaults", testCreateTable, .{}),
+        pguana.case("inspects LIKE, inheritance and partition keys", testTableRelations, .{}),
+        pguana.case("inspects partition bounds", testPartitionBounds, .{}),
+        pguana.case("inspects ALTER TABLE subcommands", testAlterTable, .{}),
+        pguana.case("finds relation targets across table DDL", testDdlTargets, .{}),
+        pguana.case("runs the public table DDL helpers", testDdlHelpers, .{}),
     },
 });
 
@@ -602,7 +718,7 @@ fn expectTypeName(value: pguana.TypeName, expected: []const u8) !void {
     try testing.expectEqualStrings(expected, try typeNameText(value));
 }
 
-fn expectRelation(object: pguana.ObjectRef, schema: []const u8, name: []const u8) !void {
+fn expectObjectRelation(object: pguana.ObjectRef, schema: []const u8, name: []const u8) !void {
     const relation = switch (object.target) {
         .relation => |value| value,
         else => return error.ExpectedRelation,
@@ -840,7 +956,7 @@ fn testAlterObjectSchema() !void {
         const stmt = (try statement(case.sql)).cast(pguana.AlterObjectSchemaStmt) orelse
             return error.ExpectedAlterSchema;
         try testing.expect(stmt.objectType() == case.kind);
-        try expectRelation(try stmt.object(), "public", case.name);
+        try expectObjectRelation(try stmt.object(), "public", case.name);
         try testing.expectEqualStrings("archive", try stmt.newSchema());
         try testing.expect(!stmt.missingOk());
     }
@@ -848,7 +964,7 @@ fn testAlterObjectSchema() !void {
     const exists = (try statement("ALTER TABLE IF EXISTS public.events SET SCHEMA archive"))
         .cast(pguana.AlterObjectSchemaStmt) orelse return error.ExpectedAlterSchema;
     try testing.expect(exists.missingOk());
-    try expectRelation(try exists.object(), "public", "events");
+    try expectObjectRelation(try exists.object(), "public", "events");
 
     const function = (try statement(
         "ALTER FUNCTION public.demo_fn(int4) SET SCHEMA archive",
@@ -944,6 +1060,424 @@ fn testBadQualifiedName() !void {
     const options = try define.definition();
     const option = (try options.find("sfunc")) orelse return error.MissingOption;
     _ = try option.qualifiedName();
+}
+
+fn testCreateTable() !void {
+    const node = try statement(
+        "CREATE TABLE app.events (" ++
+            "id int4 DEFAULT 7, " ++
+            "label text DEFAULT 'draft', " ++
+            "active bool DEFAULT true, " ++
+            "blank text DEFAULT NULL, " ++
+            "payload app.payload_type, " ++
+            "CONSTRAINT events_payload_check CHECK (label <> '')) " ++
+            "WITH (fillfactor = 80)",
+    );
+    const create = node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    try expectRelation(try create.relation(), "app", "events");
+    const options = try create.options();
+    const fillfactor = (try options.find("fillfactor")) orelse return error.MissingOption;
+    try testing.expectEqualStrings("80", try fillfactor.string());
+
+    var elements = (try create.tableElements()).iterator();
+    var columns: usize = 0;
+    var saw_check = false;
+    while (elements.next()) |element| {
+        if (element.cast(pguana.ColumnDef)) |column| {
+            columns += 1;
+            const name = try column.name();
+            if (std.mem.eql(u8, name, "id")) {
+                try testing.expectEqualStrings("int4", try typeText(column.typeName().?));
+                try testing.expect(column.rawDefault() == null);
+                try testing.expectEqualStrings("7", (try columnDefaultLiteral(column)).?);
+                const constraints = try column.constraints();
+                const constraint = constraints.get(0) orelse return error.MissingConstraint;
+                try testing.expectEqual(pguana.ConstraintKind.default, constraint.kind());
+                try testing.expect(constraint.name() == null);
+                const raw = constraint.rawExpression() orelse return error.MissingDefault;
+                try testing.expectEqualStrings("7", (try literalText(raw)).?);
+            } else if (std.mem.eql(u8, name, "label")) {
+                try testing.expectEqualStrings("text", try typeText(column.typeName().?));
+                try testing.expectEqualStrings("draft", (try columnDefaultLiteral(column)).?);
+            } else if (std.mem.eql(u8, name, "active")) {
+                try testing.expectEqualStrings("true", (try columnDefaultLiteral(column)).?);
+            } else if (std.mem.eql(u8, name, "blank")) {
+                try testing.expectEqualStrings("NULL", (try columnDefaultLiteral(column)).?);
+                const constraints = try column.constraints();
+                const constraint = constraints.get(0) orelse return error.MissingConstraint;
+                const raw = constraint.rawExpression() orelse return error.MissingDefault;
+                const constant = raw.cast(pguana.RawConstant) orelse return error.ExpectedConstant;
+                try testing.expect(constant.isNull());
+                try testing.expect((try constant.value()) == .null_value);
+            } else if (std.mem.eql(u8, name, "payload")) {
+                const type_name = try column.typeName().?.qualifiedName();
+                try testing.expectEqual(@as(usize, 2), type_name.len());
+                try testing.expectEqualStrings("app", type_name.get(0).?);
+                try testing.expectEqualStrings("payload_type", type_name.get(1).?);
+                try testing.expect((try columnDefaultLiteral(column)) == null);
+            }
+        } else if (element.cast(pguana.Constraint)) |constraint| {
+            try testing.expectEqual(pguana.ConstraintKind.check, constraint.kind());
+            try testing.expectEqualStrings("events_payload_check", constraint.name().?);
+            try testing.expect(constraint.rawExpression() != null);
+            saw_check = true;
+        }
+    }
+    try testing.expectEqual(@as(usize, 5), columns);
+    try testing.expect(saw_check);
+}
+
+fn testTableRelations() !void {
+    const copy_node = try statement(
+        "CREATE TABLE app.copy (LIKE app.events INCLUDING DEFAULTS EXCLUDING INDEXES)",
+    );
+    const copy = copy_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    var copy_elements = (try copy.tableElements()).iterator();
+    const like_node = copy_elements.next() orelse return error.ExpectedLike;
+    const like = like_node.cast(pguana.TableLikeClause) orelse return error.ExpectedLike;
+    try testing.expect(copy_elements.next() == null);
+    try expectRelation(try like.relation(), "app", "events");
+    const like_options = like.options();
+    try testing.expect(like_options.contains(.defaults));
+    try testing.expect(!like_options.contains(.indexes));
+    try testing.expect(!like_options.contains(.constraints));
+
+    const all_node = try statement("CREATE TABLE app.copy_all (LIKE app.events INCLUDING ALL)");
+    const all_create = all_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    var all_elements = (try all_create.tableElements()).iterator();
+    const all_like_node = all_elements.next() orelse return error.ExpectedLike;
+    const all_like = all_like_node.cast(pguana.TableLikeClause) orelse return error.ExpectedLike;
+    const all_options = all_like.options();
+    try testing.expect(all_options.contains(.comments));
+    try testing.expect(all_options.contains(.compression));
+    try testing.expect(all_options.contains(.constraints));
+    try testing.expect(all_options.contains(.defaults));
+    try testing.expect(all_options.contains(.generated));
+    try testing.expect(all_options.contains(.identity));
+    try testing.expect(all_options.contains(.indexes));
+    try testing.expect(all_options.contains(.statistics));
+    try testing.expect(all_options.contains(.storage));
+
+    const inherited_node = try statement(
+        "CREATE TABLE app.child (extra int4) " ++
+            "INHERITS (app.parent, public.second_parent)",
+    );
+    const inherited = inherited_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    const parents = try inherited.inhRelations();
+    try testing.expectEqual(@as(usize, 2), parents.len());
+    try expectRelation(parents.get(0).?, "app", "parent");
+    try expectRelation(parents.get(1).?, "public", "second_parent");
+    try testing.expect(inherited.partitionSpec() == null);
+    try testing.expect(inherited.partitionBound() == null);
+    try testing.expect((try inherited.partitionParent()) == null);
+
+    const ordered_node = try statement(
+        "CREATE TABLE app.orders (id int4, created date) PARTITION BY RANGE (created)",
+    );
+    const ordered = ordered_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    const spec = ordered.partitionSpec() orelse return error.ExpectedPartitionSpec;
+    try testing.expectEqual(pguana.PartitionStrategy.range, spec.strategy());
+    var keys = (try spec.keys()).iterator();
+    const key = keys.next() orelse return error.ExpectedPartitionKey;
+    try testing.expectEqualStrings("created", key.name().?);
+    try testing.expect(key.expression() == null);
+    try testing.expect((try key.collation()).isEmpty());
+    try testing.expect((try key.opclass()).isEmpty());
+    try testing.expect(keys.next() == null);
+    try testing.expect(ordered.partitionBound() == null);
+    try testing.expect((try ordered.partitionParent()) == null);
+
+    const expr_node = try statement(
+        "CREATE TABLE app.orders_expr (id int4) PARTITION BY HASH ((id + 1))",
+    );
+    const expr_create = expr_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    const expr_spec = expr_create.partitionSpec() orelse return error.ExpectedPartitionSpec;
+    try testing.expectEqual(pguana.PartitionStrategy.hash, expr_spec.strategy());
+    const expr_key = (try expr_spec.keys()).get(0) orelse return error.ExpectedPartitionKey;
+    try testing.expect(expr_key.name() == null);
+    try testing.expect(expr_key.expression() != null);
+
+    const collated_node = try statement(
+        "CREATE TABLE app.tagged (tag text) " ++
+            "PARTITION BY RANGE (tag COLLATE \"C\" text_ops)",
+    );
+    const collated = collated_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    const collated_spec = collated.partitionSpec() orelse return error.ExpectedPartitionSpec;
+    const collated_key = (try collated_spec.keys()).get(0) orelse return error.ExpectedPartitionKey;
+    const collation = try collated_key.collation();
+    try testing.expectEqual(@as(usize, 1), collation.len());
+    try testing.expectEqualStrings("C", collation.get(0).?);
+    const opclass = try collated_key.opclass();
+    try testing.expectEqual(@as(usize, 1), opclass.len());
+    try testing.expectEqualStrings("text_ops", opclass.get(0).?);
+}
+
+fn testPartitionBounds() !void {
+    const range_node = try statement(
+        "CREATE TABLE app.orders_2024 PARTITION OF app.orders " ++
+            "FOR VALUES FROM ('2024-01-01') TO ('2025-01-01')",
+    );
+    const range_create = range_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    try expectRelation(try range_create.relation(), "app", "orders_2024");
+    try expectRelation((try range_create.partitionParent()).?, "app", "orders");
+    try testing.expectEqual(@as(usize, 1), (try range_create.inhRelations()).len());
+    const range_bound = range_create.partitionBound() orelse return error.ExpectedPartitionBound;
+    try testing.expectEqual(pguana.PartitionStrategy.range, range_bound.strategy());
+    try testing.expect(!range_bound.isDefault());
+    try testing.expect(range_bound.modulus() == null);
+    try testing.expect(range_bound.remainder() == null);
+    try testing.expect((try range_bound.listDatums()).isEmpty());
+    var lower = (try range_bound.lowerDatums()).iterator();
+    const lower_node = lower.next() orelse return error.ExpectedLowerBound;
+    try testing.expectEqualStrings("2024-01-01", (try literalText(lower_node)).?);
+    try testing.expect(lower.next() == null);
+    var upper = (try range_bound.upperDatums()).iterator();
+    const upper_node = upper.next() orelse return error.ExpectedUpperBound;
+    try testing.expectEqualStrings("2025-01-01", (try literalText(upper_node)).?);
+    try testing.expect(upper.next() == null);
+
+    const max_node = try statement(
+        "CREATE TABLE app.orders_rest PARTITION OF app.orders " ++
+            "FOR VALUES FROM ('2025-01-01') TO (MAXVALUE)",
+    );
+    const max_create = max_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    const max_bound = max_create.partitionBound() orelse return error.ExpectedPartitionBound;
+    var max_upper = (try max_bound.upperDatums()).iterator();
+    const max_datum = max_upper.next() orelse return error.ExpectedUpperBound;
+    try testing.expect(max_datum.tag() == .column_ref);
+
+    const list_node = try statement(
+        "CREATE TABLE app.regions_us PARTITION OF app.regions FOR VALUES IN ('us', 'ca')",
+    );
+    const list_create = list_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    try expectRelation((try list_create.partitionParent()).?, "app", "regions");
+    const list_bound = list_create.partitionBound() orelse return error.ExpectedPartitionBound;
+    try testing.expectEqual(pguana.PartitionStrategy.list, list_bound.strategy());
+    try testing.expect(!list_bound.isDefault());
+    const list_datums = try list_bound.listDatums();
+    try testing.expectEqual(@as(usize, 2), list_datums.len());
+    try testing.expectEqualStrings("us", (try literalText(list_datums.get(0).?)).?);
+    try testing.expectEqualStrings("ca", (try literalText(list_datums.get(1).?)).?);
+    try testing.expect((try list_bound.lowerDatums()).isEmpty());
+    try testing.expect((try list_bound.upperDatums()).isEmpty());
+    try testing.expect(list_bound.modulus() == null);
+
+    const hash_node = try statement(
+        "CREATE TABLE app.accounts_0 PARTITION OF app.accounts " ++
+            "FOR VALUES WITH (modulus 4, remainder 0)",
+    );
+    const hash_create = hash_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    try expectRelation((try hash_create.partitionParent()).?, "app", "accounts");
+    const hash_bound = hash_create.partitionBound() orelse return error.ExpectedPartitionBound;
+    try testing.expectEqual(pguana.PartitionStrategy.hash, hash_bound.strategy());
+    try testing.expectEqual(@as(?i32, 4), hash_bound.modulus());
+    try testing.expectEqual(@as(?i32, 0), hash_bound.remainder());
+    try testing.expect((try hash_bound.listDatums()).isEmpty());
+    try testing.expect((try hash_bound.lowerDatums()).isEmpty());
+    try testing.expect((try hash_bound.upperDatums()).isEmpty());
+
+    const default_node = try statement(
+        "CREATE TABLE app.orders_other PARTITION OF app.orders DEFAULT",
+    );
+    const default_create = default_node.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    try expectRelation((try default_create.partitionParent()).?, "app", "orders");
+    const default_bound = default_create.partitionBound() orelse
+        return error.ExpectedPartitionBound;
+    try testing.expect(default_bound.isDefault());
+    try testing.expect((try default_bound.listDatums()).isEmpty());
+    try testing.expect((try default_bound.lowerDatums()).isEmpty());
+    try testing.expect((try default_bound.upperDatums()).isEmpty());
+    try testing.expect(default_bound.modulus() == null);
+    try testing.expect(default_bound.remainder() == null);
+}
+
+fn testAlterTable() !void {
+    const attach_node = try statement(
+        "ALTER TABLE app.orders ATTACH PARTITION app.orders_2025 " ++
+            "FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')",
+    );
+    const attach = attach_node.cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    try expectRelation(try attach.relation(), "app", "orders");
+    try testing.expect(!attach.missingOk());
+    var attach_commands = (try attach.commands()).iterator();
+    const attach_cmd = attach_commands.next() orelse return error.ExpectedCommand;
+    try testing.expect(attach_commands.next() == null);
+    try testing.expectEqual(pguana.AlterTableAction.attach_partition, attach_cmd.action());
+    try testing.expect(attach_cmd.name() == null);
+    try testing.expect(attach_cmd.columnDef() == null);
+    try testing.expect(attach_cmd.constraint() == null);
+    try testing.expect(attach_cmd.parent() == null);
+    try testing.expect(attach_cmd.definition() != null);
+    const partition_cmd = attach_cmd.partition() orelse return error.ExpectedPartitionCmd;
+    try expectRelation(try partition_cmd.relation(), "app", "orders_2025");
+    try testing.expect(!partition_cmd.concurrent());
+    const attach_bound = partition_cmd.bound() orelse return error.ExpectedPartitionBound;
+    try testing.expectEqual(pguana.PartitionStrategy.range, attach_bound.strategy());
+    var attach_lower = (try attach_bound.lowerDatums()).iterator();
+    const attach_lower_node = attach_lower.next() orelse return error.ExpectedLowerBound;
+    try testing.expectEqualStrings("2025-01-01", (try literalText(attach_lower_node)).?);
+    var attach_upper = (try attach_bound.upperDatums()).iterator();
+    const attach_upper_node = attach_upper.next() orelse return error.ExpectedUpperBound;
+    try testing.expectEqualStrings("2026-01-01", (try literalText(attach_upper_node)).?);
+
+    const detach_node = try statement(
+        "ALTER TABLE app.orders DETACH PARTITION app.orders_2025 CONCURRENTLY",
+    );
+    const detach = detach_node.cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    var detach_commands = (try detach.commands()).iterator();
+    const detach_cmd = detach_commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.detach_partition, detach_cmd.action());
+    const detach_partition = detach_cmd.partition() orelse return error.ExpectedPartitionCmd;
+    try expectRelation(try detach_partition.relation(), "app", "orders_2025");
+    try testing.expect(detach_partition.concurrent());
+    try testing.expect(detach_partition.bound() == null);
+
+    const alter_node = try statement(
+        "ALTER TABLE IF EXISTS app.events " ++
+            "ALTER COLUMN id TYPE numeric(10,2) USING id::numeric, " ++
+            "ALTER COLUMN label SET DEFAULT 'x', " ++
+            "ADD COLUMN note text DEFAULT 'n', " ++
+            "INHERIT app.base_events, " ++
+            "NO INHERIT app.old_events, " ++
+            "DROP COLUMN IF EXISTS old",
+    );
+    const alter = alter_node.cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    try testing.expect(alter.missingOk());
+    var commands = (try alter.commands()).iterator();
+
+    const type_cmd = commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.alter_column_type, type_cmd.action());
+    try testing.expectEqualStrings("id", type_cmd.name().?);
+    try testing.expect(type_cmd.partition() == null);
+    const type_def = type_cmd.columnDef() orelse return error.ExpectedColumnDef;
+    try testing.expectEqualStrings("pg_catalog.numeric", try typeText(type_def.typeName().?));
+    const using = type_def.rawDefault() orelse return error.ExpectedUsing;
+    try testing.expect(using.tag() == .type_cast);
+
+    const default_cmd = commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.column_default, default_cmd.action());
+    try testing.expectEqualStrings("label", default_cmd.name().?);
+    try testing.expect(default_cmd.columnDef() == null);
+    const default_expr = default_cmd.definition() orelse return error.ExpectedDefault;
+    try testing.expectEqualStrings("x", (try literalText(default_expr)).?);
+
+    const add_cmd = commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.add_column, add_cmd.action());
+    try testing.expect(add_cmd.name() == null);
+    const add_def = add_cmd.columnDef() orelse return error.ExpectedColumnDef;
+    try testing.expectEqualStrings("note", try add_def.name());
+    try testing.expectEqualStrings("n", (try columnDefaultLiteral(add_def)).?);
+
+    const inherit_cmd = commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.add_inherit, inherit_cmd.action());
+    try expectRelation(inherit_cmd.parent().?, "app", "base_events");
+
+    const noinherit_cmd = commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.drop_inherit, noinherit_cmd.action());
+    try expectRelation(noinherit_cmd.parent().?, "app", "old_events");
+
+    const drop_cmd = commands.next() orelse return error.ExpectedCommand;
+    try testing.expectEqual(pguana.AlterTableAction.drop_column, drop_cmd.action());
+    try testing.expectEqualStrings("old", drop_cmd.name().?);
+    try testing.expect(drop_cmd.missingOk());
+    try testing.expect(drop_cmd.definition() == null);
+    try testing.expect(drop_cmd.parent() == null);
+    try testing.expect(commands.next() == null);
+}
+
+fn testDdlTargets() !void {
+    try testing.expectEqualStrings(
+        "app.events",
+        (try ddlTarget("CREATE TABLE app.events (id int4)")).?,
+    );
+    try testing.expectEqualStrings(
+        "app.events",
+        (try ddlTarget("ALTER TABLE app.events ADD COLUMN x int4")).?,
+    );
+    try testing.expectEqualStrings(
+        "app.events",
+        (try ddlTarget("CREATE INDEX events_idx ON app.events (id)")).?,
+    );
+    try testing.expectEqualStrings(
+        "app.events",
+        (try ddlTarget(
+            "CREATE TRIGGER events_trg BEFORE INSERT ON app.events " ++
+                "FOR EACH ROW EXECUTE FUNCTION app.trigger_fn()",
+        )).?,
+    );
+    try testing.expectEqualStrings(
+        "app.events",
+        (try ddlTarget("CREATE POLICY events_policy ON app.events FOR SELECT USING (true)")).?,
+    );
+    try testing.expectEqualStrings(
+        "app.events",
+        (try ddlTarget("ALTER POLICY events_policy ON app.events USING (true)")).?,
+    );
+    try testing.expectEqualStrings("events", (try ddlTarget("CREATE TABLE events (id int4)")).?);
+    try testing.expect((try ddlTarget("SELECT 1")) == null);
+
+    const index_node = try statement(
+        "CREATE INDEX events_idx ON app.events (id) WITH (fillfactor = 90)",
+    );
+    const index = index_node.cast(pguana.IndexStmt) orelse return error.ExpectedIndex;
+    try expectRelation(try index.relation(), "app", "events");
+    const index_options = try index.options();
+    const fillfactor = (try index_options.find("fillfactor")) orelse return error.MissingOption;
+    try testing.expectEqualStrings("90", try fillfactor.string());
+
+    const trigger_node = try statement(
+        "CREATE TRIGGER events_trg BEFORE INSERT ON app.events " ++
+            "FOR EACH ROW EXECUTE FUNCTION app.trigger_fn()",
+    );
+    const trigger = trigger_node.cast(pguana.CreateTrigStmt) orelse return error.ExpectedTrigger;
+    try expectRelation(try trigger.relation(), "app", "events");
+    const policy_node = try statement(
+        "CREATE POLICY events_policy ON app.events FOR SELECT USING (true)",
+    );
+    const policy = policy_node.cast(pguana.CreatePolicyStmt) orelse return error.ExpectedPolicy;
+    try expectRelation(try policy.relation(), "app", "events");
+    const alter_policy_node = try statement(
+        "ALTER POLICY events_policy ON app.events USING (true)",
+    );
+    const alter_policy = alter_policy_node.cast(pguana.AlterPolicyStmt) orelse
+        return error.ExpectedPolicy;
+    try expectRelation(try alter_policy.relation(), "app", "events");
+    try testing.expect((try statement("SELECT 1")).cast(pguana.CreateStmt) == null);
+}
+
+fn testDdlHelpers() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const target = (try conn.queryOne(
+        []const u8,
+        "SELECT ddl_target($1)",
+        .{"CREATE INDEX app_events_idx ON app.events (id)"},
+    )).?;
+    try testing.expectEqualStrings("app.events", target);
+    const sql = "CREATE TABLE app.measure (id int4 DEFAULT 1, label text DEFAULT 'hi')";
+    var rows = try conn.query(
+        "SELECT table_name, column_name, type_name, default_literal " ++
+            "FROM table_columns($1) ORDER BY column_name",
+        .{sql},
+    );
+    var count: usize = 0;
+    while (rows.next()) : (count += 1) {
+        const row = rows.row();
+        if (count == 0) {
+            try testing.expectEqualStrings("app.measure", try row.get([]const u8, 0));
+            try testing.expectEqualStrings("id", try row.get([]const u8, 1));
+            try testing.expectEqualStrings("int4", try row.get([]const u8, 2));
+            try testing.expectEqualStrings("1", (try row.get(?[]const u8, 3)).?);
+        } else if (count == 1) {
+            try testing.expectEqualStrings("app.measure", try row.get([]const u8, 0));
+            try testing.expectEqualStrings("label", try row.get([]const u8, 1));
+            try testing.expectEqualStrings("text", try row.get([]const u8, 2));
+            try testing.expectEqualStrings("hi", (try row.get(?[]const u8, 3)).?);
+        } else {
+            return error.UnexpectedRow;
+        }
+    }
+    try testing.expectEqual(@as(usize, 2), count);
 }
 
 fn testParseValid() !void {

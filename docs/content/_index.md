@@ -186,7 +186,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 
 - [Hello](https://github.com/baskingspot/pguana/blob/main/examples/hello/src/root.zig): call a Zig function from SQL and test it inside Postgres.
 - [Catalog](https://github.com/baskingspot/pguana/blob/main/examples/catalog/src/root.zig): open relations with lock modes, look up syscache entries, and scan catalog tuples.
-- [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements, inspect DDL targets and options, and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
+- [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements, check `UPDATE`/`DELETE` `WHERE` clauses, and inspect table DDL without `pguana.c`.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
 - [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas and relations, read the search path, quote identifiers, and inspect `RangeVar` nodes.
@@ -922,6 +922,41 @@ fn functionStrict(sql: []const u8) !?bool {
 `object()` returns a `pguana.ObjectRef`: a `pguana.ObjectType` kind and a typed `target`, both borrowed from the parse tree. `target` separates `.relation` (`RangeVar`), `.name` (a single or qualified `NameParts`), `.access_method` (an operator class or family and its `USING` method), `.type_name`, `.routine` (`ObjectWithArgs` with `name()`, `arguments()`, and `argumentsUnspecified()`), `.cast`, `.transform`, and `.large_object` (`Oid`). These wrappers read the parse tree only; they do not resolve catalog addresses. The [parser example](https://github.com/baskingspot/pguana/tree/main/examples/parser) turns them into a `ddl_event(sql)` table.
 
 For raw PostgreSQL calls that can change state, use a [subtransaction](#spi-and-transactions).
+
+### Table DDL
+
+Raw CREATE TABLE and ALTER TABLE nodes expose typed borrowed views without running parse analysis or changing the tree. `CreateStmt.relation()` returns the target `RangeVar`; `tableElements()` returns the raw element list, which mixes `ColumnDef`, `TableLikeClause`, and `Constraint` nodes, so cast each with `Node.cast`. `ColumnDef` exposes `name()`, `typeName()`, `rawDefault()`, and `constraints()`. In the raw tree, a CREATE TABLE column `DEFAULT` is a `Constraint` with `kind() == .default` and `rawExpression()`; PostgreSQL moves it to `raw_default` during analysis. `ALTER TABLE ... ALTER COLUMN TYPE ... USING` instead stores the USING expression in `ColumnDef.rawDefault()`. `Constraint.rawExpression()` and `ColumnDef.rawDefault()` return raw `Node` expressions; `Node.cast(pguana.RawConstant)` reads a literal through `value()` as an integer, float, boolean, string, bit string, or SQL NULL.
+
+`CreateStmt.inhRelations()` lists INHERITS or PARTITION OF parents as `RangeVar`s, and `partitionParent()` returns the single parent of a partition. `partitionSpec()` returns the `PartitionSpec` from PARTITION BY with `strategy()` and `keys()`; each `PartitionElem` exposes `name()`, `expression()`, `collation()`, and `opclass()`, with `NameParts` for the latter two. `partitionBound()` returns the `PartitionBoundSpec` from PARTITION OF ... FOR VALUES with `strategy()`, `isDefault()`, `modulus()`, `remainder()`, `listDatums()`, `lowerDatums()`, and `upperDatums()`. In the raw tree the datum lists hold raw expressions, not analyzed `PartitionRangeDatum` nodes. A `TableLikeClause` from `tableElements()` exposes `relation()` and `options()`, a set of `TableLikeOption` values; a plain LIKE has no flags until analysis.
+
+`AlterTableStmt.relation()` names the altered table and `commands()` returns the checked list of `AlterTableCmd`s. `AlterTableCmd.action()` is a non-exhaustive `AlterTableAction`; `name()` returns the column or object name when present; `definition()` is the raw payload, with checked `columnDef()`, `partition()`, `constraint()`, and `parent()` casts for the subcommands that carry them. ATTACH and DETACH PARTITION carry a `PartitionCmd` from `partition()` with `relation()`, `bound()`, and `concurrent()`. ALTER COLUMN TYPE carries a `ColumnDef` whose `typeName()` and `rawDefault()` are the new type and USING expression.
+
+The same `relation()` method gives the table target across `CreateStmt`, `AlterTableStmt`, `IndexStmt`, `CreateTrigStmt`, `CreatePolicyStmt`, and `AlterPolicyStmt`; `TableLikeClause.relation()` and `PartitionCmd.relation()` name their referenced relation. A malformed raw node without a target raises `internal_error`; list and payload accessors that check tags raise `internal_error` on a mismatch. Everything borrows the parse tree or the current memory context. The [Parser example](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig) builds `ddl_target(sql)` and `table_columns(sql)` on these views.
+
+```zig
+fn ddlTarget(sql: []const u8) !?[]const u8 {
+    const statements = try pguana.parse.raw(sql);
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const target = if (stmt.cast(pguana.CreateStmt)) |create|
+            try create.relation()
+        else if (stmt.cast(pguana.AlterTableStmt)) |alter|
+            try alter.relation()
+        else if (stmt.cast(pguana.IndexStmt)) |index|
+            try index.relation()
+        else if (stmt.cast(pguana.CreateTrigStmt)) |trigger|
+            try trigger.relation()
+        else if (stmt.cast(pguana.CreatePolicyStmt)) |policy|
+            try policy.relation()
+        else
+            continue;
+        const name = target.qualifiedName() orelse return null;
+        return try name.quoted();
+    }
+    return null;
+}
+```
 
 ## Hooks
 

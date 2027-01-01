@@ -14,6 +14,29 @@ const RangeVar = namespace.RangeVar;
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
+fn castNode(comptime T: type, ptr: anytype) ?T {
+    const node = Node.fromC(ptr) orelse return null;
+    return node.cast(T);
+}
+
+fn requiredRangeVar(ptr: anytype) err.Error!RangeVar {
+    return castNode(RangeVar, ptr) orelse err.raise(
+        .internal_error,
+        "PostgreSQL statement is missing its relation target",
+        .{},
+    );
+}
+
+fn spanText(ptr: anytype) ?[]const u8 {
+    if (ptr == null) return null;
+    const text: [*:0]const u8 = @ptrCast(ptr);
+    return std.mem.span(text);
+}
+
+fn requiredText(ptr: anytype, message: []const u8) err.Error![]const u8 {
+    return spanText(ptr) orelse err.raise(.internal_error, message, .{});
+}
+
 /// A PostgreSQL `NodeTag`, named for the statement and raw parse node kinds
 /// pguana exposes. Non-exhaustive: tags added by a future server still decode.
 pub const NodeTag = enum(u32) {
@@ -42,11 +65,24 @@ pub const NodeTag = enum(u32) {
     array_expr = c.T_ArrayExpr,
     field_select = c.T_FieldSelect,
     subscript = c.T_SubscriptingRef,
+    a_const = c.T_A_Const,
+    column_ref = c.T_ColumnRef,
+    type_cast = c.T_TypeCast,
+    integer = c.T_Integer,
+    float = c.T_Float,
+    boolean = c.T_Boolean,
+    bit_string = c.T_BitString,
+    column_def = c.T_ColumnDef,
+    constraint = c.T_Constraint,
+    table_like_clause = c.T_TableLikeClause,
+    partition_elem = c.T_PartitionElem,
+    partition_spec = c.T_PartitionSpec,
+    partition_bound_spec = c.T_PartitionBoundSpec,
+    partition_cmd = c.T_PartitionCmd,
+    alter_table_cmd = c.T_AlterTableCmd,
     def_elem = c.T_DefElem,
     type_name = c.T_TypeName,
     string = c.T_String,
-    integer = c.T_Integer,
-    float = c.T_Float,
     object_with_args = c.T_ObjectWithArgs,
     role_spec = c.T_RoleSpec,
     range_table_entry = c.T_RangeTblEntry,
@@ -390,6 +426,51 @@ pub const Constant = struct {
             .regcollation,
             => .{ .value = @truncate(literal.datum) },
             else => null,
+        };
+    }
+};
+
+/// A typed literal in a raw parse tree (`A_Const`). It borrows the parse
+/// tree; literal strings and numbers borrow the node's strings.
+pub const RawConstant = struct {
+    raw: *c.A_Const,
+    pub const node_tag: NodeTag = .a_const;
+
+    pub const Value = union(enum) {
+        null_value,
+        integer: i32,
+        float: []const u8,
+        boolean: bool,
+        string: []const u8,
+        bit_string: []const u8,
+    };
+
+    /// True for the SQL NULL literal.
+    pub fn isNull(self: RawConstant) bool {
+        return self.raw.isnull;
+    }
+
+    /// The literal's value. A literal kind PostgreSQL does not produce from
+    /// the raw parser raises `internal_error`.
+    pub fn value(self: RawConstant) err.Error!Value {
+        if (self.raw.isnull) return .null_value;
+        const kind: NodeTag = @fromBackingInt(self.raw.val.node.type);
+        return switch (kind) {
+            .integer => .{ .integer = @intCast(self.raw.val.ival.ival) },
+            .float => .{ .float = try requiredText(
+                self.raw.val.fval.fval,
+                "PostgreSQL float constant has no text",
+            ) },
+            .boolean => .{ .boolean = self.raw.val.boolval.boolval },
+            .string => .{ .string = try requiredText(
+                self.raw.val.sval.sval,
+                "PostgreSQL string constant has no text",
+            ) },
+            .bit_string => .{ .bit_string = try requiredText(
+                self.raw.val.bsval.bsval,
+                "PostgreSQL bit string constant has no text",
+            ) },
+            else => err.raise(.internal_error, "unsupported raw constant kind", .{}),
         };
     }
 };
@@ -794,9 +875,9 @@ pub const ObjectRef = struct {
     fn decodeTarget(kind: ObjectType, node: Node) err.Error!Target {
         return switch (node.tag()) {
             .string => .{ .name = try NameParts.initString(@ptrCast(@alignCast(node.raw))) },
-            .type_name => .{ .type_name = try castNode(TypeName, node) },
-            .object_with_args => .{ .routine = try castNode(ObjectWithArgs, node) },
-            .range_var => .{ .relation = try castNode(RangeVar, node) },
+            .type_name => .{ .type_name = try requireNode(TypeName, node) },
+            .object_with_args => .{ .routine = try requireNode(ObjectWithArgs, node) },
+            .range_var => .{ .relation = try requireNode(RangeVar, node) },
             .integer, .float => .{ .large_object = .{
                 .value = try guard.callRecoverable(c.oidparse, .{node.raw}),
             } },
@@ -830,8 +911,8 @@ pub const ObjectRef = struct {
             .{},
         );
         return .{
-            .source = try castNode(TypeName, source),
-            .target = try castNode(TypeName, target),
+            .source = try requireNode(TypeName, source),
+            .target = try requireNode(TypeName, target),
         };
     }
 
@@ -850,7 +931,7 @@ pub const ObjectRef = struct {
             .{},
         );
         return .{
-            .type_name = try castNode(TypeName, type_node),
+            .type_name = try requireNode(TypeName, type_node),
             .language = try stringText(language_node),
         };
     }
@@ -890,7 +971,7 @@ pub const RoleSpec = struct {
     /// The explicit role name, or null for CURRENT_ROLE, CURRENT_USER,
     /// SESSION_USER and PUBLIC.
     pub fn name(self: RoleSpec) ?[]const u8 {
-        return borrowedString(self.raw.rolename);
+        return spanText(self.raw.rolename);
     }
 
     /// Byte offset of the role in the SQL string, or -1 when unknown.
@@ -899,7 +980,7 @@ pub const RoleSpec = struct {
     }
 };
 
-fn castNode(comptime T: type, node: Node) err.Error!T {
+fn requireNode(comptime T: type, node: Node) err.Error!T {
     return node.cast(T) orelse err.raise(
         .internal_error,
         "object reference has the wrong node kind",
@@ -908,7 +989,7 @@ fn castNode(comptime T: type, node: Node) err.Error!T {
 }
 
 fn rangeVar(raw: *c.RangeVar) err.Error!RangeVar {
-    return castNode(RangeVar, .{ .raw = @ptrCast(@alignCast(raw)) });
+    return requireNode(RangeVar, .{ .raw = @ptrCast(@alignCast(raw)) });
 }
 
 fn stringText(node: Node) err.Error![]const u8 {
@@ -916,20 +997,11 @@ fn stringText(node: Node) err.Error![]const u8 {
         return err.raise(.internal_error, "object reference expects a string", .{});
     }
     const raw: *c.String = @ptrCast(@alignCast(node.raw));
-    return borrowedString(raw.sval) orelse return err.raise(
+    return spanText(raw.sval) orelse return err.raise(
         .internal_error,
         "missing name component",
         .{},
     );
-}
-
-fn borrowedString(ptr: anytype) ?[]const u8 {
-    if (ptr == null) return null;
-    return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
-}
-
-fn requiredString(ptr: anytype, message: []const u8) err.Error![]const u8 {
-    return borrowedString(ptr) orelse err.raise(.internal_error, message, .{});
 }
 
 /// The ALTER EXTENSION ADD or DROP action.
@@ -1080,14 +1152,495 @@ pub const AlterForeignServerStmt = struct {
     }
 };
 
-/// A raw CREATE TABLE statement. Foreign and partitioned tables embed it too.
+/// The partition strategy of a partitioned table or partition bound.
+/// Non-exhaustive: a DEFAULT bound has no strategy, and future servers may
+/// add one.
+pub const PartitionStrategy = enum(u32) {
+    list = c.PARTITION_STRATEGY_LIST,
+    range = c.PARTITION_STRATEGY_RANGE,
+    hash = c.PARTITION_STRATEGY_HASH,
+    _,
+};
+
+/// The kind of a PostgreSQL `Constraint`.
+pub const ConstraintKind = enum(u32) {
+    null = c.CONSTR_NULL,
+    not_null = c.CONSTR_NOTNULL,
+    default = c.CONSTR_DEFAULT,
+    identity = c.CONSTR_IDENTITY,
+    generated = c.CONSTR_GENERATED,
+    check = c.CONSTR_CHECK,
+    primary = c.CONSTR_PRIMARY,
+    unique = c.CONSTR_UNIQUE,
+    exclusion = c.CONSTR_EXCLUSION,
+    foreign = c.CONSTR_FOREIGN,
+    deferrable = c.CONSTR_ATTR_DEFERRABLE,
+    not_deferrable = c.CONSTR_ATTR_NOT_DEFERRABLE,
+    deferred = c.CONSTR_ATTR_DEFERRED,
+    immediate = c.CONSTR_ATTR_IMMEDIATE,
+    enforced = c.CONSTR_ATTR_ENFORCED,
+    not_enforced = c.CONSTR_ATTR_NOT_ENFORCED,
+    _,
+};
+
+/// A typed PostgreSQL `Constraint` from a raw table definition. In a raw
+/// CREATE TABLE, column defaults and NOT NULL live here; use `kind()` and
+/// `rawExpression()` to inspect them without transforming the tree.
+pub const Constraint = struct {
+    raw: *c.Constraint,
+    pub const node_tag: NodeTag = .constraint;
+
+    /// The constraint kind (`contype`).
+    pub fn kind(self: Constraint) ConstraintKind {
+        return @fromBackingInt(self.raw.contype);
+    }
+
+    /// The constraint name, or null when unnamed. Borrows the node.
+    pub fn name(self: Constraint) ?[]const u8 {
+        return spanText(self.raw.conname);
+    }
+
+    /// The raw CHECK, DEFAULT or generated expression, or null. The node may
+    /// contain any raw expression; cast it with `Node.cast` when its tag is
+    /// known.
+    pub fn rawExpression(self: Constraint) ?Node {
+        return Node.fromC(self.raw.raw_expr);
+    }
+};
+
+/// A typed PostgreSQL `ColumnDef` from a CREATE TABLE, ALTER TABLE ADD COLUMN
+/// or ALTER COLUMN TYPE subcommand.
+pub const ColumnDef = struct {
+    raw: *c.ColumnDef,
+    pub const node_tag: NodeTag = .column_def;
+
+    /// The column name. Borrows the node.
+    pub fn name(self: ColumnDef) err.Error![]const u8 {
+        return requiredText(self.raw.colname, "PostgreSQL column has no name");
+    }
+
+    /// The column type name, or null for a typed-table column option. Borrows
+    /// the node; use `TypeName.qualifiedName()` for its name parts.
+    pub fn typeName(self: ColumnDef) ?TypeName {
+        return castNode(TypeName, self.raw.typeName);
+    }
+
+    /// The raw default expression (`raw_default`), or null. In a raw CREATE
+    /// TABLE, a DEFAULT clause is a `Constraint` in `constraints()`;
+    /// PostgreSQL moves it to `raw_default` during analysis. For ALTER COLUMN
+    /// TYPE, this holds the USING expression.
+    pub fn rawDefault(self: ColumnDef) ?Node {
+        return Node.fromC(self.raw.raw_default);
+    }
+
+    /// The column's constraint list, checked as `Constraint` nodes.
+    pub fn constraints(self: ColumnDef) err.Error!List(Constraint) {
+        return List(Constraint).init(@ptrCast(self.raw.constraints));
+    }
+};
+
+/// Which clauses PostgreSQL copies for a `LIKE` table clause.
+pub const TableLikeOption = enum {
+    comments,
+    compression,
+    constraints,
+    defaults,
+    generated,
+    identity,
+    indexes,
+    statistics,
+    storage,
+};
+
+/// The `INCLUDING`/`EXCLUDING` options of a `TableLikeClause`.
+pub const TableLikeOptions = std.EnumSet(TableLikeOption);
+
+/// A typed PostgreSQL `TableLikeClause` from a CREATE TABLE element list.
+pub const TableLikeClause = struct {
+    raw: *c.TableLikeClause,
+    pub const node_tag: NodeTag = .table_like_clause;
+
+    /// The relation named by the LIKE clause. Borrows the node.
+    pub fn relation(self: TableLikeClause) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+
+    /// The raw INCLUDING/EXCLUDING bitmask decoded into a set. In the raw
+    /// parse tree, a plain LIKE has no flags; PostgreSQL otherwise expands it
+    /// during analysis.
+    pub fn options(self: TableLikeClause) TableLikeOptions {
+        const masks = [_]struct { option: TableLikeOption, mask: u32 }{
+            .{ .option = .comments, .mask = @intCast(c.CREATE_TABLE_LIKE_COMMENTS) },
+            .{ .option = .compression, .mask = @intCast(c.CREATE_TABLE_LIKE_COMPRESSION) },
+            .{ .option = .constraints, .mask = @intCast(c.CREATE_TABLE_LIKE_CONSTRAINTS) },
+            .{ .option = .defaults, .mask = @intCast(c.CREATE_TABLE_LIKE_DEFAULTS) },
+            .{ .option = .generated, .mask = @intCast(c.CREATE_TABLE_LIKE_GENERATED) },
+            .{ .option = .identity, .mask = @intCast(c.CREATE_TABLE_LIKE_IDENTITY) },
+            .{ .option = .indexes, .mask = @intCast(c.CREATE_TABLE_LIKE_INDEXES) },
+            .{ .option = .statistics, .mask = @intCast(c.CREATE_TABLE_LIKE_STATISTICS) },
+            .{ .option = .storage, .mask = @intCast(c.CREATE_TABLE_LIKE_STORAGE) },
+        };
+        var result: TableLikeOptions = .empty;
+        for (masks) |entry| {
+            if ((self.raw.options & entry.mask) != 0) result.insert(entry.option);
+        }
+        return result;
+    }
+};
+
+/// A typed PostgreSQL `PartitionElem` from a partition key specification.
+pub const PartitionElem = struct {
+    raw: *c.PartitionElem,
+    pub const node_tag: NodeTag = .partition_elem;
+
+    /// The partitioning column name, or null when the key is an expression.
+    pub fn name(self: PartitionElem) ?[]const u8 {
+        return spanText(self.raw.name);
+    }
+
+    /// The raw partitioning expression, or null for a plain column.
+    pub fn expression(self: PartitionElem) ?Node {
+        return Node.fromC(self.raw.expr);
+    }
+
+    /// The optional COLLATE name parts; empty when unspecified.
+    pub fn collation(self: PartitionElem) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.collation));
+    }
+
+    /// The optional operator class name parts; empty when unspecified.
+    pub fn opclass(self: PartitionElem) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.opclass));
+    }
+};
+
+/// A typed PostgreSQL `PartitionSpec` from a PARTITION BY clause.
+pub const PartitionSpec = struct {
+    raw: *c.PartitionSpec,
+    pub const node_tag: NodeTag = .partition_spec;
+
+    /// The partition strategy.
+    pub fn strategy(self: PartitionSpec) PartitionStrategy {
+        return @fromBackingInt(@as(u32, @intCast(self.raw.strategy)));
+    }
+
+    /// The partitioning keys, checked as `PartitionElem` nodes.
+    pub fn keys(self: PartitionSpec) err.Error!List(PartitionElem) {
+        return List(PartitionElem).init(@ptrCast(self.raw.partParams));
+    }
+};
+
+/// A typed PostgreSQL `PartitionBoundSpec` from a PARTITION OF or ATTACH
+/// PARTITION clause. In the raw parse tree, bound datums are raw expressions
+/// (`A_Const`, `ColumnRef`, ...), not analyzed `PartitionRangeDatum` nodes.
+pub const PartitionBoundSpec = struct {
+    raw: *c.PartitionBoundSpec,
+    pub const node_tag: NodeTag = .partition_bound_spec;
+
+    /// The partition strategy. A DEFAULT bound leaves it unspecified;
+    /// check `isDefault()` first when that is possible.
+    pub fn strategy(self: PartitionBoundSpec) PartitionStrategy {
+        return @fromBackingInt(@as(u32, self.raw.strategy));
+    }
+
+    /// True for the DEFAULT partition bound.
+    pub fn isDefault(self: PartitionBoundSpec) bool {
+        return self.raw.is_default;
+    }
+
+    /// The hash modulus, or null for a non-hash bound.
+    pub fn modulus(self: PartitionBoundSpec) ?i32 {
+        if (self.strategy() != .hash) return null;
+        return @intCast(self.raw.modulus);
+    }
+
+    /// The hash remainder, or null for a non-hash bound.
+    pub fn remainder(self: PartitionBoundSpec) ?i32 {
+        if (self.strategy() != .hash) return null;
+        return @intCast(self.raw.remainder);
+    }
+
+    /// The raw LIST partition expressions; empty for other strategies.
+    pub fn listDatums(self: PartitionBoundSpec) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.listdatums));
+    }
+
+    /// The raw lower RANGE partition expressions; empty for other strategies.
+    pub fn lowerDatums(self: PartitionBoundSpec) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.lowerdatums));
+    }
+
+    /// The raw upper RANGE partition expressions; empty for other strategies.
+    pub fn upperDatums(self: PartitionBoundSpec) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.upperdatums));
+    }
+};
+
+/// A typed PostgreSQL `PartitionCmd`, the definition of ALTER TABLE ATTACH
+/// or DETACH PARTITION.
+pub const PartitionCmd = struct {
+    raw: *c.PartitionCmd,
+    pub const node_tag: NodeTag = .partition_cmd;
+
+    /// The partition relation named by the command (`name`). Borrows the node.
+    pub fn relation(self: PartitionCmd) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.name);
+    }
+
+    /// The bound to attach, or null for DETACH.
+    pub fn bound(self: PartitionCmd) ?PartitionBoundSpec {
+        return castNode(PartitionBoundSpec, self.raw.bound);
+    }
+
+    /// True when the command asked for CONCURRENTLY.
+    pub fn concurrent(self: PartitionCmd) bool {
+        return self.raw.concurrent;
+    }
+};
+
+/// A raw CREATE TABLE statement. Foreign and partitioned tables embed it too;
+/// the outer statement owns the target relation.
 pub const CreateStmt = struct {
     raw: *c.CreateStmt,
     pub const node_tag: NodeTag = .create;
 
-    /// The WITH clause option list, checked as DefElems.
+    /// The table being created. Borrows the node.
+    pub fn relation(self: CreateStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+
+    /// The raw WITH clause option list, checked as DefElems.
     pub fn options(self: CreateStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+
+    /// The raw table element list. In a raw parse tree this mixes
+    /// `ColumnDef`, `TableLikeClause`, and `Constraint` nodes; cast each with
+    /// `Node.cast`.
+    pub fn tableElements(self: CreateStmt) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.tableElts));
+    }
+
+    /// The parent relations from INHERITS or PARTITION OF, checked as
+    /// `RangeVar` nodes.
+    pub fn inhRelations(self: CreateStmt) err.Error!List(RangeVar) {
+        return List(RangeVar).init(@ptrCast(self.raw.inhRelations));
+    }
+
+    /// The partition key specification from PARTITION BY, or null.
+    pub fn partitionSpec(self: CreateStmt) ?PartitionSpec {
+        return castNode(PartitionSpec, self.raw.partspec);
+    }
+
+    /// The partition bound from PARTITION OF ... FOR VALUES, or null.
+    pub fn partitionBound(self: CreateStmt) ?PartitionBoundSpec {
+        return castNode(PartitionBoundSpec, self.raw.partbound);
+    }
+
+    /// The parent of a PARTITION OF table, or null for a non-partition. The
+    /// raw tree stores it in `inhRelations`; this returns the first parent
+    /// when a partition bound is present.
+    pub fn partitionParent(self: CreateStmt) err.Error!?RangeVar {
+        if (self.partitionBound() == null) return null;
+        return (try self.inhRelations()).get(0);
+    }
+};
+
+/// The ALTER TABLE subcommand kinds carried by `AlterTableCmd.subtype`.
+/// Non-exhaustive so a future server's subcommand still decodes.
+pub const AlterTableAction = enum(u32) {
+    add_column = c.AT_AddColumn,
+    add_column_to_view = c.AT_AddColumnToView,
+    column_default = c.AT_ColumnDefault,
+    cooked_column_default = c.AT_CookedColumnDefault,
+    drop_not_null = c.AT_DropNotNull,
+    set_not_null = c.AT_SetNotNull,
+    set_expression = c.AT_SetExpression,
+    drop_expression = c.AT_DropExpression,
+    set_statistics = c.AT_SetStatistics,
+    set_options = c.AT_SetOptions,
+    reset_options = c.AT_ResetOptions,
+    set_storage = c.AT_SetStorage,
+    set_compression = c.AT_SetCompression,
+    drop_column = c.AT_DropColumn,
+    add_index = c.AT_AddIndex,
+    re_add_index = c.AT_ReAddIndex,
+    add_constraint = c.AT_AddConstraint,
+    re_add_constraint = c.AT_ReAddConstraint,
+    re_add_domain_constraint = c.AT_ReAddDomainConstraint,
+    alter_constraint = c.AT_AlterConstraint,
+    validate_constraint = c.AT_ValidateConstraint,
+    add_index_constraint = c.AT_AddIndexConstraint,
+    drop_constraint = c.AT_DropConstraint,
+    re_add_comment = c.AT_ReAddComment,
+    alter_column_type = c.AT_AlterColumnType,
+    alter_column_generic_options = c.AT_AlterColumnGenericOptions,
+    change_owner = c.AT_ChangeOwner,
+    cluster_on = c.AT_ClusterOn,
+    drop_cluster = c.AT_DropCluster,
+    set_logged = c.AT_SetLogged,
+    set_unlogged = c.AT_SetUnLogged,
+    drop_oids = c.AT_DropOids,
+    set_access_method = c.AT_SetAccessMethod,
+    set_table_space = c.AT_SetTableSpace,
+    set_rel_options = c.AT_SetRelOptions,
+    reset_rel_options = c.AT_ResetRelOptions,
+    replace_rel_options = c.AT_ReplaceRelOptions,
+    enable_trig = c.AT_EnableTrig,
+    enable_always_trig = c.AT_EnableAlwaysTrig,
+    enable_replica_trig = c.AT_EnableReplicaTrig,
+    disable_trig = c.AT_DisableTrig,
+    enable_trig_all = c.AT_EnableTrigAll,
+    disable_trig_all = c.AT_DisableTrigAll,
+    enable_trig_user = c.AT_EnableTrigUser,
+    disable_trig_user = c.AT_DisableTrigUser,
+    enable_rule = c.AT_EnableRule,
+    enable_always_rule = c.AT_EnableAlwaysRule,
+    enable_replica_rule = c.AT_EnableReplicaRule,
+    disable_rule = c.AT_DisableRule,
+    add_inherit = c.AT_AddInherit,
+    drop_inherit = c.AT_DropInherit,
+    add_of = c.AT_AddOf,
+    drop_of = c.AT_DropOf,
+    replica_identity = c.AT_ReplicaIdentity,
+    enable_row_security = c.AT_EnableRowSecurity,
+    disable_row_security = c.AT_DisableRowSecurity,
+    force_row_security = c.AT_ForceRowSecurity,
+    no_force_row_security = c.AT_NoForceRowSecurity,
+    generic_options = c.AT_GenericOptions,
+    attach_partition = c.AT_AttachPartition,
+    detach_partition = c.AT_DetachPartition,
+    detach_partition_finalize = c.AT_DetachPartitionFinalize,
+    add_identity = c.AT_AddIdentity,
+    set_identity = c.AT_SetIdentity,
+    drop_identity = c.AT_DropIdentity,
+    re_add_statistics = c.AT_ReAddStatistics,
+    _,
+};
+
+/// A typed PostgreSQL `AlterTableCmd`. Its `definition()` is the raw
+/// subcommand payload; the typed accessors check its tag before casting.
+pub const AlterTableCmd = struct {
+    raw: *c.AlterTableCmd,
+    pub const node_tag: NodeTag = .alter_table_cmd;
+
+    /// The ALTER TABLE subcommand kind.
+    pub fn action(self: AlterTableCmd) AlterTableAction {
+        return @fromBackingInt(self.raw.subtype);
+    }
+
+    /// The column, constraint, trigger or other object name, or null when the
+    /// subcommand does not name one. Borrows the node.
+    pub fn name(self: AlterTableCmd) ?[]const u8 {
+        return spanText(self.raw.name);
+    }
+
+    /// The raw subcommand payload (`def`), or null.
+    pub fn definition(self: AlterTableCmd) ?Node {
+        return Node.fromC(self.raw.def);
+    }
+
+    /// The payload as a `ColumnDef` when it has that tag; otherwise null.
+    pub fn columnDef(self: AlterTableCmd) ?ColumnDef {
+        return castNode(ColumnDef, self.raw.def);
+    }
+
+    /// The payload as a `PartitionCmd` when it has that tag; otherwise null.
+    pub fn partition(self: AlterTableCmd) ?PartitionCmd {
+        return castNode(PartitionCmd, self.raw.def);
+    }
+
+    /// The payload as a `Constraint` when it has that tag; otherwise null.
+    pub fn constraint(self: AlterTableCmd) ?Constraint {
+        return castNode(Constraint, self.raw.def);
+    }
+
+    /// The parent relation of INHERIT or NO INHERIT, or null for other
+    /// subcommands.
+    pub fn parent(self: AlterTableCmd) ?RangeVar {
+        return castNode(RangeVar, self.raw.def);
+    }
+
+    /// True when the subcommand asked to skip a missing object.
+    pub fn missingOk(self: AlterTableCmd) bool {
+        return self.raw.missing_ok;
+    }
+
+    /// True when the subcommand asked to recurse.
+    pub fn recurse(self: AlterTableCmd) bool {
+        return self.raw.recurse;
+    }
+};
+
+/// A raw ALTER TABLE (or ALTER FOREIGN TABLE) statement. Its subcommands
+/// live in `commands()`.
+pub const AlterTableStmt = struct {
+    raw: *c.AlterTableStmt,
+    pub const node_tag: NodeTag = .alter_table;
+
+    /// The table being altered. Borrows the node.
+    pub fn relation(self: AlterTableStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+
+    /// The subcommands, checked as `AlterTableCmd` nodes.
+    pub fn commands(self: AlterTableStmt) err.Error!List(AlterTableCmd) {
+        return List(AlterTableCmd).init(@ptrCast(self.raw.cmds));
+    }
+
+    /// True for ALTER TABLE IF EXISTS.
+    pub fn missingOk(self: AlterTableStmt) bool {
+        return self.raw.missing_ok;
+    }
+};
+
+/// A raw CREATE INDEX statement, wrapped for its relation target and WITH
+/// options.
+pub const IndexStmt = struct {
+    raw: *c.IndexStmt,
+    pub const node_tag: NodeTag = .index;
+
+    /// The relation the index is built on. Borrows the node.
+    pub fn relation(self: IndexStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+
+    /// The WITH clause option list, checked as DefElems.
+    pub fn options(self: IndexStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw CREATE TRIGGER statement, wrapped for its relation target.
+pub const CreateTrigStmt = struct {
+    raw: *c.CreateTrigStmt,
+    pub const node_tag: NodeTag = .create_trig;
+
+    /// The relation the trigger fires on. Borrows the node.
+    pub fn relation(self: CreateTrigStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+};
+
+/// A raw CREATE POLICY statement, wrapped for its relation target.
+pub const CreatePolicyStmt = struct {
+    raw: *c.CreatePolicyStmt,
+    pub const node_tag: NodeTag = .create_policy;
+
+    /// The table the policy applies to (`table`). Borrows the node.
+    pub fn relation(self: CreatePolicyStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.table);
+    }
+};
+
+/// A raw ALTER POLICY statement, wrapped for its relation target.
+pub const AlterPolicyStmt = struct {
+    raw: *c.AlterPolicyStmt,
+    pub const node_tag: NodeTag = .alter_policy;
+
+    /// The table the policy applies to (`table`). Borrows the node.
+    pub fn relation(self: AlterPolicyStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.table);
     }
 };
 
@@ -1098,7 +1651,7 @@ pub const CreateExtensionStmt = struct {
 
     /// The extension name.
     pub fn extensionName(self: CreateExtensionStmt) err.Error![]const u8 {
-        return requiredString(self.raw.extname, "CREATE EXTENSION has no extension name");
+        return requiredText(self.raw.extname, "CREATE EXTENSION has no extension name");
     }
 
     /// True when IF NOT EXISTS was written.
@@ -1119,7 +1672,7 @@ pub const AlterExtensionStmt = struct {
 
     /// The extension name.
     pub fn extensionName(self: AlterExtensionStmt) err.Error![]const u8 {
-        return requiredString(self.raw.extname, "ALTER EXTENSION has no extension name");
+        return requiredText(self.raw.extname, "ALTER EXTENSION has no extension name");
     }
 
     /// The UPDATE options: `new_version`.
@@ -1135,7 +1688,7 @@ pub const AlterExtensionContentsStmt = struct {
 
     /// The extension name.
     pub fn extensionName(self: AlterExtensionContentsStmt) err.Error![]const u8 {
-        return requiredString(self.raw.extname, "ALTER EXTENSION has no extension name");
+        return requiredText(self.raw.extname, "ALTER EXTENSION has no extension name");
     }
 
     /// The ADD or DROP action.
@@ -1176,7 +1729,7 @@ pub const AlterOwnerStmt = struct {
             "ALTER OWNER has no owner",
             .{},
         );
-        return castNode(RoleSpec, .{ .raw = @ptrCast(owner) });
+        return requireNode(RoleSpec, .{ .raw = @ptrCast(owner) });
     }
 };
 
@@ -1197,7 +1750,7 @@ pub const AlterObjectSchemaStmt = struct {
 
     /// The target schema name.
     pub fn newSchema(self: AlterObjectSchemaStmt) err.Error![]const u8 {
-        return requiredString(self.raw.newschema, "ALTER SET SCHEMA has no schema name");
+        return requiredText(self.raw.newschema, "ALTER SET SCHEMA has no schema name");
     }
 
     /// True when IF EXISTS was written.
