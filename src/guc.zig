@@ -439,6 +439,17 @@ pub const Scope = struct {
         c.AtEOXact_GUC(false, nest_level);
     }
 
+    /// End this level as a successful Postgres function call. Restore saved
+    /// overrides, but let ordinary SET and SET LOCAL follow transaction rules.
+    /// This does not commit a transaction. Keep defer scope.end() for errors.
+    pub fn finish(self: *Scope) err.Error!void {
+        if (self.level == 0) return;
+        const level = self.level;
+        self.level = 0;
+        // On ERROR, the enclosing transaction abort unwinds outstanding levels.
+        try guard.call(c.AtEOXact_GUC, .{ true, level });
+    }
+
     /// Override an existing PostgreSQL setting for the rest of this scope.
     ///
     /// `T` is `bool`, `i32`, `f64`, or `[]const u8`. Numeric values use the

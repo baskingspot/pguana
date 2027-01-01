@@ -126,6 +126,7 @@ pub const tests = pguana.tests(.{
         pguana.case("set changes guc values", testSet, .{}),
         pguana.case("reads typed existing settings", testReadSettings, .{}),
         pguana.case("nested work_mem scopes restore", testWorkMemScopes, .{}),
+        pguana.case("finish preserves SQL changes but restores overrides", testFinish, .{}),
         pguana.case("superuser scope matches SET", testSuperuser, .{}),
         pguana.case("scoped search_path resolves and restores", testSearchPathScopes, .{}),
         pguana.case("scope restores on unexpected error", testUnexpectedErrorRestores, .{}),
@@ -352,4 +353,21 @@ fn testUnknownScopedSetting() !void {
     var scope: pguana.GucScope = .init();
     defer scope.end();
     try scope.set(i32, "no_such_setting", 1024);
+}
+
+fn testFinish() !void {
+    const before = try pguana.guc.get(bool, "enable_sort");
+    var outer: pguana.GucScope = .init();
+    defer outer.end();
+    try outer.set(i32, "statement_timeout", 0);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var inner: pguana.GucScope = .init();
+    defer inner.end();
+    try inner.set(bool, "enable_sort", !before);
+    _ = try conn.exec("SET LOCAL statement_timeout = '42s'", .{});
+    try testing.expectEqual(!before, try pguana.guc.get(bool, "enable_sort"));
+    try inner.finish();
+    try testing.expectEqual(before, try pguana.guc.get(bool, "enable_sort"));
+    try testing.expectEqual(42000, try pguana.guc.get(i32, "statement_timeout"));
 }

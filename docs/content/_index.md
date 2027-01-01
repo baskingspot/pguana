@@ -698,7 +698,9 @@ try scope.set(i32, "work_mem", 8192);
 try scope.set([]const u8, "search_path", "pg_catalog");
 ```
 
-Use a scope inside a transaction. End nested scopes in reverse order. Each scope restores **all** settings changed at its Postgres nest level, even changes from SQL. A subtransaction rollback leaves overrides from the outer scope intact.
+Use a scope inside a transaction. End nested scopes in reverse order. `scope.end()` restores **all** settings changed at its Postgres nest level, even changes from SQL. A subtransaction rollback leaves overrides from the outer scope intact.
+
+If a callback must preserve ordinary SQL changes, call `try scope.finish()` on success. Keep `defer scope.end()` for early returns. `finish()` restores saved overrides. Postgres applies its normal transaction rules to `SET` and `SET LOCAL`. Neither method commits the transaction.
 
 Postgres checks privileges as it does for `SET`. It accepts unknown dotted names as custom placeholders. See [examples/gucs](https://github.com/baskingspot/pguana/tree/main/examples/gucs) for nested scopes and rollback.
 
