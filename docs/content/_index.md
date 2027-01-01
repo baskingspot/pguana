@@ -997,6 +997,8 @@ Raw CREATE TABLE and ALTER TABLE nodes expose typed borrowed views without runni
 
 `AlterTableStmt.relation()` names the altered table and `commands()` returns the checked list of `AlterTableCmd`s. `AlterTableCmd.action()` is a non-exhaustive `AlterTableAction`; `name()` returns the column or object name when present; `definition()` is the raw payload, with checked `columnDef()`, `partition()`, `constraint()`, and `parent()` casts for the subcommands that carry them. ATTACH and DETACH PARTITION carry a `PartitionCmd` from `partition()` with `relation()`, `bound()`, and `concurrent()`. ALTER COLUMN TYPE carries a `ColumnDef` whose `typeName()` and `rawDefault()` are the new type and USING expression.
 
+`try alter.resolveUsing(index)` analyzes a copy of an `ALTER COLUMN TYPE ... USING` expression against the original table. The index counts all subcommands from zero. An absent clause or index returns null without a table lookup. Postgres retains the statement lock until transaction end. The expression type precedes conversion to the target type. Analysis can call type input functions.
+
 The same `relation()` method gives the table target across `CreateStmt`, `AlterTableStmt`, `IndexStmt`, `CreateTrigStmt`, `CreatePolicyStmt`, and `AlterPolicyStmt`; `TableLikeClause.relation()` and `PartitionCmd.relation()` name their referenced relation. A malformed raw node without a target raises `internal_error`; list and payload accessors that check tags raise `internal_error` on a mismatch. Everything borrows the parse tree or the current memory context. The [Parser example](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig) builds `ddl_target(sql)` and `table_columns(sql)` on these views.
 
 ```zig

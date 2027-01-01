@@ -1027,6 +1027,7 @@ pub const ExecuteStmt = struct {
 const ExpressionContext = union(enum) {
     execute_parameter,
     copy_where: *c.RangeVar,
+    alter_using: AlterTableStmt,
 };
 
 fn resolveExpression(node: Node, context: ExpressionContext) err.Error!Expression {
@@ -1039,6 +1040,22 @@ fn resolveExpression(node: Node, context: ExpressionContext) err.Error!Expressio
         .execute_parameter => try guard.call(c.transformExpr, .{
             state, raw, c.EXPR_KIND_EXECUTE_PARAMETER,
         }),
+        .alter_using => |stmt| blk: {
+            // transformAlterTableStmt registers an already locked relation
+            // with AccessShareLock in the RTE, regardless of the actual lock.
+            const mode = try stmt.lockMode();
+            const target = try stmt.relation();
+            const rel = try guard.call(c.table_openrv, .{ target.raw, @backingInt(mode) });
+            const item = try guard.call(c.addRangeTableEntryForRelation, .{
+                state, rel, c.AccessShareLock, null, false, true,
+            });
+            try guard.call(c.addNSItemToQuery, .{ state, item, false, true, true });
+            const expr = try guard.call(c.transformExpr, .{
+                state, raw, c.EXPR_KIND_ALTER_COL_TRANSFORM,
+            });
+            try guard.call(c.table_close, .{ rel, c.NoLock });
+            break :blk expr;
+        },
         .copy_where => |target| blk: {
             // Follow DoCopy through collation assignment, before planning
             // or constant folding. Keep the relation lock until xact end.
@@ -1795,6 +1812,18 @@ pub const AlterTableStmt = struct {
     /// The subcommands, checked as `AlterTableCmd` nodes.
     pub fn commands(self: AlterTableStmt) err.Error!List(AlterTableCmd) {
         return List(AlterTableCmd).init(@ptrCast(self.raw.cmds));
+    }
+
+    /// Analyze a copy of the USING clause at a zero-based subcommand index.
+    /// Return null for an absent clause or index. Keep the statement's table
+    /// lock until transaction end. The result precedes target type coercion.
+    pub fn resolveUsing(self: AlterTableStmt, index: usize) err.Error!?Expression {
+        const cmd = (try self.commands()).get(index) orelse return null;
+        if (cmd.action() != .alter_column_type) return null;
+        const column = cmd.columnDef() orelse return null;
+        const raw = column.rawDefault() orelse return null;
+        const expr = try resolveExpression(raw, .{ .alter_using = self });
+        return expr;
     }
 
     /// True for ALTER TABLE IF EXISTS.

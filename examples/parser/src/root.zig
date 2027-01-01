@@ -542,6 +542,7 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects LIKE, inheritance and partition keys", testTableRelations, .{}),
         pguana.case("inspects partition bounds", testPartitionBounds, .{}),
         pguana.case("inspects ALTER TABLE subcommands", testAlterTable, .{}),
+        pguana.case("resolves USING before type coercion", testAlterUsing, .{}),
         pguana.case("finds relation targets across table DDL", testDdlTargets, .{}),
         pguana.case("runs the public table DDL helpers", testDdlHelpers, .{}),
         pguana.case("inspects CREATE PUBLICATION", testCreatePublication, .{}),
@@ -1367,6 +1368,28 @@ fn testPartitionBounds() !void {
     try testing.expect((try default_bound.upperDatums()).isEmpty());
     try testing.expect(default_bound.modulus() == null);
     try testing.expect(default_bound.remainder() == null);
+}
+
+fn testAlterUsing() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE measurements (label text)", .{});
+    const node = try statement(
+        "ALTER TABLE measurements ADD COLUMN note text DEFAULT 'none', " ++
+            "ALTER COLUMN label TYPE bigint USING length(label)",
+    );
+    const stmt = node.cast(pguana.AlterTableStmt).?;
+    try testing.expect(try stmt.resolveUsing(0) == null);
+    try testing.expect(try stmt.resolveUsing(2) == null);
+    for (0..2) |_| {
+        const expr = (try stmt.resolveUsing(1)).?;
+        try testing.expect(try expr.typeOid() == .int4);
+        var count: Count = .{};
+        try testing.expect(!try expr.walk(&count));
+        try testing.expectEqual(1, count.calls);
+    }
+    const plain = try statement("ALTER TABLE absent ALTER COLUMN id TYPE bigint");
+    try testing.expect(try plain.cast(pguana.AlterTableStmt).?.resolveUsing(0) == null);
 }
 
 fn testAlterTable() !void {
