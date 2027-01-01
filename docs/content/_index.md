@@ -56,16 +56,18 @@ zig fetch --save git+https://github.com/baskingspot/pguana
 zig build run -- -c "SELECT greet('Zig')"
 ```
 
-Expect `Hello, Zig!`. The development server loads the extension from `zig-out` and keeps its data in `.pguana`. It needs no write access to the Postgres installation.
+With an empty global cache, Zig compiles its build runner during `zig fetch`. This first step can take a minute.
+
+The query returns `Hello, Zig!`. The development server loads the extension from `zig-out` and keeps its data in `.pguana`. It needs no write access to the Postgres installation.
 
 ```sh
-zig build test   # run the starter test in a fresh Postgres cluster
+zig build test   # test the formatter locally and greet in a fresh Postgres cluster
 zig build stop   # stop the development server
 ```
 
 ## Import it
 
-The starter includes the project files. To set up a project by hand instead, run these commands in an empty directory named `greeting`:
+The starter moves the formatter into `greetWith` so the same code can use two allocators. The host test passes `std.testing.allocator`. Inside Postgres, `greet` passes `pguana.allocator`. To set up a project by hand instead, run these commands in an empty directory named `greeting`:
 
 ```sh
 zig init -m

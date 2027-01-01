@@ -12,8 +12,8 @@ pub const extension = pguana.extension(.{
     },
 });
 
-fn greetWith(allocator: Allocator, name: []const u8) ![]const u8 {
-    return allocator.print("Hello, {s}!", .{name});
+fn greetWith(gpa: Allocator, name: []const u8) ![]const u8 {
+    return gpa.print("Hello, {s}!", .{name});
 }
 
 fn greet(name: []const u8) ![]const u8 {
