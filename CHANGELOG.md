@@ -11,6 +11,7 @@ All notable changes to pguana are recorded here. The format follows
 
 ### Added
 
+- Catalog access: root types `pguana.SysCache`, `pguana.SysCacheTuple`, `pguana.Relation`, `pguana.LockMode`, `pguana.Scan`, and `pguana.Tuple`, with `pguana.catalog.lookup` for typed syscache lookup and release, relation open/close, and catalog scans with typed column decoding. `examples/catalog` covers all three.
 - `pguana.err.current().sqlstate` returns `?SqlState`. Compare it with `.unique_violation` or use `pguana.err.consume(e, .unique_violation)` to match and clear a recoverable error.
 
 - `pguana.TypeOid`, named built-in PostgreSQL type OIDs (including `event_trigger`) with `toOid()`/`fromOid()` conversion to the general `pguana.Oid`; `Oid` keeps `.value` and gains `Oid.invalid` and `isValid()`. Custom type OIDs round-trip through SQL and SPI. `AnyElement.typeOid()`, `AnyArray.elementOid()` and `logical.Relation.columnType()` return `TypeOid`. `FnCall.collation()` returns `Oid`.

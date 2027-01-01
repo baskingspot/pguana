@@ -86,6 +86,13 @@ pub const nodes = @import("nodes.zig");
 pub const parse = @import("parse.zig");
 pub const List = nodes.List;
 pub const NodeTag = nodes.NodeTag;
+pub const catalog = @import("catalog.zig");
+pub const Relation = catalog.Relation;
+pub const LockMode = catalog.LockMode;
+pub const Scan = catalog.Scan;
+pub const Tuple = catalog.Tuple;
+pub const SysCache = catalog.SysCache;
+pub const SysCacheTuple = catalog.SysCacheTuple;
 
 // SPI.
 pub const spi = @import("spi.zig");
@@ -118,4 +125,5 @@ test {
     _ = @import("parse.zig");
     _ = @import("role.zig");
     _ = @import("oid.zig");
+    _ = @import("catalog.zig");
 }
