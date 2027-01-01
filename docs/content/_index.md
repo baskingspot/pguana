@@ -680,13 +680,14 @@ pub const extension = pguana.extension(.{
 });
 
 fn currentMode() Mode {
+    if (!enabled_guc.get()) return .off;
     return mode_guc.get();
 }
 ```
 
-`boolean`, `integer`, `real`, `string`, and `enumType` share `.name`, `.short`, `.long` (default empty), `.context` (default `.userset`; also `.internal`, `.postmaster`, `.sighup`, `.su_backend`, `.backend`, `.suset`), and `.flags` (raw PostgreSQL `GUC_*` bits, default `0`). `integer` and `real` require `.min` and `.max`; `string` defaults to empty and returns a borrowed slice from `get()`; `enumType` uses the enum tag names as the SQL setting values. Names follow PostgreSQL syntax: a segment that is a keyword such as `limit` or `verbose` needs quoting in `SET` (`SET myext."limit" = 10`). For a custom check, assign, or show hook, use `pguana.c.DefineCustom*Variable` directly.
+`boolean`, `integer`, `real`, `string`, and `enumType` share `.name`, `.short`, `.long` (default empty), `.context` (default `.userset`; also `.internal`, `.postmaster`, `.sighup`, `.su_backend`, `.backend`, `.suset`), and `.flags` (raw PostgreSQL `GUC_*` bits, default `0`). `integer` and `real` require `.min` and `.max`; `string` defaults to empty and returns a borrowed slice from `get()`; `enumType` uses the enum tag names as the SQL setting values. Names follow PostgreSQL syntax: a segment that is a keyword such as `limit` or `verbose` needs quoting in `SET` (`SET myext."limit" = 10`). The typed declarations do not support custom check, assign or show hooks.
 
-`examples/gucs` declares one of each kind, reads them from a SQL function, and exercises both defaults and `SET`.
+`examples/gucs` declares one of each kind. Its tests check the SQL function result before and after `SET`. `SHOW` alone only proves that Postgres stored the value.
 
 ## Read and override existing settings
 
