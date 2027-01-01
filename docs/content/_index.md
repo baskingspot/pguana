@@ -1201,6 +1201,8 @@ fn firstCall(args: *const pguana.hooks.post_parse_analyze.Args) !?pguana.Oid {
 }
 ```
 
+A `SELECT` can contain a `DELETE` in a `WITH` clause. The hook reports the outer command. In the visitor, use `node.cast(pguana.Query)` and read each `query.commandType()` separately.
+
 Use `args.statement()` in a utility hook or `query.utility()` after analysis. Both return a borrowed `?pguana.Node`. For `EXPLAIN`, `CREATE TABLE AS` and `DECLARE CURSOR`, `node.innerStatement()` returns the enclosed statement. Check its tag before you treat it as an analyzed query.
 
 One SQL statement can trigger several callbacks. For `EXPLAIN CREATE TABLE AS SELECT`, Postgres invokes the analysis hook for `EXPLAIN`, `CREATE TABLE AS` and `SELECT`. If you follow `innerStatement()` each time, you visit the same `SELECT` three times.

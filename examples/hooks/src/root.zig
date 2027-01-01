@@ -195,6 +195,7 @@ pub const tests = pguana.tests(.{
         pguana.case("utility rewrite preserves original and explicit schema", testRewrite, .{}),
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
         pguana.case("walks nested queries and stops at a function", testWalk, .{}),
+        pguana.case("distinguishes a DELETE inside a SELECT", testCommands, .{}),
         pguana.case("propagates visitor errors", testWalkError, .{
             .expect_error = .{
                 .sqlstate = .invalid_parameter_value,
@@ -257,6 +258,8 @@ var probe: ?*Probe = null;
 const Probe = struct {
     callbacks: usize = 0,
     queries: usize = 0,
+    first_command: ?pguana.Command = null,
+    last_command: ?pguana.Command = null,
     functions: usize = 0,
     entries: usize = 0,
     relations: usize = 0,
@@ -274,7 +277,11 @@ const Probe = struct {
     mode: enum { all, first, fail } = .all,
 
     pub fn visit(self: *Probe, node: pguana.Node) pguana.Error!pguana.Visit {
-        if (node.is(pguana.Query)) self.queries += 1;
+        if (node.cast(pguana.Query)) |query| {
+            self.queries += 1;
+            if (self.first_command == null) self.first_command = query.commandType();
+            self.last_command = query.commandType();
+        }
         if (node.cast(pguana.RangeTableEntry)) |entry| {
             self.entries += 1;
             if (entry.kind() == .relation and node.relationId() != null) self.relations += 1;
@@ -333,6 +340,22 @@ fn testWalk() !void {
     _ = try conn.exec(sql, .{});
     try testing.expect(visitor.stopped);
     try testing.expectEqual(@as(usize, 1), visitor.functions);
+}
+
+fn testCommands() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var visitor: Probe = .{};
+    probe = &visitor;
+    defer probe = null;
+    _ = try conn.exec(
+        \\WITH removed AS (DELETE FROM hooks_items WHERE false RETURNING id)
+        \\SELECT id FROM removed
+    , .{});
+    try testing.expectEqual(1, visitor.callbacks);
+    try testing.expectEqual(2, visitor.queries);
+    try testing.expectEqual(pguana.Command.select, visitor.first_command);
+    try testing.expectEqual(pguana.Command.delete, visitor.last_command);
 }
 
 fn testExpressions() !void {

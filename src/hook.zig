@@ -202,8 +202,8 @@ pub const post_parse_analyze = struct {
 
         /// The analyzed query's statement kind, or null when there is no query.
         pub fn commandType(self: *const Args) ?Command {
-            if (self.query == null) return null;
-            return @fromBackingInt(self.query[0].commandType);
+            const query = self.analyzedQuery() orelse return null;
+            return query.commandType();
         }
 
         /// True when the analyzed query has a `WHERE` clause in its jointree.

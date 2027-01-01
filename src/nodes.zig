@@ -398,6 +398,11 @@ pub const Query = struct {
     raw: *c.Query,
     pub const node_tag: NodeTag = .query;
 
+    /// The command of this query, independent of any enclosing statement.
+    pub fn commandType(self: Query) Command {
+        return @fromBackingInt(self.raw.commandType);
+    }
+
     /// Borrow the utility statement, if present. Query.walk skips this subtree.
     pub fn utility(self: Query) ?Node {
         return Node.fromC(self.raw.utilityStmt);
