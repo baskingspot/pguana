@@ -50,12 +50,24 @@ Not implemented:
 
 ## Install
 
-Install Zig 0.17.1 and PostgreSQL 18 or 19 with the server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
+Start in an empty directory. Both options give you the same extension.
 
-Use `curl` and `tar` to unpack the starter in an empty directory:
+**With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 with server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
 
 ```sh
 curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
+```
+
+**With Nix**, the [baskingspot/nix](https://github.com/baskingspot/nix) shell provides Zig, PostgreSQL 18, `ziglint`, Shed and `just`.
+
+```sh
+nix flake init -t github:baskingspot/pguana
+nix develop              # or nix develop .#pg19 for PostgreSQL 19
+```
+
+**With either setup**, add pguana and run your first query:
+
+```sh
 zig fetch --save git+https://github.com/baskingspot/pguana
 zig build run -- -c "SELECT greet('Zig')"
 ```

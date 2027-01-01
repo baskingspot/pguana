@@ -11,6 +11,11 @@
   outputs =
     inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
+      flake.templates.default = {
+        path = ./starter;
+        description = "Write a PostgreSQL extension in Zig with pguana";
+      };
+
       # imports and inputsFrom below mirror each other. The toolchain is picked
       # once, from build.zig.zon: the floor names the release line, and the
       # newest patch in it is the compiler. A template is copied before `zig

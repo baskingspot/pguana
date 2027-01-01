@@ -46,12 +46,24 @@ The [API reference](api/) documents every symbol.
 
 ## Install
 
-Install Zig 0.17.1 and PostgreSQL 18 or 19 with the server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
+Start in an empty directory. Both options give you the same extension.
 
-Use `curl` and `tar` to unpack the starter in an empty directory:
+**With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 with server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
 
 ```sh
 curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
+```
+
+**With Nix**, the [baskingspot/nix](https://github.com/baskingspot/nix) shell provides Zig, PostgreSQL 18, `ziglint`, Shed and `just`.
+
+```sh
+nix flake init -t github:baskingspot/pguana
+nix develop              # or nix develop .#pg19 for PostgreSQL 19
+```
+
+**With either setup**, add pguana and run your first query:
+
+```sh
 zig fetch --save git+https://github.com/baskingspot/pguana
 zig build run -- -c "SELECT greet('Zig')"
 ```
@@ -63,6 +75,19 @@ The query returns `Hello, Zig!`. The development server loads the extension from
 ```sh
 zig build test   # test the formatter locally and greet in a fresh Postgres cluster
 zig build stop   # stop the development server
+```
+
+## Work in the Nix shell
+
+`flake.lock` pins the tools. `build.zig.zon` selects the Zig release line and records the pguana revision. If you use direnv, review `.envrc` and run `direnv allow` instead of `nix develop`.
+
+```sh
+just fmt                         # format the Zig files and justfile
+just lint                        # check the code and formatting
+just test                        # run the host and Postgres tests
+just ci                          # run lint and test
+just run -c "SELECT greet('Zig')"  # pass arguments to psql
+just stop                        # stop the development server
 ```
 
 ## Use a coding agent

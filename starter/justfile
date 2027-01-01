@@ -1,0 +1,22 @@
+set default-list
+set positional-arguments
+
+fmt:
+    ziglint fmt build.zig src
+    just --fmt
+
+lint:
+    ziglint build.zig src
+    ziglint fmt --check build.zig src
+    just --fmt --check
+
+test:
+    zig build test
+
+run *args:
+    zig build run -- "$@"
+
+stop:
+    zig build stop
+
+ci: lint test
