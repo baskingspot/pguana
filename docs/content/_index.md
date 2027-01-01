@@ -185,8 +185,8 @@ To change server settings, edit `postgresql.conf` in the project root. For examp
 Start with a SQL function, then try an extension that changes what Postgres does with a query.
 
 - [Hello](https://github.com/baskingspot/pguana/blob/main/examples/hello/src/root.zig): call a Zig function from SQL and test it inside Postgres.
-- [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
 - [Catalog](https://github.com/baskingspot/pguana/blob/main/examples/catalog/src/root.zig): open relations with lock modes, look up syscache entries, and scan catalog tuples.
+- [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements, inspect DDL targets and options, and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
 - [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas and relations, read the search path, quote identifiers, and inspect `RangeVar` nodes.
@@ -916,6 +916,10 @@ fn functionStrict(sql: []const u8) !?bool {
     return value;
 }
 ```
+
+`pguana.CreateExtensionStmt`, `pguana.AlterExtensionStmt`, and `pguana.AlterExtensionContentsStmt` inspect extension DDL. They expose `extensionName()`, `options()` as `StatementOptions`, `CreateExtensionStmt.ifNotExists()`, and for ADD/DROP `action()` (`.add` or `.drop`), `objectType()`, and `object()`. `pguana.AlterOwnerStmt` adds `newOwner()` returning a `pguana.RoleSpec` (`.kind()` is `.name`, `.current_role`, `.current_user`, `.session_user`, or `.public`, with `name()` for the explicit name); `pguana.AlterObjectSchemaStmt` adds `newSchema()` and `missingOk()`.
+
+`object()` returns a `pguana.ObjectRef`: a `pguana.ObjectType` kind and a typed `target`, both borrowed from the parse tree. `target` separates `.relation` (`RangeVar`), `.name` (a single or qualified `NameParts`), `.access_method` (an operator class or family and its `USING` method), `.type_name`, `.routine` (`ObjectWithArgs` with `name()`, `arguments()`, and `argumentsUnspecified()`), `.cast`, `.transform`, and `.large_object` (`Oid`). These wrappers read the parse tree only; they do not resolve catalog addresses. The [parser example](https://github.com/baskingspot/pguana/tree/main/examples/parser) turns them into a `ddl_event(sql)` table.
 
 For raw PostgreSQL calls that can change state, use a [subtransaction](#spi-and-transactions).
 

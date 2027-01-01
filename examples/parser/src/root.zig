@@ -35,6 +35,10 @@ pub const extension = pguana.extension(.{
             .args = .{"sql"},
             .volatility = .stable,
         }),
+        .ddl_event = pguana.function(ddlEvent, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
     },
 });
 
@@ -154,6 +158,160 @@ fn functionSupport(sql: []const u8) !?[]const u8 {
     return value;
 }
 
+const DdlEvent = struct {
+    statement: []const u8,
+    extension: ?[]const u8 = null,
+    action: ?[]const u8 = null,
+    object_type: ?[]const u8 = null,
+    target: ?[]const u8 = null,
+    owner: ?[]const u8 = null,
+    schema: ?[]const u8 = null,
+    version: ?[]const u8 = null,
+    if_not_exists: ?bool = null,
+    missing_ok: ?bool = null,
+};
+
+fn ddlEvent(sql: []const u8) !pguana.Table(DdlEvent) {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return .fromSlice(&.{});
+    const stmt = raw.stmt() orelse return .fromSlice(&.{});
+    const row = try describeDdlEvent(stmt) orelse return .fromSlice(&.{});
+    return .fromSlice(&.{row});
+}
+
+fn describeDdlEvent(stmt: pguana.Node) !?DdlEvent {
+    if (stmt.cast(pguana.CreateExtensionStmt)) |create| {
+        const options = try create.options();
+        return .{
+            .statement = "create_extension",
+            .extension = try create.extensionName(),
+            .schema = try optionString(options, "schema"),
+            .version = try optionString(options, "new_version"),
+            .if_not_exists = create.ifNotExists(),
+        };
+    }
+    if (stmt.cast(pguana.AlterExtensionStmt)) |alter| {
+        const options = try alter.options();
+        return .{
+            .statement = "alter_extension",
+            .extension = try alter.extensionName(),
+            .version = try optionString(options, "new_version"),
+        };
+    }
+    if (stmt.cast(pguana.AlterExtensionContentsStmt)) |contents| {
+        const object = try contents.object();
+        return .{
+            .statement = "alter_extension_contents",
+            .extension = try contents.extensionName(),
+            .action = @tagName(contents.action()),
+            .object_type = @tagName(object.kind),
+            .target = try objectText(object),
+        };
+    }
+    if (stmt.cast(pguana.AlterOwnerStmt)) |owner| {
+        const object = try owner.object();
+        return .{
+            .statement = "alter_owner",
+            .object_type = @tagName(object.kind),
+            .target = try objectText(object),
+            .owner = try roleSpecText(try owner.newOwner()),
+        };
+    }
+    if (stmt.cast(pguana.AlterObjectSchemaStmt)) |schema| {
+        const object = try schema.object();
+        return .{
+            .statement = "alter_set_schema",
+            .object_type = @tagName(object.kind),
+            .target = try objectText(object),
+            .schema = try schema.newSchema(),
+            .missing_ok = schema.missingOk(),
+        };
+    }
+    return null;
+}
+
+fn optionString(options: pguana.StatementOptions, name: []const u8) !?[]const u8 {
+    const option = try options.find(name) orelse return null;
+    const value = try option.string();
+    return value;
+}
+
+fn objectText(object: pguana.ObjectRef) ![]const u8 {
+    return switch (object.target) {
+        .relation => |relation| relationText(relation),
+        .name => |name| qualifiedText(name),
+        .access_method => |value| pguana.allocator.print(
+            "{s} USING {s}",
+            .{ try qualifiedText(value.name), value.method },
+        ),
+        .type_name => |value| typeNameText(value),
+        .routine => |value| routineText(value),
+        .cast => |value| pguana.allocator.print(
+            "CAST({s} AS {s})",
+            .{ try typeNameText(value.source), try typeNameText(value.target) },
+        ),
+        .transform => |value| pguana.allocator.print(
+            "FOR {s} LANGUAGE {s}",
+            .{ try typeNameText(value.type_name), value.language },
+        ),
+        .large_object => |value| pguana.allocator.print("{d}", .{value.value}),
+    };
+}
+
+fn typeNameText(value: pguana.TypeName) ![]const u8 {
+    return qualifiedText(try value.qualifiedName());
+}
+
+fn routineText(routine: pguana.ObjectWithArgs) ![]const u8 {
+    const name = try qualifiedText(try routine.name());
+    if (routine.argumentsUnspecified()) return name;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(pguana.allocator, name);
+    try out.append(pguana.allocator, '(');
+    const arguments = try routine.arguments();
+    var index: usize = 0;
+    while (index < arguments.len()) : (index += 1) {
+        if (index > 0) try out.appendSlice(pguana.allocator, ", ");
+        if (arguments.get(index)) |argument| {
+            try out.appendSlice(pguana.allocator, try typeNameText(argument));
+        } else {
+            try out.appendSlice(pguana.allocator, "NONE");
+        }
+    }
+    try out.append(pguana.allocator, ')');
+    return out.toOwnedSlice(pguana.allocator);
+}
+
+fn relationText(relation: pguana.RangeVar) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (relation.catalogName()) |catalog| {
+        try out.appendSlice(pguana.allocator, catalog);
+        try out.append(pguana.allocator, '.');
+    }
+    if (relation.schemaName()) |schema| {
+        try out.appendSlice(pguana.allocator, schema);
+        try out.append(pguana.allocator, '.');
+    }
+    try out.appendSlice(pguana.allocator, relation.relationName());
+    return out.toOwnedSlice(pguana.allocator);
+}
+
+fn roleSpecText(role: pguana.RoleSpec) ![]const u8 {
+    return switch (role.kind()) {
+        .name => role.name() orelse return error.MissingRoleName,
+        .current_role => "CURRENT_ROLE",
+        .current_user => "CURRENT_USER",
+        .session_user => "SESSION_USER",
+        .public => "PUBLIC",
+        else => return error.UnknownRoleSpec,
+    };
+}
+
+fn eventRow(sql: []const u8) !?DdlEvent {
+    var events = try ddlEvent(sql);
+    return events.next();
+}
+
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("resolves COPY WHERE against its target", testCopyWhere, .{}),
@@ -174,6 +332,11 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects COPY options", testCopyOptions, .{}),
         pguana.case("inspects CREATE and ALTER FUNCTION options", testFunctionOptions, .{}),
         pguana.case("reads type names, actions and namespaces", testDefElemSemantics, .{}),
+        pguana.case("inspects CREATE and ALTER EXTENSION", testExtensionStatements, .{}),
+        pguana.case("inspects ALTER EXTENSION ADD and DROP", testExtensionContents, .{}),
+        pguana.case("inspects ALTER OWNER targets and roles", testAlterOwner, .{}),
+        pguana.case("inspects ALTER SET SCHEMA targets", testAlterObjectSchema, .{}),
+        pguana.case("returns DDL events through SQL", testDdlEventSql, .{}),
         pguana.case("recovers an option type error", testOptionErrorRecovered, .{}),
         pguana.case("rejects a COPY option without a parameter", testCopyMissingParameter, .{
             .expect_error = .{
@@ -425,6 +588,324 @@ fn testDefElemSemantics() !void {
     try testing.expectEqualStrings("toast", toast.namespace().?);
     try testing.expectEqualStrings("autovacuum_enabled", try toast.name());
     try testing.expect(!try toast.boolean());
+}
+
+fn expectNameParts(name: pguana.NameParts, expected: []const []const u8) !void {
+    try testing.expectEqual(expected.len, name.len());
+    for (expected, 0..) |part, index| {
+        try testing.expectEqualStrings(part, name.get(index).?);
+    }
+    try testing.expect(name.get(expected.len) == null);
+}
+
+fn expectTypeName(value: pguana.TypeName, expected: []const u8) !void {
+    try testing.expectEqualStrings(expected, try typeNameText(value));
+}
+
+fn expectRelation(object: pguana.ObjectRef, schema: []const u8, name: []const u8) !void {
+    const relation = switch (object.target) {
+        .relation => |value| value,
+        else => return error.ExpectedRelation,
+    };
+    try testing.expectEqualStrings(schema, relation.schemaName().?);
+    try testing.expectEqualStrings(name, relation.relationName());
+}
+
+fn testExtensionStatements() !void {
+    const create = (try statement(
+        "CREATE EXTENSION IF NOT EXISTS demo WITH SCHEMA public VERSION '1.2' CASCADE",
+    )).cast(pguana.CreateExtensionStmt) orelse return error.ExpectedCreateExtension;
+    try testing.expectEqualStrings("demo", try create.extensionName());
+    try testing.expect(create.ifNotExists());
+    const options = try create.options();
+    try testing.expectEqual(@as(usize, 3), options.len());
+    try testing.expectEqualStrings("public", try (try options.find("schema")).?.string());
+    try testing.expectEqualStrings("1.2", try (try options.find("new_version")).?.string());
+    try testing.expect(try (try options.find("cascade")).?.boolean());
+
+    const plain = (try statement("CREATE EXTENSION demo")).cast(pguana.CreateExtensionStmt) orelse
+        return error.ExpectedCreateExtension;
+    try testing.expect(!plain.ifNotExists());
+    try testing.expect((try plain.options()).isEmpty());
+
+    const alter = (try statement("ALTER EXTENSION demo UPDATE TO '2.0'"))
+        .cast(pguana.AlterExtensionStmt) orelse return error.ExpectedAlterExtension;
+    try testing.expectEqualStrings("demo", try alter.extensionName());
+    const update = try alter.options();
+    try testing.expectEqualStrings("2.0", try (try update.find("new_version")).?.string());
+
+    const row = (try eventRow(
+        "CREATE EXTENSION IF NOT EXISTS demo WITH SCHEMA public VERSION '1.2'",
+    )).?;
+    try testing.expectEqualStrings("create_extension", row.statement);
+    try testing.expectEqualStrings("demo", row.extension.?);
+    try testing.expectEqualStrings("public", row.schema.?);
+    try testing.expectEqualStrings("1.2", row.version.?);
+    try testing.expect(row.if_not_exists.?);
+    const update_row = (try eventRow("ALTER EXTENSION demo UPDATE TO '2.0'")).?;
+    try testing.expectEqualStrings("alter_extension", update_row.statement);
+    try testing.expectEqualStrings("2.0", update_row.version.?);
+    try testing.expect((try eventRow("SELECT 1")) == null);
+}
+
+fn testExtensionContents() !void {
+    const add = (try statement("ALTER EXTENSION demo ADD TABLE public.events"))
+        .cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    try testing.expectEqualStrings("demo", try add.extensionName());
+    try testing.expect(add.action() == .add);
+    try testing.expect(add.objectType() == .table);
+    const table = try add.object();
+    try testing.expect(table.kind == .table);
+    try expectNameParts(table.target.name, &.{ "public", "events" });
+
+    const drop = (try statement(
+        "ALTER EXTENSION demo DROP FUNCTION public.demo_fn(int4, text)",
+    )).cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    try testing.expect(drop.action() == .drop);
+    try testing.expect(drop.objectType() == .function);
+    const function = try drop.object();
+    try testing.expect(function.kind == .function);
+    try expectNameParts(try function.target.routine.name(), &.{ "public", "demo_fn" });
+    const arguments = try function.target.routine.arguments();
+    try testing.expectEqual(@as(usize, 2), arguments.len());
+    try expectTypeName(arguments.get(0).?, "int4");
+    try expectTypeName(arguments.get(1).?, "text");
+    try testing.expect(!function.target.routine.argumentsUnspecified());
+
+    const operator = (try statement("ALTER EXTENSION demo ADD OPERATOR && (int4, NONE)"))
+        .cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const call = try operator.object();
+    try testing.expect(call.kind == .operator);
+    try expectNameParts(try call.target.routine.name(), &.{"&&"});
+    const operands = try call.target.routine.arguments();
+    try testing.expectEqual(@as(usize, 2), operands.len());
+    try expectTypeName(operands.get(0).?, "int4");
+    try testing.expect(operands.get(1) == null);
+
+    const type_stmt = (try statement("ALTER EXTENSION demo ADD TYPE public.mood"))
+        .cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const type_ref = try type_stmt.object();
+    try testing.expect(type_ref.kind == .type);
+    try expectTypeName(type_ref.target.type_name, "public.mood");
+
+    const cast = (try statement("ALTER EXTENSION demo ADD CAST (int4 AS text)"))
+        .cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const cast_ref = try cast.object();
+    try testing.expect(cast_ref.kind == .cast);
+    try expectTypeName(cast_ref.target.cast.source, "int4");
+    try expectTypeName(cast_ref.target.cast.target, "text");
+
+    const transform = (try statement(
+        "ALTER EXTENSION demo ADD TRANSFORM FOR public.mood LANGUAGE plpgsql",
+    )).cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const transform_ref = try transform.object();
+    try testing.expect(transform_ref.kind == .transform);
+    try expectTypeName(transform_ref.target.transform.type_name, "public.mood");
+    try testing.expectEqualStrings("plpgsql", transform_ref.target.transform.language);
+
+    const opclass = (try statement(
+        "ALTER EXTENSION demo ADD OPERATOR CLASS public.demo_ops USING btree",
+    )).cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const opclass_ref = try opclass.object();
+    try testing.expect(opclass_ref.kind == .opclass);
+    try testing.expectEqualStrings("btree", opclass_ref.target.access_method.method);
+    try expectNameParts(opclass_ref.target.access_method.name, &.{ "public", "demo_ops" });
+
+    const opfamily = (try statement(
+        "ALTER EXTENSION demo DROP OPERATOR FAMILY demo_family USING hash",
+    )).cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const opfamily_ref = try opfamily.object();
+    try testing.expect(opfamily_ref.kind == .opfamily);
+    try testing.expectEqualStrings("hash", opfamily_ref.target.access_method.method);
+    try expectNameParts(opfamily_ref.target.access_method.name, &.{"demo_family"});
+
+    const schema = (try statement("ALTER EXTENSION demo ADD SCHEMA demo_schema"))
+        .cast(pguana.AlterExtensionContentsStmt) orelse return error.ExpectedExtensionContents;
+    const schema_ref = try schema.object();
+    try testing.expect(schema_ref.kind == .schema);
+    try expectNameParts(schema_ref.target.name, &.{"demo_schema"});
+
+    const row = (try eventRow("ALTER EXTENSION demo ADD TABLE public.events")).?;
+    try testing.expectEqualStrings("alter_extension_contents", row.statement);
+    try testing.expectEqualStrings("add", row.action.?);
+    try testing.expectEqualStrings("table", row.object_type.?);
+    try testing.expectEqualStrings("public.events", row.target.?);
+}
+
+fn testAlterOwner() !void {
+    const function = (try statement("ALTER FUNCTION public.demo_fn(int4) OWNER TO CURRENT_USER"))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    try testing.expect(function.objectType() == .function);
+    const function_ref = try function.object();
+    try testing.expect(function_ref.kind == .function);
+    try expectNameParts(try function_ref.target.routine.name(), &.{ "public", "demo_fn" });
+    try expectTypeName((try function_ref.target.routine.arguments()).get(0).?, "int4");
+    const current = try function.newOwner();
+    try testing.expect(current.kind() == .current_user);
+    try testing.expect(current.name() == null);
+    try testing.expect(current.location() >= 0);
+
+    const schema = (try statement("ALTER SCHEMA demo OWNER TO \"Alice\""))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    const schema_ref = try schema.object();
+    try testing.expect(schema_ref.kind == .schema);
+    try expectNameParts(schema_ref.target.name, &.{"demo"});
+    const alice = try schema.newOwner();
+    try testing.expect(alice.kind() == .name);
+    try testing.expectEqualStrings("Alice", alice.name().?);
+
+    const type_stmt = (try statement("ALTER TYPE public.mood OWNER TO CURRENT_ROLE"))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    const type_ref = try type_stmt.object();
+    try testing.expect(type_ref.kind == .type);
+    try expectNameParts(type_ref.target.name, &.{ "public", "mood" });
+    try testing.expect((try type_stmt.newOwner()).kind() == .current_role);
+
+    const opclass = (try statement(
+        "ALTER OPERATOR CLASS public.demo_ops USING btree OWNER TO SESSION_USER",
+    )).cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    const opclass_ref = try opclass.object();
+    try testing.expect(opclass_ref.kind == .opclass);
+    try testing.expectEqualStrings("btree", opclass_ref.target.access_method.method);
+    try expectNameParts(opclass_ref.target.access_method.name, &.{ "public", "demo_ops" });
+    try testing.expect((try opclass.newOwner()).kind() == .session_user);
+
+    const database = (try statement("ALTER DATABASE demo OWNER TO PUBLIC"))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    const database_ref = try database.object();
+    try testing.expect(database_ref.kind == .database);
+    try expectNameParts(database_ref.target.name, &.{"demo"});
+    try testing.expect((try database.newOwner()).kind() == .public);
+
+    const large = (try statement("ALTER LARGE OBJECT 12345 OWNER TO bob"))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    const large_ref = try large.object();
+    try testing.expect(large_ref.kind == .large_object);
+    try testing.expectEqual(@as(u32, 12345), large_ref.target.large_object.value);
+    const bob = try large.newOwner();
+    try testing.expect(bob.kind() == .name);
+    try testing.expectEqualStrings("bob", bob.name().?);
+
+    const big = (try statement("ALTER LARGE OBJECT 3000000000 OWNER TO bob"))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    try testing.expectEqual(@as(u32, 3000000000), (try big.object()).target.large_object.value);
+
+    const unspecified = (try statement("ALTER FUNCTION demo_fn OWNER TO bob"))
+        .cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    const unspecified_ref = try unspecified.object();
+    try testing.expect(unspecified_ref.target.routine.argumentsUnspecified());
+    try testing.expect((try unspecified_ref.target.routine.arguments()).isEmpty());
+    try expectNameParts(try unspecified_ref.target.routine.name(), &.{"demo_fn"});
+
+    const row = (try eventRow("ALTER SCHEMA demo OWNER TO CURRENT_USER")).?;
+    try testing.expectEqualStrings("alter_owner", row.statement);
+    try testing.expectEqualStrings("schema", row.object_type.?);
+    try testing.expectEqualStrings("demo", row.target.?);
+    try testing.expectEqualStrings("CURRENT_USER", row.owner.?);
+}
+
+fn testAlterObjectSchema() !void {
+    const relations = [_]struct {
+        sql: []const u8,
+        kind: pguana.ObjectType,
+        name: []const u8,
+    }{
+        .{
+            .sql = "ALTER TABLE public.events SET SCHEMA archive",
+            .kind = .table,
+            .name = "events",
+        },
+        .{
+            .sql = "ALTER VIEW public.events_view SET SCHEMA archive",
+            .kind = .view,
+            .name = "events_view",
+        },
+        .{
+            .sql = "ALTER SEQUENCE public.events_seq SET SCHEMA archive",
+            .kind = .sequence,
+            .name = "events_seq",
+        },
+        .{
+            .sql = "ALTER MATERIALIZED VIEW public.events_mat SET SCHEMA archive",
+            .kind = .matview,
+            .name = "events_mat",
+        },
+        .{
+            .sql = "ALTER FOREIGN TABLE public.events_ft SET SCHEMA archive",
+            .kind = .foreign_table,
+            .name = "events_ft",
+        },
+    };
+    for (relations) |case| {
+        const stmt = (try statement(case.sql)).cast(pguana.AlterObjectSchemaStmt) orelse
+            return error.ExpectedAlterSchema;
+        try testing.expect(stmt.objectType() == case.kind);
+        try expectRelation(try stmt.object(), "public", case.name);
+        try testing.expectEqualStrings("archive", try stmt.newSchema());
+        try testing.expect(!stmt.missingOk());
+    }
+
+    const exists = (try statement("ALTER TABLE IF EXISTS public.events SET SCHEMA archive"))
+        .cast(pguana.AlterObjectSchemaStmt) orelse return error.ExpectedAlterSchema;
+    try testing.expect(exists.missingOk());
+    try expectRelation(try exists.object(), "public", "events");
+
+    const function = (try statement(
+        "ALTER FUNCTION public.demo_fn(int4) SET SCHEMA archive",
+    )).cast(pguana.AlterObjectSchemaStmt) orelse return error.ExpectedAlterSchema;
+    try testing.expect(function.objectType() == .function);
+    const function_ref = try function.object();
+    try testing.expect(function_ref.kind == .function);
+    try expectNameParts(try function_ref.target.routine.name(), &.{ "public", "demo_fn" });
+    try expectTypeName((try function_ref.target.routine.arguments()).get(0).?, "int4");
+
+    const type_stmt = (try statement("ALTER TYPE public.mood SET SCHEMA archive"))
+        .cast(pguana.AlterObjectSchemaStmt) orelse return error.ExpectedAlterSchema;
+    const type_ref = try type_stmt.object();
+    try testing.expect(type_stmt.objectType() == .type);
+    try testing.expect(type_ref.kind == .type);
+    try expectNameParts(type_ref.target.name, &.{ "public", "mood" });
+
+    const extension_stmt = (try statement("ALTER EXTENSION demo SET SCHEMA archive"))
+        .cast(pguana.AlterObjectSchemaStmt) orelse return error.ExpectedAlterSchema;
+    const extension_ref = try extension_stmt.object();
+    try testing.expect(extension_ref.kind == .extension);
+    try expectNameParts(extension_ref.target.name, &.{"demo"});
+    try testing.expectEqualStrings("archive", try extension_stmt.newSchema());
+
+    const opclass = (try statement(
+        "ALTER OPERATOR CLASS public.demo_ops USING btree SET SCHEMA archive",
+    )).cast(pguana.AlterObjectSchemaStmt) orelse return error.ExpectedAlterSchema;
+    const opclass_ref = try opclass.object();
+    try testing.expect(opclass_ref.kind == .opclass);
+    try testing.expectEqualStrings("btree", opclass_ref.target.access_method.method);
+    try expectNameParts(opclass_ref.target.access_method.name, &.{ "public", "demo_ops" });
+
+    const row = (try eventRow("ALTER TABLE IF EXISTS public.events SET SCHEMA archive")).?;
+    try testing.expectEqualStrings("alter_set_schema", row.statement);
+    try testing.expectEqualStrings("table", row.object_type.?);
+    try testing.expectEqualStrings("public.events", row.target.?);
+    try testing.expectEqualStrings("archive", row.schema.?);
+    try testing.expect(row.missing_ok.?);
+}
+
+fn testDdlEventSql() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const target = (try conn.queryOne(
+        []const u8,
+        "SELECT target FROM ddl_event($1)",
+        .{"ALTER FUNCTION public.demo_fn(int4, text) OWNER TO CURRENT_USER"},
+    )).?;
+    try testing.expectEqualStrings("public.demo_fn(int4, text)", target);
+    const owner = (try conn.queryOne(
+        []const u8,
+        "SELECT owner FROM ddl_event($1)",
+        .{"ALTER FUNCTION public.demo_fn(int4, text) OWNER TO CURRENT_USER"},
+    )).?;
+    try testing.expectEqualStrings("CURRENT_USER", owner);
+    const rows = try conn.queryAs(DdlEvent, "SELECT * FROM ddl_event($1)", .{"SELECT 1"});
+    try testing.expectEqual(@as(usize, 0), rows.len);
 }
 
 fn testOptionErrorRecovered() !void {

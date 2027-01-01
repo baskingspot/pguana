@@ -9,6 +9,8 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
+const namespace = @import("namespace.zig");
+const RangeVar = namespace.RangeVar;
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
@@ -43,6 +45,10 @@ pub const NodeTag = enum(u32) {
     def_elem = c.T_DefElem,
     type_name = c.T_TypeName,
     string = c.T_String,
+    integer = c.T_Integer,
+    float = c.T_Float,
+    object_with_args = c.T_ObjectWithArgs,
+    role_spec = c.T_RoleSpec,
     range_table_entry = c.T_RangeTblEntry,
     range_table_permission_info = c.T_RTEPermissionInfo,
     range_var = c.T_RangeVar,
@@ -512,36 +518,74 @@ pub const DefElem = struct {
     }
 };
 
-/// A borrowed qualified name: PostgreSQL's list of String name parts.
+/// A borrowed name: PostgreSQL's String name parts, or one String node as a
+/// single part.
 pub const NameParts = struct {
     const Part = struct {
         raw: *c.String,
         pub const node_tag: NodeTag = .string;
     };
-    parts: List(Part),
+    const Source = union(enum) {
+        list: struct { parts: List(Part), start: usize },
+        single: Part,
+    };
+    source: Source,
 
     fn init(raw: ?*c.List) err.Error!NameParts {
-        const parts: List(Part) = try .init(raw);
-        for (0..parts.len()) |i| {
-            if (parts.get(i)) |part| {
-                if (part.raw.sval != null) continue;
-            }
+        return initList(raw, 0);
+    }
+
+    fn initString(raw: *c.String) err.Error!NameParts {
+        const part: Part = .{ .raw = raw };
+        if (stringPart(part) == null) {
             return err.raise(.internal_error, "missing name component", .{});
         }
-        return .{ .parts = parts };
+        return .{ .source = .{ .single = part } };
+    }
+
+    fn initList(raw: ?*c.List, start: usize) err.Error!NameParts {
+        const parts: List(Part) = try .init(raw);
+        if (start > parts.len()) {
+            return err.raise(.internal_error, "name list is shorter than its prefix", .{});
+        }
+        for (0..parts.len()) |i| {
+            const part = parts.get(i) orelse return err.raise(
+                .internal_error,
+                "missing name component",
+                .{},
+            );
+            if (stringPart(part) == null) {
+                return err.raise(.internal_error, "missing name component", .{});
+            }
+        }
+        return .{ .source = .{ .list = .{ .parts = parts, .start = start } } };
+    }
+
+    fn stringPart(part: Part) ?[]const u8 {
+        if (part.raw.sval == null) return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(part.raw.sval)));
     }
 
     pub fn len(self: NameParts) usize {
-        return self.parts.len();
+        return switch (self.source) {
+            .list => |value| value.parts.len() - value.start,
+            .single => 1,
+        };
     }
 
     pub fn isEmpty(self: NameParts) bool {
-        return self.parts.isEmpty();
+        return self.len() == 0;
     }
 
     pub fn get(self: NameParts, index: usize) ?[]const u8 {
-        const part = self.parts.get(index) orelse return null;
-        return std.mem.span(@as([*:0]const u8, @ptrCast(part.raw.sval)));
+        return switch (self.source) {
+            .list => |value| {
+                if (index >= self.len()) return null;
+                const part = value.parts.get(index + value.start) orelse return null;
+                return stringPart(part);
+            },
+            .single => |part| if (index == 0) stringPart(part) else null,
+        };
     }
 
     /// Iterate the name parts in written order, from left to right.
@@ -612,6 +656,284 @@ pub const StatementOptions = struct {
         return null;
     }
 };
+
+/// The kind of object named by PostgreSQL's `ObjectType` for DDL statements.
+/// Non-exhaustive: kinds added by a later server still decode.
+pub const ObjectType = enum(u32) {
+    access_method = c.OBJECT_ACCESS_METHOD,
+    aggregate = c.OBJECT_AGGREGATE,
+    amop = c.OBJECT_AMOP,
+    amproc = c.OBJECT_AMPROC,
+    attribute = c.OBJECT_ATTRIBUTE,
+    cast = c.OBJECT_CAST,
+    column = c.OBJECT_COLUMN,
+    collation = c.OBJECT_COLLATION,
+    conversion = c.OBJECT_CONVERSION,
+    database = c.OBJECT_DATABASE,
+    default = c.OBJECT_DEFAULT,
+    defacl = c.OBJECT_DEFACL,
+    domain = c.OBJECT_DOMAIN,
+    domconstraint = c.OBJECT_DOMCONSTRAINT,
+    event_trigger = c.OBJECT_EVENT_TRIGGER,
+    extension = c.OBJECT_EXTENSION,
+    fdw = c.OBJECT_FDW,
+    foreign_server = c.OBJECT_FOREIGN_SERVER,
+    foreign_table = c.OBJECT_FOREIGN_TABLE,
+    function = c.OBJECT_FUNCTION,
+    index = c.OBJECT_INDEX,
+    language = c.OBJECT_LANGUAGE,
+    large_object = c.OBJECT_LARGEOBJECT,
+    matview = c.OBJECT_MATVIEW,
+    opclass = c.OBJECT_OPCLASS,
+    operator = c.OBJECT_OPERATOR,
+    opfamily = c.OBJECT_OPFAMILY,
+    parameter_acl = c.OBJECT_PARAMETER_ACL,
+    policy = c.OBJECT_POLICY,
+    procedure = c.OBJECT_PROCEDURE,
+    publication = c.OBJECT_PUBLICATION,
+    publication_namespace = c.OBJECT_PUBLICATION_NAMESPACE,
+    publication_rel = c.OBJECT_PUBLICATION_REL,
+    role = c.OBJECT_ROLE,
+    routine = c.OBJECT_ROUTINE,
+    rule = c.OBJECT_RULE,
+    schema = c.OBJECT_SCHEMA,
+    sequence = c.OBJECT_SEQUENCE,
+    subscription = c.OBJECT_SUBSCRIPTION,
+    statistic_ext = c.OBJECT_STATISTIC_EXT,
+    tabconstraint = c.OBJECT_TABCONSTRAINT,
+    table = c.OBJECT_TABLE,
+    tablespace = c.OBJECT_TABLESPACE,
+    transform = c.OBJECT_TRANSFORM,
+    trigger = c.OBJECT_TRIGGER,
+    tsconfiguration = c.OBJECT_TSCONFIGURATION,
+    tsdictionary = c.OBJECT_TSDICTIONARY,
+    tsparser = c.OBJECT_TSPARSER,
+    tstemplate = c.OBJECT_TSTEMPLATE,
+    type = c.OBJECT_TYPE,
+    user_mapping = c.OBJECT_USER_MAPPING,
+    view = c.OBJECT_VIEW,
+    _,
+};
+
+/// A borrowed PostgreSQL `ObjectWithArgs`: a routine, aggregate or operator
+/// name with its argument types. It does not resolve the object.
+pub const ObjectWithArgs = struct {
+    raw: *c.ObjectWithArgs,
+    pub const node_tag: NodeTag = .object_with_args;
+
+    /// The possibly schema-qualified name.
+    pub fn name(self: ObjectWithArgs) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.objname));
+    }
+
+    /// The argument types. A unary operator's missing operand is a null entry.
+    pub fn arguments(self: ObjectWithArgs) err.Error!List(TypeName) {
+        return List(TypeName).init(@ptrCast(self.raw.objargs));
+    }
+
+    /// True when the SQL omitted the argument list.
+    pub fn argumentsUnspecified(self: ObjectWithArgs) bool {
+        return self.raw.args_unspecified;
+    }
+};
+
+/// A typed object target shared by DDL inspection: the `ObjectType` and the
+/// borrowed parse-tree reference. Postgres stores relation targets in
+/// `relation` and the rest in `object`; both are exposed here.
+pub const ObjectRef = struct {
+    kind: ObjectType,
+    target: Target,
+
+    pub const Target = union(enum) {
+        /// A RangeVar relation target.
+        relation: RangeVar,
+        /// A single name or a qualified name list.
+        name: NameParts,
+        /// An operator class or family with its USING access method.
+        access_method: AccessMethod,
+        /// A TYPE or DOMAIN reference stored as a TypeName.
+        type_name: TypeName,
+        /// A function, procedure, routine, aggregate or operator.
+        routine: ObjectWithArgs,
+        /// A CAST source and target type.
+        cast: Cast,
+        /// A TRANSFORM type and language.
+        transform: Transform,
+        /// An ALTER LARGE OBJECT numeric identifier.
+        large_object: types.Oid,
+    };
+
+    pub const AccessMethod = struct {
+        method: []const u8,
+        name: NameParts,
+    };
+
+    pub const Cast = struct {
+        source: TypeName,
+        target: TypeName,
+    };
+
+    pub const Transform = struct {
+        type_name: TypeName,
+        language: []const u8,
+    };
+
+    fn init(kind_raw: c.ObjectType, relation: ?*c.RangeVar, object: ?*c.Node) err.Error!ObjectRef {
+        const kind: ObjectType = @fromBackingInt(kind_raw);
+        if (relation) |raw| {
+            return .{ .kind = kind, .target = .{ .relation = try rangeVar(raw) } };
+        }
+        const raw = object orelse return err.raise(
+            .internal_error,
+            "DDL statement has no object reference",
+            .{},
+        );
+        return .{ .kind = kind, .target = try decodeTarget(kind, .{ .raw = @ptrCast(raw) }) };
+    }
+
+    fn decodeTarget(kind: ObjectType, node: Node) err.Error!Target {
+        return switch (node.tag()) {
+            .string => .{ .name = try NameParts.initString(@ptrCast(@alignCast(node.raw))) },
+            .type_name => .{ .type_name = try castNode(TypeName, node) },
+            .object_with_args => .{ .routine = try castNode(ObjectWithArgs, node) },
+            .range_var => .{ .relation = try castNode(RangeVar, node) },
+            .integer, .float => .{ .large_object = .{
+                .value = try guard.callRecoverable(c.oidparse, .{node.raw}),
+            } },
+            .list => return decodeList(kind, node),
+            else => return err.raise(.internal_error, "unsupported object reference node", .{}),
+        };
+    }
+
+    fn decodeList(kind: ObjectType, node: Node) err.Error!Target {
+        const list: List(Node) = try .init(@ptrCast(@alignCast(node.raw)));
+        return switch (kind) {
+            .cast => .{ .cast = try decodeCast(list) },
+            .transform => .{ .transform = try decodeTransform(list) },
+            .opclass, .opfamily => .{ .access_method = try decodeAccessMethod(list, node) },
+            else => .{ .name = try NameParts.init(@ptrCast(@alignCast(node.raw))) },
+        };
+    }
+
+    fn decodeCast(list: List(Node)) err.Error!Cast {
+        if (list.len() != 2) {
+            return err.raise(.internal_error, "CAST reference needs two type names", .{});
+        }
+        const source = list.get(0) orelse return err.raise(
+            .internal_error,
+            "CAST reference is missing its source type",
+            .{},
+        );
+        const target = list.get(1) orelse return err.raise(
+            .internal_error,
+            "CAST reference is missing its target type",
+            .{},
+        );
+        return .{
+            .source = try castNode(TypeName, source),
+            .target = try castNode(TypeName, target),
+        };
+    }
+
+    fn decodeTransform(list: List(Node)) err.Error!Transform {
+        if (list.len() != 2) {
+            return err.raise(.internal_error, "TRANSFORM reference needs a type and language", .{});
+        }
+        const type_node = list.get(0) orelse return err.raise(
+            .internal_error,
+            "TRANSFORM reference is missing its type",
+            .{},
+        );
+        const language_node = list.get(1) orelse return err.raise(
+            .internal_error,
+            "TRANSFORM reference is missing its language",
+            .{},
+        );
+        return .{
+            .type_name = try castNode(TypeName, type_node),
+            .language = try stringText(language_node),
+        };
+    }
+
+    fn decodeAccessMethod(list: List(Node), node: Node) err.Error!AccessMethod {
+        const first = list.get(0) orelse return err.raise(
+            .internal_error,
+            "operator class reference has no access method",
+            .{},
+        );
+        return .{
+            .method = try stringText(first),
+            .name = try NameParts.initList(@ptrCast(@alignCast(node.raw)), 1),
+        };
+    }
+};
+
+/// A borrowed `RoleSpec` from an ALTER ... OWNER TO clause. It names a role
+/// without resolving its OID.
+pub const RoleSpec = struct {
+    raw: *c.RoleSpec,
+    pub const node_tag: NodeTag = .role_spec;
+
+    pub const Kind = enum(u32) {
+        name = c.ROLESPEC_CSTRING,
+        current_role = c.ROLESPEC_CURRENT_ROLE,
+        current_user = c.ROLESPEC_CURRENT_USER,
+        session_user = c.ROLESPEC_SESSION_USER,
+        public = c.ROLESPEC_PUBLIC,
+        _,
+    };
+
+    pub fn kind(self: RoleSpec) Kind {
+        return @fromBackingInt(self.raw.roletype);
+    }
+
+    /// The explicit role name, or null for CURRENT_ROLE, CURRENT_USER,
+    /// SESSION_USER and PUBLIC.
+    pub fn name(self: RoleSpec) ?[]const u8 {
+        return borrowedString(self.raw.rolename);
+    }
+
+    /// Byte offset of the role in the SQL string, or -1 when unknown.
+    pub fn location(self: RoleSpec) i32 {
+        return self.raw.location;
+    }
+};
+
+fn castNode(comptime T: type, node: Node) err.Error!T {
+    return node.cast(T) orelse err.raise(
+        .internal_error,
+        "object reference has the wrong node kind",
+        .{},
+    );
+}
+
+fn rangeVar(raw: *c.RangeVar) err.Error!RangeVar {
+    return castNode(RangeVar, .{ .raw = @ptrCast(@alignCast(raw)) });
+}
+
+fn stringText(node: Node) err.Error![]const u8 {
+    if (node.tag() != .string) {
+        return err.raise(.internal_error, "object reference expects a string", .{});
+    }
+    const raw: *c.String = @ptrCast(@alignCast(node.raw));
+    return borrowedString(raw.sval) orelse return err.raise(
+        .internal_error,
+        "missing name component",
+        .{},
+    );
+}
+
+fn borrowedString(ptr: anytype) ?[]const u8 {
+    if (ptr == null) return null;
+    return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+}
+
+fn requiredString(ptr: anytype, message: []const u8) err.Error![]const u8 {
+    return borrowedString(ptr) orelse err.raise(.internal_error, message, .{});
+}
+
+/// The ALTER EXTENSION ADD or DROP action.
+pub const ExtensionAction = enum { add, drop };
 
 /// A raw EXECUTE statement. The arguments are raw expressions, not evaluated values.
 pub const ExecuteStmt = struct {
@@ -766,6 +1088,121 @@ pub const CreateStmt = struct {
     /// The WITH clause option list, checked as DefElems.
     pub fn options(self: CreateStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw CREATE EXTENSION statement.
+pub const CreateExtensionStmt = struct {
+    raw: *c.CreateExtensionStmt,
+    pub const node_tag: NodeTag = .create_extension;
+
+    /// The extension name.
+    pub fn extensionName(self: CreateExtensionStmt) err.Error![]const u8 {
+        return requiredString(self.raw.extname, "CREATE EXTENSION has no extension name");
+    }
+
+    /// True when IF NOT EXISTS was written.
+    pub fn ifNotExists(self: CreateExtensionStmt) bool {
+        return self.raw.if_not_exists;
+    }
+
+    /// The WITH options: `schema`, `new_version`, and `cascade`.
+    pub fn options(self: CreateExtensionStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw ALTER EXTENSION UPDATE statement.
+pub const AlterExtensionStmt = struct {
+    raw: *c.AlterExtensionStmt,
+    pub const node_tag: NodeTag = .alter_extension;
+
+    /// The extension name.
+    pub fn extensionName(self: AlterExtensionStmt) err.Error![]const u8 {
+        return requiredString(self.raw.extname, "ALTER EXTENSION has no extension name");
+    }
+
+    /// The UPDATE options: `new_version`.
+    pub fn options(self: AlterExtensionStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw ALTER EXTENSION ADD or DROP statement.
+pub const AlterExtensionContentsStmt = struct {
+    raw: *c.AlterExtensionContentsStmt,
+    pub const node_tag: NodeTag = .alter_extension_contents;
+
+    /// The extension name.
+    pub fn extensionName(self: AlterExtensionContentsStmt) err.Error![]const u8 {
+        return requiredString(self.raw.extname, "ALTER EXTENSION has no extension name");
+    }
+
+    /// The ADD or DROP action.
+    pub fn action(self: AlterExtensionContentsStmt) ExtensionAction {
+        return if (self.raw.action > 0) .add else .drop;
+    }
+
+    /// The kind of object added or dropped.
+    pub fn objectType(self: AlterExtensionContentsStmt) ObjectType {
+        return @fromBackingInt(self.raw.objtype);
+    }
+
+    /// The typed object reference. Borrows the statement's parse tree.
+    pub fn object(self: AlterExtensionContentsStmt) err.Error!ObjectRef {
+        return ObjectRef.init(self.raw.objtype, null, self.raw.object);
+    }
+};
+
+/// A raw ALTER ... OWNER TO statement.
+pub const AlterOwnerStmt = struct {
+    raw: *c.AlterOwnerStmt,
+    pub const node_tag: NodeTag = .alter_owner;
+
+    /// The kind of object whose owner changes.
+    pub fn objectType(self: AlterOwnerStmt) ObjectType {
+        return @fromBackingInt(self.raw.objectType);
+    }
+
+    /// The typed object reference. Uses `relation` when Postgres stores the target there.
+    pub fn object(self: AlterOwnerStmt) err.Error!ObjectRef {
+        return ObjectRef.init(self.raw.objectType, self.raw.relation, self.raw.object);
+    }
+
+    /// The new owner role specification.
+    pub fn newOwner(self: AlterOwnerStmt) err.Error!RoleSpec {
+        const owner = self.raw.newowner orelse return err.raise(
+            .internal_error,
+            "ALTER OWNER has no owner",
+            .{},
+        );
+        return castNode(RoleSpec, .{ .raw = @ptrCast(owner) });
+    }
+};
+
+/// A raw ALTER ... SET SCHEMA statement.
+pub const AlterObjectSchemaStmt = struct {
+    raw: *c.AlterObjectSchemaStmt,
+    pub const node_tag: NodeTag = .alter_object_schema;
+
+    /// The kind of object moved to the new schema.
+    pub fn objectType(self: AlterObjectSchemaStmt) ObjectType {
+        return @fromBackingInt(self.raw.objectType);
+    }
+
+    /// The typed object reference. Uses `relation` when Postgres stores the target there.
+    pub fn object(self: AlterObjectSchemaStmt) err.Error!ObjectRef {
+        return ObjectRef.init(self.raw.objectType, self.raw.relation, self.raw.object);
+    }
+
+    /// The target schema name.
+    pub fn newSchema(self: AlterObjectSchemaStmt) err.Error![]const u8 {
+        return requiredString(self.raw.newschema, "ALTER SET SCHEMA has no schema name");
+    }
+
+    /// True when IF EXISTS was written.
+    pub fn missingOk(self: AlterObjectSchemaStmt) bool {
+        return self.raw.missing_ok;
     }
 };
 

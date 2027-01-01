@@ -11,6 +11,7 @@ All notable changes to pguana are recorded here. The format follows
 
 ### Added
 
+- Inspect `CREATE EXTENSION`, `ALTER EXTENSION`, `ALTER EXTENSION ADD/DROP`, `ALTER OWNER` and `ALTER SET SCHEMA` parse trees with typed statement wrappers and a shared `pguana.ObjectRef` (`pguana.ObjectType`, `pguana.ObjectWithArgs`, `pguana.RoleSpec`, `pguana.ExtensionAction`, and single-name `pguana.NameParts`) without resolving catalog OIDs.
 - Inspect PostgreSQL `DefElem` option lists with `pguana.DefElem`, `pguana.StatementOptions`, `pguana.NameParts`, and `pguana.TypeName`. `DefElem` exposes names, optional SET/ADD/DROP action, location, and checked `string()`, `boolean()`, `typeName()`, and `qualifiedName()` argument accessors with PostgreSQL `defGet*` semantics; `CopyStmt.options()`, `CreateFunctionStmt.options()`, `AlterFunctionStmt.actions()`, `DefineStmt.definition()`, `AlterForeignServerStmt.options()`, and `CreateStmt.options()` return the shared checked view.
 - Resolve schema and relation names with `pguana.QualifiedName`, `pguana.searchPath` and `pguana.RangeVar`. Use `RangeVar.resolve` with a `pguana.LockMode` to lock the relation.
 
