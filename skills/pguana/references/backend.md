@@ -48,7 +48,7 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 - Use `pguana.Oid` for object identity. Different catalogs can use the same number. Compare type IDs with `pguana.TypeOid` names such as `.int4`. Convert a type ID to `Oid` with `toOid()`.
 - Use `pguana.role.findByName` or `findByOid` for an optional lookup. Use `oidFromName` or `nameFromOid` when absence must raise SQLSTATE `42704`. Distinguish the effective user from the session user.
 - Read an existing setting with `try pguana.guc.get(i32, "work_mem")`. For temporary changes, use `var scope: pguana.GucScope = .init(); defer scope.end();`. This restores all changes at that level. To retain ordinary SQL changes, call `try scope.finish()` on success.
-- Use `pguana.guc.checkString` for proposals to an existing string setting. Return a diagnostic instead of an error. The previous hook can change or reject an accepted proposal.
+- Use `pguana.guc.checkString` for proposals to an existing string setting. Return a diagnostic instead of an error. The previous hook can change or reject an accepted proposal. `RESET` can restore a saved value without a check.
 
 ## Hooks
 

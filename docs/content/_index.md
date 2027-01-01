@@ -751,6 +751,8 @@ fn installHooks() !void {
 
 The handler runs once per proposal. It can run outside a transaction. It must not raise a Postgres error. A successful check does not guarantee an assignment.
 
+Do not set other parameters in the handler. Nested checks share diagnostic state. `RESET` and `SET ... TO DEFAULT` can restore saved values without another check. If the active value matters, read it at the point of use.
+
 - `.accept` passes the proposal to the previous hook.
 - `.replace` passes a copy of the replacement instead. A NUL byte or an allocation failure rejects the proposal.
 - `.reject` skips the previous hook. Supply a message, detail, hint or SQLSTATE as needed. The default code is `.invalid_parameter_value`.

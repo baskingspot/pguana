@@ -82,12 +82,15 @@ fn checkApplicationName(value: ?[]const u8, source: pguana.GucSource) pguana.Guc
     return .accept;
 }
 
+var normalization_checks: usize = 0;
+
 fn normalizeApplicationName(
     value: ?[]const u8,
     source: pguana.GucSource,
 ) pguana.GucCheckResult {
     _ = source;
     const text = value orelse return .accept;
+    normalization_checks +|= 1;
     if (std.mem.startsWith(u8, text, "UPPER:")) {
         return .{ .replace = text["UPPER:".len..] };
     }
@@ -582,12 +585,18 @@ fn testApplicationNameNormalize() !void {
     try application_name_normalize.install();
     var conn = try pguana.spi.connect();
     defer conn.finish();
+    normalization_checks = 0;
     _ = try conn.exec("SET application_name = 'UPPER:pguana-demo'", .{});
+    try testing.expectEqual(1, normalization_checks);
     try testing.expectEqualStrings(
         "pguana-demo",
         (try conn.queryOne([]const u8, "SELECT current_setting('application_name')", .{})).?,
     );
+    // RESET restores a saved value without a new proposal.
     _ = try conn.exec("RESET application_name", .{});
+    try testing.expectEqual(1, normalization_checks);
+    _ = try conn.exec("SET application_name TO DEFAULT", .{});
+    try testing.expectEqual(1, normalization_checks);
 }
 
 fn failDateStyle() !void {

@@ -408,6 +408,8 @@ pub const CheckResult = union(enum) {
 ///
 /// Validation covers the proposed value, not values the previous hook
 /// normalizes afterward. Never return a slice of a local buffer.
+/// Do not set other parameters here. Nested checks share diagnostic state.
+/// RESET can restore a saved value without a new check.
 ///
 /// A null value is possible for a string GUC whose boot value is null.
 /// Check hooks can run outside a transaction and without assigning the value,
