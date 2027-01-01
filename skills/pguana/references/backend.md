@@ -33,9 +33,17 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 - Reserve `guard.callRecoverable` for calls known to leave transaction state intact on error. A read-only query alone does not establish that guarantee.
 - For a `void` hook, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.err.rethrow(e)` after the helper's cleanup.
 
+## Postgres objects
+
+- Use `pguana.Oid` for object identity. Different catalogs can use the same number. Compare type IDs with `pguana.TypeOid` names such as `.int4`. Convert a type ID to `Oid` with `toOid()`.
+- Use `pguana.role.findByName` or `findByOid` for an optional lookup. Use `oidFromName` or `nameFromOid` when absence must raise SQLSTATE `42704`. Distinguish the effective user from the session user.
+- Read an existing setting with `try pguana.guc.get(i32, "work_mem")`. For temporary changes, use `var scope: pguana.guc.Scope = .init(); defer scope.end();`. This restores all changes at that level.
+
 ## Hooks
 
-Call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
+For raw SQL, iterate the result of `try pguana.parse.raw(sql)` with `.iterator()`. Use `node.cast(pguana.nodes.UpdateStmt)` to check a tag before field access. Raw nodes have no resolved function IDs.
+
+To forward a statement, call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
 
 ## Triggers
 
