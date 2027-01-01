@@ -64,13 +64,8 @@ fn forward(args: *const pguana.hooks.process_utility.Args) !void {
 fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
     if (probe) |visitor| {
         if (args.analyzedQuery()) |query| {
-            if (query.utility()) |stmt| {
-                if (stmt.callExpression()) |call| {
-                    visitor.stopped = call.walk(visitor) catch |e| pguana.rethrow(e);
-                }
-            } else {
-                visitor.stopped = query.walk(visitor) catch |e| pguana.rethrow(e);
-            }
+            visitor.callbacks += 1;
+            visitor.stopped = walkStatement(query, visitor) catch |e| pguana.rethrow(e);
         }
     }
     const command = args.commandType() orelse return args.next();
@@ -81,6 +76,18 @@ fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void 
         fail("UPDATE queries must have a WHERE clause");
     }
     args.next();
+}
+
+// Query.walk skips utility payloads. Only follow wrappers that contain an
+// analyzed Query. Raw statements do not yet have resolved function IDs.
+fn walkStatement(query: pguana.Query, visitor: *Probe) pguana.Error!bool {
+    var current = query;
+    while (current.utility()) |stmt| {
+        if (stmt.callExpression()) |call| return call.walk(visitor);
+        const inner = stmt.innerStatement() orelse return false;
+        current = inner.cast(pguana.Query) orelse return false;
+    }
+    return current.walk(visitor);
 }
 
 // --- function-manager hook example --------------------------------------
@@ -184,6 +191,7 @@ pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("reads resolved expression IDs and constants", testExpressions, .{}),
         pguana.case("walks procedure inputs only after analysis", testCall, .{}),
+        pguana.case("finds the query inside EXPLAIN CREATE TABLE AS", testExplain, .{}),
         pguana.case("utility rewrite preserves original and explicit schema", testRewrite, .{}),
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
         pguana.case("walks nested queries and stops at a function", testWalk, .{}),
@@ -247,6 +255,7 @@ fn testForwardError() !void {
 var probe: ?*Probe = null;
 
 const Probe = struct {
+    callbacks: usize = 0,
     queries: usize = 0,
     functions: usize = 0,
     entries: usize = 0,
@@ -352,6 +361,27 @@ fn testExpressions() !void {
     inline for (expected) |item| {
         try testing.expectEqual(try conn.queryOne(pguana.Oid, item[1], .{}), item[0]);
     }
+}
+
+fn testExplain() !void {
+    const sql = "EXPLAIN CREATE TEMP TABLE titles AS SELECT upper(title) FROM hooks_items";
+    const raw = try pguana.parse.raw(sql);
+    const inner = raw.get(0).?.stmt().?.innerStatement().?;
+    try testing.expect(inner.cast(pguana.Query) == null);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const expected = try conn.queryOne(pguana.Oid, "SELECT 'upper(text)'::regprocedure::oid", .{});
+    var visitor: Probe = .{};
+    probe = &visitor;
+    defer probe = null;
+    _ = try conn.exec(sql, .{});
+    // Postgres calls the hook for EXPLAIN, CREATE TABLE AS and SELECT.
+    // Each callback reaches the same SELECT through a different wrapper.
+    try testing.expectEqual(3, visitor.callbacks);
+    try testing.expectEqual(3, visitor.queries);
+    try testing.expectEqual(3, visitor.relations);
+    try testing.expectEqual(3, visitor.functions);
+    try testing.expectEqual(expected, visitor.first_routine);
 }
 
 fn testCall() !void {
