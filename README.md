@@ -102,7 +102,9 @@ Direnv loads the dev shell. `just ci` runs what CI runs: the library and CLI tes
 
 ## License
 
-MIT. See [LICENSE](LICENSE). The logo files in `docs/static/` are baskingspot marks and are not covered by it. See [`docs/static/LICENSE`](docs/static/LICENSE).
+pguana uses the [Apache License 2.0](LICENSE). The [starter template](starter/) uses the [MIT License](starter/LICENSE).
+
+Neither license covers the baskingspot marks in `docs/static/`. See [`docs/static/LICENSE`](docs/static/LICENSE).
 
 ## How it's made
 

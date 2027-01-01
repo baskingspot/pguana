@@ -18,4 +18,5 @@ dark_theme = "github-dark"
 
 [extra]
 repo = "baskingspot/pguana"
+license = "Apache-2.0"
 api = true

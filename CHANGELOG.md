@@ -7,6 +7,8 @@ All notable changes to pguana are recorded here. The format follows
 
 ### Changed
 
+- pguana now uses Apache-2.0 instead of MIT. The starter template remains under MIT.
+
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
