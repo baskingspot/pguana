@@ -150,8 +150,8 @@ fn failingInsert() !void {
 }
 
 fn spiSubtransactionRecover() !i64 {
-    pguana.txn.subtransaction(failingInsert) catch |e| {
-        if (!pguana.err.consume(e, .division_by_zero)) return e;
+    pguana.subtransaction(failingInsert) catch |e| {
+        if (!pguana.consumeError(e, .division_by_zero)) return e;
     };
     var conn = try pguana.spi.connect();
     defer conn.finish();
@@ -172,13 +172,13 @@ const SubtransactionInsert = struct {
             i64,
             "INSERT INTO spi_example (title) VALUES ($1) RETURNING id",
             .{self.title},
-        )) orelse return pguana.err.raise(.internal_error, "INSERT returned no rows", .{});
+        )) orelse return pguana.raise(.internal_error, "INSERT returned no rows", .{});
         return id;
     }
 };
 
 fn spiSubtransactionInsert(title: []const u8) !i64 {
-    return pguana.txn.subtransaction(SubtransactionInsert{ .title = title });
+    return pguana.subtransaction(SubtransactionInsert{ .title = title });
 }
 
 pub const tests = pguana.tests(.{
@@ -362,7 +362,7 @@ fn testTwoCursors() !void {
 
 const AlwaysFail = struct {
     pub fn call(_: AlwaysFail) !void {
-        return pguana.err.raise(.raise_exception, "inner failure", .{});
+        return pguana.raise(.raise_exception, "inner failure", .{});
     }
 };
 
@@ -371,7 +371,7 @@ fn testPoisonSurvives() !void {
     defer conn.finish();
     _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
     _ = conn.exec("INSERT INTO pguana_uq VALUES (1), (1)", .{}) catch 0;
-    pguana.txn.subtransaction(AlwaysFail{}) catch |e| switch (e) {
+    pguana.subtransaction(AlwaysFail{}) catch |e| switch (e) {
         error.PgError => {},
         error.OutOfMemory => return e,
     };
@@ -411,7 +411,7 @@ fn testToastedText() !void {
 fn testHandledError() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    try testing.expectError(error.PgError, pguana.txn.subtransaction(AlwaysFail{}));
+    try testing.expectError(error.PgError, pguana.subtransaction(AlwaysFail{}));
     _ = try conn.exec("SELECT * FROM no_such_table", .{});
 }
 
@@ -421,16 +421,16 @@ fn testStaleError() !void {
     _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
     try testing.expectError(
         error.PgError,
-        pguana.txn.subtransaction(FailingInsert{}),
+        pguana.subtransaction(FailingInsert{}),
     );
-    return pguana.err.raise(.raise_exception, "later error", .{});
+    return pguana.raise(.raise_exception, "later error", .{});
 }
 
 const CursorOpener = struct {
-    conn: *pguana.spi.DefaultConn,
+    conn: *pguana.Conn,
     pub fn call(self: CursorOpener) !void {
         _ = try self.conn.openCursor("SELECT 1", .{});
-        return pguana.err.raise(.raise_exception, "rollback cursor", .{});
+        return pguana.raise(.raise_exception, "rollback cursor", .{});
     }
 };
 
@@ -438,9 +438,9 @@ fn testCursorRollbackFinish() !void {
     var conn = try pguana.spi.connect();
     try testing.expectError(
         error.PgError,
-        pguana.txn.subtransaction(CursorOpener{ .conn = &conn }),
+        pguana.subtransaction(CursorOpener{ .conn = &conn }),
     );
-    pguana.err.clear();
+    pguana.clearError();
     conn.finish();
 }
 
@@ -452,7 +452,7 @@ fn cleanupError() void {
 
 fn testOriginalErrorWins() !void {
     defer cleanupError();
-    return pguana.err.raise(.raise_exception, "original error", .{});
+    return pguana.raise(.raise_exception, "original error", .{});
 }
 
 fn testAnyArrayMismatch() !void {
@@ -486,8 +486,8 @@ fn testCancelRethrows() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     _ = conn.exec("SELECT pg_cancel_backend(pg_backend_pid())", .{}) catch |e| {
-        try testing.expect(!pguana.err.consume(e, .query_canceled));
-        pguana.err.clear();
+        try testing.expect(!pguana.consumeError(e, .query_canceled));
+        pguana.clearError();
     };
 }
 
@@ -518,8 +518,8 @@ fn testSwallowedSpiError() !void {
     defer conn.finish();
     _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
     _ = conn.exec("INSERT INTO pguana_uq VALUES (1), (1)", .{}) catch |e| {
-        try testing.expect(!pguana.err.consume(e, .unique_violation));
-        pguana.err.clear();
+        try testing.expect(!pguana.consumeError(e, .unique_violation));
+        pguana.clearError();
     };
 }
 
@@ -527,15 +527,15 @@ fn testPartialInsert() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
-    try testing.expectError(error.PgError, pguana.txn.subtransaction(FailingInsert{}));
-    const report = pguana.err.current();
+    try testing.expectError(error.PgError, pguana.subtransaction(FailingInsert{}));
+    const report = pguana.currentError();
     try testing.expect(report.sqlstate == .unique_violation);
-    try testing.expect(!pguana.err.consume(error.OutOfMemory, .unique_violation));
-    try testing.expect(!pguana.err.consume(error.PgError, .division_by_zero));
-    try testing.expect(pguana.err.current().sqlstate == .unique_violation);
-    try testing.expect(pguana.err.consume(error.PgError, .unique_violation));
-    try testing.expect(pguana.err.current().sqlstate == null);
-    try testing.expect(!pguana.err.consume(error.PgError, .unique_violation));
+    try testing.expect(!pguana.consumeError(error.OutOfMemory, .unique_violation));
+    try testing.expect(!pguana.consumeError(error.PgError, .division_by_zero));
+    try testing.expect(pguana.currentError().sqlstate == .unique_violation);
+    try testing.expect(pguana.consumeError(error.PgError, .unique_violation));
+    try testing.expect(pguana.currentError().sqlstate == null);
+    try testing.expect(!pguana.consumeError(error.PgError, .unique_violation));
     const count = (try conn.execRowsOne(i64, "SELECT count(*) FROM pguana_uq", .{})).?;
     try testing.expectEqual(@as(i64, 0), count);
 }
@@ -561,7 +561,7 @@ fn testNameType() !void {
 fn testColumnOutOfRange() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var rows = try conn.query("SELECT 1::int4", .{});
+    var rows: pguana.Rows = try conn.query("SELECT 1::int4", .{});
     try testing.expect(rows.next());
     _ = try rows.row().get(i32, 5000);
 }
@@ -577,7 +577,7 @@ fn testMutableBytesParam() !void {
 fn testCursorBatches() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var cursor = try conn.openCursor("SELECT id FROM spi_example ORDER BY id", .{});
+    var cursor: pguana.Cursor = try conn.openCursor("SELECT id FROM spi_example ORDER BY id", .{});
     defer cursor.close();
     var first = try cursor.fetch(2);
     var seen: usize = 0;
@@ -764,7 +764,7 @@ fn testSpiBorrowAndGet() !void {
             .{},
         );
         try testing.expect(rows.next());
-        const row = rows.row();
+        const row: pguana.Row = rows.row();
         try testing.expectEqualStrings(
             "outlives the connection",
             try row.borrow([]const u8, 0),
@@ -804,14 +804,14 @@ fn testSpiBorrowAndGet() !void {
 fn testSpiPreparedMismatch() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    var stmt = try conn.prepare("SELECT $1::bigint", .{i64});
+    var stmt: pguana.Stmt = try conn.prepare("SELECT $1::bigint", .{i64});
     defer stmt.free();
     try testing.expectError(error.PgError, stmt.queryOne(i64, .{@as(i32, 1)}));
-    try testing.expect(pguana.err.current().sqlstate == .datatype_mismatch);
-    pguana.err.clear();
+    try testing.expect(pguana.currentError().sqlstate == .datatype_mismatch);
+    pguana.clearError();
     try testing.expectError(error.PgError, stmt.queryOne(i64, .{}));
-    try testing.expect(pguana.err.current().sqlstate == .invalid_parameter_value);
-    pguana.err.clear();
+    try testing.expect(pguana.currentError().sqlstate == .invalid_parameter_value);
+    pguana.clearError();
 }
 
 fn testSpiStatusError() !void {
@@ -819,20 +819,20 @@ fn testSpiStatusError() !void {
     conn.finish();
     const result = conn.query("SELECT 1", .{});
     try testing.expectError(error.PgError, result);
-    const report = pguana.err.current();
+    const report = pguana.currentError();
     try testing.expect(report.sqlstate == .internal_error);
     try testing.expect(mem.find(u8, report.message, "SPI query failed") != null);
     try testing.expect(mem.find(u8, report.message, "SPI_ERROR_UNCONNECTED") != null);
-    pguana.err.clear();
+    pguana.clearError();
 }
 
 fn testSubtransactionRollback() !void {
-    const outcome = pguana.txn.subtransaction(failingInsert);
+    const outcome = pguana.subtransaction(failingInsert);
     try testing.expectError(error.PgError, outcome);
-    const report = pguana.err.current();
+    const report = pguana.currentError();
     try testing.expect(report.sqlstate == .division_by_zero);
     try testing.expect(mem.find(u8, report.message, "division by zero") != null);
-    pguana.err.clear();
+    pguana.clearError();
 
     var conn = try pguana.spi.connect();
     defer conn.finish();
@@ -848,7 +848,7 @@ fn testSubtransactionRollback() !void {
 }
 
 fn testSubtransactionCommit() !void {
-    const id = try pguana.txn.subtransaction(
+    const id = try pguana.subtransaction(
         SubtransactionInsert{ .title = "committed in subtransaction" },
     );
     try testing.expect(id > 3);
@@ -928,8 +928,8 @@ fn testRowBeforeNext() !void {
 
 fn testSnapshotOutOfOrder() !void {
     if (comptime !runtime_safety) return;
-    var first = pguana.txn.freshSnapshot();
-    var second = pguana.txn.freshSnapshot();
+    var first = pguana.freshSnapshot();
+    var second = pguana.freshSnapshot();
     defer second.end();
     first.end();
 }

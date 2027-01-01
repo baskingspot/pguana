@@ -19,7 +19,7 @@ Load only what the task needs:
 - Map `integer` to `i32`, `bigint` to `i64`, `text` to `[]const u8` and SQL NULL to `?T`. An optional argument disables inferred `STRICT` for the whole function. Handle each null explicitly. An optional result alone does not change strictness.
 - Keep writes volatile and parallel unsafe. Declare `.immutable` only for results that depend solely on the inputs.
 - Use `pguana.allocator` for backend allocations, never `std.heap.c_allocator`. For an explicit lifetime, use `ctx.allocator()` from a `pguana.MemoryContext`. For `!?[]const u8`, use `return try pguana.allocator.print("{s}", .{value});` so Zig coerces the payload after `try`. Never retain slices past their context reset.
-- Return `!T` for fallible functions. Use `return pguana.err.raise(.invalid_parameter_value, "message", .{});` for SQLSTATE 22023. Ordinary Zig errors become `XX000`.
+- Return `!T` for fallible functions. Use `return pguana.raise(.invalid_parameter_value, "message", .{});` for SQLSTATE 22023. Ordinary Zig errors become `XX000`.
 
 ## Review the implementation
 
@@ -31,7 +31,7 @@ Load only what the task needs:
 
 1. Run `zig build schema`. Check argument order, `STRICT`, volatility and DDL order. End every `pguana.sql` statement with `;`. The generator joins blocks without a terminator.
 2. Add a `pguana.case` under `pub const tests = pguana.tests(.{ .cases = .{ ... } })`. Call the SQL function through SPI. For expected errors use `.expect_error = .{ .sqlstate = .invalid_parameter_value, .message_contains = "message" }` and let the error propagate.
-3. Run `zig build test`. Check both host and backend output. Keep Zig `test` blocks pure. Even an unexecuted branch that calls `pguana.err.raise` can cause undefined symbols in the host test binary. Test that path inside Postgres.
+3. Run `zig build test`. Check both host and backend output. Keep Zig `test` blocks pure. Even an unexecuted branch that calls `pguana.raise` can cause undefined symbols in the host test binary. Test that path inside Postgres.
 4. If the project has `tests/regress/sql`, run `zig build regress`. For a release, run `zig build package` for each target Postgres major. Check the library, control file and SQL under `dist/`.
 
 Report the commands and results. If you cannot run Postgres, name the untested SQL behavior.

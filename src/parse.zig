@@ -16,8 +16,8 @@ pub const Statements = nodes.List(nodes.RawStmt);
 /// Parse `sql` with PostgreSQL's raw parser.
 ///
 /// The returned statements borrow the current memory context. A syntax error
-/// returns `error.PgError` with the report in `pguana.err.current()`, but does
-/// not poison the transaction; call `pguana.err.clear()` to continue. Query
+/// returns `error.PgError` with the report in `pguana.currentError()`, but does
+/// not poison the transaction; call `pguana.clearError()` to continue. Query
 /// cancellation is never recovered: it leaves the transaction poisoned and
 /// propagates to the boundary.
 pub fn raw(sql: []const u8) err.Error!Statements {

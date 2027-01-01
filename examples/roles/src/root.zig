@@ -218,7 +218,7 @@ fn expectSqlNames(conn: anytype, current: []const u8, session: []const u8) !void
 
 const PrivilegeCase = struct {
     target: []const u8,
-    privilege: pguana.role.Privilege,
+    privilege: pguana.RolePrivilege,
     sql: []const u8,
 };
 
@@ -301,7 +301,7 @@ fn expectMembershipCase(conn: anytype, member: pguana.Oid, item: PrivilegeCase) 
 
 fn expectUnknownRoleMembership(conn: anytype, member: pguana.Oid) !void {
     const unknown: pguana.Oid = .{ .value = 2147483647 };
-    for (std.enums.values(pguana.role.Privilege)) |privilege| {
+    for (std.enums.values(pguana.RolePrivilege)) |privilege| {
         try testing.expect(!try pguana.role.hasRole(member, unknown, privilege));
     }
     try testing.expect(!try pguana.role.isSuperuserRole(unknown));
@@ -357,16 +357,16 @@ fn testSetRoleState() !void {
 fn testUnknownRoleCaught() !void {
     try testing.expect((try pguana.role.findByName("pguana_roles_missing")) == null);
     try testing.expect((try pguana.role.findByOid(.{ .value = 2147483647 })) == null);
-    try testing.expect(pguana.err.current().sqlstate == null);
-    try testing.expectEqualStrings("", pguana.err.current().message);
+    try testing.expect(pguana.currentError().sqlstate == null);
+    try testing.expectEqualStrings("", pguana.currentError().message);
     try testing.expect(!pguana.guard.isPoisoned());
     try testing.expectError(error.PgError, pguana.role.oidFromName("pguana_roles_missing"));
-    const report = pguana.err.current();
+    const report = pguana.currentError();
     try testing.expect(report.sqlstate == .undefined_object);
     try testing.expect(mem.find(u8, report.message, "does not exist") != null);
-    pguana.err.clear();
+    pguana.clearError();
     try testing.expect((try pguana.role.findByName("pguana_roles_missing")) == null);
-    try testing.expect(pguana.err.current().sqlstate == null);
+    try testing.expect(pguana.currentError().sqlstate == null);
     try testing.expect(!pguana.guard.isPoisoned());
     var conn = try pguana.spi.connect();
     defer conn.finish();

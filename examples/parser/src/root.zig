@@ -29,7 +29,7 @@ fn parseOperation(text: []const u8) ?Operation {
 
 fn parseOk(sql: []const u8) !bool {
     _ = pguana.parse.raw(sql) catch |e| {
-        if (pguana.err.consume(e, .syntax_error)) return false;
+        if (pguana.consumeError(e, .syntax_error)) return false;
         return e;
     };
     return true;
@@ -38,7 +38,7 @@ fn parseOk(sql: []const u8) !bool {
 fn hasWhereClause(sql: []const u8, operation_text: []const u8) !bool {
     const operation = parseOperation(operation_text) orelse return false;
     const statements = pguana.parse.raw(sql) catch |e| {
-        if (pguana.err.consume(e, .syntax_error)) return false;
+        if (pguana.consumeError(e, .syntax_error)) return false;
         return e;
     };
     var saw = false;
@@ -46,11 +46,11 @@ fn hasWhereClause(sql: []const u8, operation_text: []const u8) !bool {
     while (iterator.next()) |raw_stmt| {
         const stmt = raw_stmt.stmt() orelse continue;
         if (operation == .update) {
-            const update = stmt.cast(pguana.nodes.UpdateStmt) orelse continue;
+            const update = stmt.cast(pguana.UpdateStmt) orelse continue;
             saw = true;
             if (!update.hasWhereClause()) return false;
         } else {
-            const delete = stmt.cast(pguana.nodes.DeleteStmt) orelse continue;
+            const delete = stmt.cast(pguana.DeleteStmt) orelse continue;
             saw = true;
             if (!delete.hasWhereClause()) return false;
         }

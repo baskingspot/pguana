@@ -45,7 +45,7 @@ fn hello(name: []const u8) ![]const u8 {
 
 fn countChars(text: []const u8, target: []const u8) !i32 {
     if (target.len != 1) {
-        return pguana.err.raise(
+        return pguana.raise(
             .invalid_parameter_value,
             "target must be exactly one byte",
             .{},
@@ -64,7 +64,7 @@ fn add(a: i32, b: i32) i32 {
 
 fn boom(x: i32) !i32 {
     if (x < 0) {
-        return pguana.err.raiseFmt(
+        return pguana.raiseFmt(
             .numeric_value_out_of_range,
             "x is {d}, must not be negative",
             .{x},

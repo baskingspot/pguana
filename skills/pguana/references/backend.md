@@ -24,24 +24,24 @@ Use `pguana.allocator` for backend allocations. Never use `std.heap.c_allocator`
 
 ## Postgres errors
 
-Wrap recoverable database work in `pguana.txn.subtransaction`. Pass a function or a struct with `pub fn call(self: @This()) !void`. Catch outside the subtransaction. After rollback, use `if (!pguana.err.consume(e, .unique_violation)) return e;` to clear only that error. Inspect `pguana.err.current().sqlstate` as a nullable enum. Never put `clear()` in an `errdefer`: the caller needs the report on failure. A Zig `catch` alone cannot repair a failed transaction.
+Wrap recoverable database work in `pguana.subtransaction`. Pass a function or a struct with `pub fn call(self: @This()) !void`. Catch outside the subtransaction. After rollback, use `if (!pguana.consumeError(e, .unique_violation)) return e;` to clear only that error. Inspect `pguana.currentError().sqlstate` as a nullable enum. Never put `clearError()` in an `errdefer`: the caller needs the report on failure. A Zig `catch` alone cannot repair a failed transaction.
 
 Prefer typed wrappers. For a raw call, check the matching Postgres source for `ERROR`, ownership and cleanup requirements. A C signature alone cannot establish them.
 
 - `try pguana.guard.call(f, args)` converts a Postgres `ERROR` to `error.PgError`. Put the guard around the C call itself. A `longjmp` skips any `defer` between the error and the guard.
 - A guard does not roll back a transaction. Propagate the error unless you have a recovery boundary.
 - Reserve `guard.callRecoverable` for calls known to leave transaction state intact on error. A read-only query alone does not establish that guarantee.
-- For a `void` hook, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.err.rethrow(e)` after the helper's cleanup.
+- For a `void` hook, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.rethrow(e)` after the helper's cleanup.
 
 ## Postgres objects
 
 - Use `pguana.Oid` for object identity. Different catalogs can use the same number. Compare type IDs with `pguana.TypeOid` names such as `.int4`. Convert a type ID to `Oid` with `toOid()`.
 - Use `pguana.role.findByName` or `findByOid` for an optional lookup. Use `oidFromName` or `nameFromOid` when absence must raise SQLSTATE `42704`. Distinguish the effective user from the session user.
-- Read an existing setting with `try pguana.guc.get(i32, "work_mem")`. For temporary changes, use `var scope: pguana.guc.Scope = .init(); defer scope.end();`. This restores all changes at that level.
+- Read an existing setting with `try pguana.guc.get(i32, "work_mem")`. For temporary changes, use `var scope: pguana.GucScope = .init(); defer scope.end();`. This restores all changes at that level.
 
 ## Hooks
 
-For raw SQL, iterate the result of `try pguana.parse.raw(sql)` with `.iterator()`. Use `node.cast(pguana.nodes.UpdateStmt)` to check a tag before field access. Raw nodes have no resolved function IDs.
+For raw SQL, iterate the result of `try pguana.parse.raw(sql)` with `.iterator()`. Use `node.cast(pguana.UpdateStmt)` to check a tag before field access. Raw nodes have no resolved function IDs.
 
 To forward a statement, call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
 

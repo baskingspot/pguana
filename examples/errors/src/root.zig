@@ -42,11 +42,11 @@ pub const extension = pguana.extension(.{
 });
 
 fn throwError(message: []const u8) !i32 {
-    return pguana.err.raise(.invalid_parameter_value, message, .{});
+    return pguana.raise(.invalid_parameter_value, message, .{});
 }
 
 fn throwDetailed(message: []const u8) !i32 {
-    return pguana.err.raise(.invalid_parameter_value, message, .{
+    return pguana.raise(.invalid_parameter_value, message, .{
         .detail = "this is the detail",
         .hint = "this is the hint",
     });
@@ -54,7 +54,7 @@ fn throwDetailed(message: []const u8) !i32 {
 
 fn checkRange(value: i32) !i32 {
     if (value < 0 or value > 100) {
-        return pguana.err.raiseFmt(
+        return pguana.raiseFmt(
             .numeric_value_out_of_range,
             "value {d} is outside 0..100",
             .{value},
@@ -69,14 +69,14 @@ fn causePanic() i32 {
 
 const FailNested = struct {
     pub fn call(_: FailNested) !void {
-        return pguana.err.raise(.raise_exception, "nested subtransaction failure", .{});
+        return pguana.raise(.raise_exception, "nested subtransaction failure", .{});
     }
 };
 
 fn recoverNested() !bool {
-    pguana.txn.subtransaction(FailNested{}) catch |e| {
+    pguana.subtransaction(FailNested{}) catch |e| {
         if (e == error.OutOfMemory) return e;
-        pguana.err.clear();
+        pguana.clearError();
     };
     return false;
 }
@@ -89,7 +89,7 @@ fn nestedSubCleanup() void {
 
 fn testNestedSub() !void {
     defer nestedSubCleanup();
-    return pguana.err.raise(.raise_exception, "original survives nested subtransaction", .{});
+    return pguana.raise(.raise_exception, "original survives nested subtransaction", .{});
 }
 
 fn wrapCurrent() !i32 {
@@ -98,14 +98,14 @@ fn wrapCurrent() !i32 {
     _ = conn.exec("SELECT 1/0", .{}) catch |e| {
         if (e != error.PgError) return e;
     };
-    return pguana.err.raise(.raise_exception, "wrapped", .{
-        .detail = pguana.err.current().message,
+    return pguana.raise(.raise_exception, "wrapped", .{
+        .detail = pguana.currentError().message,
     });
 }
 
 fn parseOk(sql: []const u8) !bool {
     _ = pguana.parse.raw(sql) catch |e| {
-        if (pguana.err.consume(e, .syntax_error)) return false;
+        if (pguana.consumeError(e, .syntax_error)) return false;
         return e;
     };
     return true;
@@ -259,12 +259,12 @@ fn nestedRaiseCleanup() void {
 
 fn testNestedSuccess() !void {
     defer nestedSuccessCleanup();
-    return pguana.err.raise(.raise_exception, "original survives nested", .{});
+    return pguana.raise(.raise_exception, "original survives nested", .{});
 }
 
 fn testNestedRaise() !void {
     defer nestedRaiseCleanup();
-    return pguana.err.raise(.raise_exception, "original survives nested raise", .{});
+    return pguana.raise(.raise_exception, "original survives nested raise", .{});
 }
 
 fn nestedRecoverCleanup() void {
@@ -281,33 +281,33 @@ fn nestedPanicCleanup() void {
 
 fn testNestedRecover() !void {
     defer nestedRecoverCleanup();
-    return pguana.err.raise(.raise_exception, "original survives nested recovery", .{});
+    return pguana.raise(.raise_exception, "original survives nested recovery", .{});
 }
 
 fn testNestedPanic() !void {
     defer nestedPanicCleanup();
-    return pguana.err.raise(.raise_exception, "original survives nested panic", .{});
+    return pguana.raise(.raise_exception, "original survives nested panic", .{});
 }
 
 fn testWrapCurrentDetail() !void {
-    try testing.expectError(error.PgError, pguana.txn.subtransaction(wrapCurrent));
-    const report = pguana.err.current();
+    try testing.expectError(error.PgError, pguana.subtransaction(wrapCurrent));
+    const report = pguana.currentError();
     try testing.expectEqualStrings("wrapped", report.message);
     try testing.expectEqualStrings("division by zero", report.detail);
-    pguana.err.clear();
+    pguana.clearError();
 }
 
 fn testCustomState() !void {
-    const state: pguana.err.SqlState = .fromBytes("ZZ999");
-    const e = pguana.err.raise(state, "custom", .{ .detail = "detail", .hint = "hint" });
-    try testing.expect(!pguana.err.consume(e, .unique_violation));
-    const report = pguana.err.current();
+    const state: pguana.SqlState = .fromBytes("ZZ999");
+    const e = pguana.raise(state, "custom", .{ .detail = "detail", .hint = "hint" });
+    try testing.expect(!pguana.consumeError(e, .unique_violation));
+    const report = pguana.currentError();
     try testing.expect(report.sqlstate == state);
     try testing.expectEqualStrings("custom", report.message);
     try testing.expectEqualStrings("detail", report.detail);
     try testing.expectEqualStrings("hint", report.hint);
-    try testing.expect(pguana.err.consume(e, state));
-    try testing.expect(pguana.err.current().sqlstate == null);
+    try testing.expect(pguana.consumeError(e, state));
+    try testing.expect(pguana.currentError().sqlstate == null);
     try testing.expectEqualStrings("ZZ999", &report.sqlstate.?.code());
 }
 

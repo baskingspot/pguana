@@ -59,7 +59,7 @@ fn snapshotToken() SnapshotToken {
 ///     title: []const u8,
 ///     pub fn call(self: @This()) !i64 { ... }
 /// };
-/// const id = try pguana.txn.subtransaction(Insert{ .title = title });
+/// const id = try pguana.subtransaction(Insert{ .title = title });
 /// ```
 ///
 /// On success the subtransaction is released, so its changes join the
@@ -110,12 +110,12 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
 ///     _ = try conn.exec("INSERT INTO log (note) VALUES ($1)", .{"tick"});
 /// }
 ///
-/// pguana.txn.transaction(tick) catch pguana.err.clear();
+/// pguana.transaction(tick) catch pguana.clearError();
 /// ```
 ///
 /// An error aborts the transaction before returning. A swallowed PostgreSQL
 /// error inside `func` aborts the transaction at the boundary and returns
-/// `error.PgError`; clear the report with `pguana.err.clear` when it does not
+/// `error.PgError`; clear the report with `pguana.clearError` when it does not
 /// propagate.
 pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
     const saved_context: palloc.MemoryContext = .current();
@@ -165,7 +165,7 @@ pub const Snapshot = struct {
 /// committed after the current statement began. Pop it with `Snapshot.end`.
 ///
 /// ```zig
-/// var snapshot = pguana.txn.freshSnapshot();
+/// var snapshot = pguana.freshSnapshot();
 /// defer snapshot.end();
 /// const count = try conn.queryOne(i64, "SELECT count(*) FROM t", .{});
 /// ```

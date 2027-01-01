@@ -68,7 +68,7 @@ fn toLowercase(input: []const u8) ![]const u8 {
 
 fn substring(input: []const u8, start: i32, finish: i32) ![]const u8 {
     if (start < 0 or finish < start or @as(usize, @intCast(finish)) > input.len) {
-        return pguana.err.raise(.invalid_parameter_value, "substring bounds are out of range", .{});
+        return pguana.raise(.invalid_parameter_value, "substring bounds are out of range", .{});
     }
     return input[@intCast(start)..@intCast(finish)];
 }

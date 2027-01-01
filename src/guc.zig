@@ -455,7 +455,7 @@ pub const Scope = struct {
         if (T == f64) return setRealValue(name, value);
         if (T == []const u8) return setRaw(name, value);
         @compileError(
-            "pguana.guc.Scope.set supports bool, i32, f64, or []const u8, got " ++
+            "pguana.GucScope.set supports bool, i32, f64, or []const u8, got " ++
                 @typeName(T),
         );
     }

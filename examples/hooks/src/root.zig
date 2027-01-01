@@ -30,7 +30,7 @@ fn init() void {
 }
 
 fn fail(message: []const u8) noreturn {
-    pguana.err.fail(.raise_exception, message, .{});
+    pguana.fail(.raise_exception, message, .{});
 }
 
 fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
@@ -38,7 +38,7 @@ fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
         fail("only superusers can truncate");
     }
     if (watch_forward) {
-        forward(args) catch |e| pguana.err.rethrow(e);
+        forward(args) catch |e| pguana.rethrow(e);
         return;
     }
     args.next();
@@ -55,7 +55,7 @@ fn forward(args: *const pguana.hooks.process_utility.Args) !void {
 fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
     if (probe) |visitor| {
         if (args.analyzedQuery()) |query| {
-            visitor.stopped = query.walk(visitor) catch |e| pguana.err.rethrow(e);
+            visitor.stopped = query.walk(visitor) catch |e| pguana.rethrow(e);
         }
     }
     const command = args.commandType() orelse return args.next();
@@ -114,8 +114,8 @@ fn testForwardError() !void {
     cleaned_up = false;
     watch_forward = true;
     defer watch_forward = false;
-    pguana.txn.subtransaction(Duplicate{}) catch |e| {
-        if (!pguana.err.consume(e, .duplicate_table)) return e;
+    pguana.subtransaction(Duplicate{}) catch |e| {
+        if (!pguana.consumeError(e, .duplicate_table)) return e;
         return testing.expect(cleaned_up);
     };
     return error.ExpectedDuplicateTable;
@@ -130,15 +130,15 @@ const Probe = struct {
     stopped: bool = false,
     mode: enum { all, first, fail } = .all,
 
-    pub fn visit(self: *Probe, node: pguana.nodes.Node) pguana.Error!pguana.nodes.Visit {
-        if (node.is(pguana.nodes.Query)) self.queries += 1;
+    pub fn visit(self: *Probe, node: pguana.Node) pguana.Error!pguana.Visit {
+        if (node.is(pguana.Query)) self.queries += 1;
         if (node.tag() == .range_table_entry) self.relations += 1;
         if (node.functionId() != null) {
             self.functions += 1;
             switch (self.mode) {
                 .all => {},
                 .first => return .stop,
-                .fail => return pguana.err.raise(.invalid_parameter_value, "visitor stopped", .{}),
+                .fail => return pguana.raise(.invalid_parameter_value, "visitor stopped", .{}),
             }
         }
         return .descend;
@@ -210,7 +210,7 @@ fn testUpdateWithWhere() !void {
 
 const DivZero = struct {
     pub fn call(_: DivZero) !void {
-        return pguana.err.raise(.division_by_zero, "division by zero", .{});
+        return pguana.raise(.division_by_zero, "division by zero", .{});
     }
 };
 
@@ -223,11 +223,11 @@ const MissingTruncate = struct {
 };
 
 fn testHookDepth() !void {
-    try testing.expectError(error.PgError, pguana.txn.subtransaction(DivZero{}));
-    pguana.err.clear();
-    try testing.expectError(error.PgError, pguana.txn.subtransaction(MissingTruncate{}));
-    pguana.err.clear();
-    return pguana.err.raise(.raise_exception, "final error", .{});
+    try testing.expectError(error.PgError, pguana.subtransaction(DivZero{}));
+    pguana.clearError();
+    try testing.expectError(error.PgError, pguana.subtransaction(MissingTruncate{}));
+    pguana.clearError();
+    return pguana.raise(.raise_exception, "final error", .{});
 }
 
 fn testTruncate() !void {

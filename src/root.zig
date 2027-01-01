@@ -16,6 +16,10 @@ pub const c = @import("pguana_c");
 pub const pg_version = c.PG_VERSION_NUM;
 
 // Extension declaration.
+pub const Arg = ext.Arg;
+pub const ArgOptions = ext.ArgOptions;
+pub const Default = ext.Default;
+pub const SqlBlock = ext.SqlBlock;
 pub const arg = ext.arg;
 pub const default = ext.default;
 pub const extension = ext.extension;
@@ -26,6 +30,7 @@ pub const sqlDefault = ext.sqlDefault;
 pub const symbol = ext.symbol;
 pub const hookFn = @import("hook.zig").hookFn;
 pub const hooks = @import("hook.zig");
+pub const Command = hooks.Command;
 pub const print = @import("cstr.zig").print;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;
@@ -54,6 +59,8 @@ pub const Numeric = types.Numeric;
 pub const Oid = types.Oid;
 pub const TypeOid = types.TypeOid;
 pub const SetOf = types.SetOf;
+/// Five-byte SQLSTATE, including codes defined by extensions.
+pub const SqlState = @import("pg").sqlstate.SqlState;
 pub const Table = types.Table;
 pub const Text = types.Text;
 pub const Time = types.Time;
@@ -69,6 +76,18 @@ pub const bgworker = @import("bgworker.zig");
 pub const guc = @import("guc.zig");
 pub const err = @import("err.zig");
 pub const Error = err.Error;
+pub const ErrorReport = err.Report;
+pub const RaiseOptions = err.RaiseOptions;
+pub const raise = err.raise;
+pub const raiseFmt = err.raiseFmt;
+pub const fail = err.fail;
+pub const failFmt = err.failFmt;
+pub const rethrow = err.rethrow;
+pub const recordError = err.record;
+pub const currentError = err.current;
+pub const consumeError = err.consume;
+pub const clearError = err.clear;
+pub const GucScope = guc.Scope;
 pub const guard = @import("guard.zig");
 pub const log = @import("log.zig");
 pub const palloc = @import("palloc.zig");
@@ -76,19 +95,38 @@ pub const allocator = palloc.allocator;
 pub const MemoryContext = palloc.MemoryContext;
 pub const panic = @import("panic.zig").panic;
 pub const role = @import("role.zig");
+pub const RolePrivilege = role.Privilege;
 pub const txn = @import("txn.zig");
+pub const Snapshot = txn.Snapshot;
+pub const transaction = txn.transaction;
+pub const subtransaction = txn.subtransaction;
+pub const freshSnapshot = txn.freshSnapshot;
 
 pub const logical = @import("logical.zig");
 pub const wal = @import("wal.zig");
 
-// Raw parser nodes and lists.
+// Raw statements, analyzed queries and lists.
 pub const nodes = @import("nodes.zig");
 pub const parse = @import("parse.zig");
 pub const List = nodes.List;
+pub const Node = nodes.Node;
 pub const NodeTag = nodes.NodeTag;
+pub const Query = nodes.Query;
+pub const Visit = nodes.Visit;
+pub const Statements = parse.Statements;
+pub const RawStmt = nodes.RawStmt;
+pub const DeleteStmt = nodes.DeleteStmt;
+pub const SelectStmt = nodes.SelectStmt;
+pub const UpdateStmt = nodes.UpdateStmt;
 
 // SPI.
 pub const spi = @import("spi.zig");
+/// Connection from `spi.connect()`. With a custom registry use `spi.Conn(Registry)`.
+pub const Conn = spi.DefaultConn;
+pub const Cursor = spi.Cursor(custom.Empty);
+pub const Stmt = spi.Stmt(custom.Empty);
+pub const Rows = spi.Rows(custom.Empty);
+pub const Row = spi.Row(custom.Empty);
 pub const param = spi.param;
 pub const Param = spi.Param;
 pub const ParamKind = spi.ParamKind;
@@ -99,6 +137,8 @@ pub const TriggerResult = @import("trigger.zig").TriggerResult;
 pub const TriggerTuple = @import("trigger.zig").TriggerTuple;
 
 // Tests.
+pub const ExpectError = tests_mod.ExpectError;
+pub const TestOptions = tests_mod.TestOptions;
 pub const case = tests_mod.testCase;
 pub const tests = tests_mod.tests;
 pub const benchmark = tests_mod.benchmark;

@@ -51,7 +51,7 @@ fn onStartup(
     else if (mem.eql(u8, format_text, "binary"))
         .binary
     else
-        return pguana.err.raiseFmt(
+        return pguana.raiseFmt(
             .invalid_parameter_value,
             "unknown format \"{s}\"",
             .{format_text},

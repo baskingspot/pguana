@@ -100,12 +100,12 @@ fn gucText(name: []const u8) ![]const u8 {
 
 fn gucScopedWorkMem(kilobytes: i32) ![]const u8 {
     const before = try pguana.guc.get(i32, "work_mem");
-    var outer: pguana.guc.Scope = .init();
+    var outer: pguana.GucScope = .init();
     defer outer.end();
     try outer.set(i32, "work_mem", kilobytes);
     const outer_value = try pguana.guc.get(i32, "work_mem");
 
-    var inner: pguana.guc.Scope = .init();
+    var inner: pguana.GucScope = .init();
     defer inner.end();
     try inner.set(i32, "work_mem", kilobytes + 1024);
     const inner_value = try pguana.guc.get(i32, "work_mem");
@@ -174,7 +174,7 @@ fn testSet() !void {
     try testing.expectEqual(@as(i32, 25), limit);
 }
 
-fn queryWorkMem(conn: *pguana.spi.DefaultConn) !i32 {
+fn queryWorkMem(conn: *pguana.Conn) !i32 {
     return (try conn.queryOne(
         i32,
         "SELECT setting::int FROM pg_settings WHERE name = 'work_mem'",
@@ -206,7 +206,7 @@ fn testReadSettings() !void {
     )).?;
     try testing.expectEqual(page_cost, try pguana.guc.get(f64, "random_page_cost"));
 
-    var scope: pguana.guc.Scope = .init();
+    var scope: pguana.GucScope = .init();
     defer scope.end();
     try scope.set(bool, "enable_seqscan", !seqscan);
     try testing.expectEqual(!seqscan, try pguana.guc.get(bool, "enable_seqscan"));
@@ -220,7 +220,7 @@ fn testReadSettings() !void {
 fn testSuperuser() !void {
     const before = try pguana.guc.get(i32, "log_min_duration_statement");
     {
-        var scope: pguana.guc.Scope = .init();
+        var scope: pguana.GucScope = .init();
         defer scope.end();
         try scope.set(i32, "log_min_duration_statement", 321);
         try testing.expectEqual(321, try pguana.guc.get(i32, "log_min_duration_statement"));
@@ -234,13 +234,13 @@ fn testWorkMemScopes() !void {
     const baseline = try queryWorkMem(&conn);
     try testing.expectEqual(baseline, try pguana.guc.get(i32, "work_mem"));
 
-    var outer: pguana.guc.Scope = .init();
+    var outer: pguana.GucScope = .init();
     defer outer.end();
     try outer.set(i32, "work_mem", baseline + 1024);
     try testing.expectEqual(baseline + 1024, try pguana.guc.get(i32, "work_mem"));
     try testing.expectEqual(baseline + 1024, try queryWorkMem(&conn));
     {
-        var inner: pguana.guc.Scope = .init();
+        var inner: pguana.GucScope = .init();
         defer inner.end();
         try inner.set(i32, "work_mem", baseline + 2048);
         try testing.expectEqual(baseline + 2048, try pguana.guc.get(i32, "work_mem"));
@@ -270,7 +270,7 @@ fn testSearchPathScopes() !void {
         (try conn.execRowsOne([]const u8, "SELECT source FROM probe", .{})).?,
     );
 
-    var outer: pguana.guc.Scope = .init();
+    var outer: pguana.GucScope = .init();
     defer outer.end();
     try outer.set([]const u8, "search_path", "pguana_guc_one, public");
     try testing.expectEqualStrings(
@@ -278,7 +278,7 @@ fn testSearchPathScopes() !void {
         (try conn.execRowsOne([]const u8, "SELECT source FROM probe", .{})).?,
     );
     {
-        var inner: pguana.guc.Scope = .init();
+        var inner: pguana.GucScope = .init();
         defer inner.end();
         try inner.set([]const u8, "search_path", "pguana_guc_two, public");
         try testing.expectEqualStrings(
@@ -299,10 +299,10 @@ fn testSearchPathScopes() !void {
 }
 
 fn failInsideScope() !void {
-    var scope: pguana.guc.Scope = .init();
+    var scope: pguana.GucScope = .init();
     defer scope.end();
     try scope.set(i32, "work_mem", 24 * 1024);
-    return pguana.err.raise(.raise_exception, "unexpected failure inside scope", .{});
+    return pguana.raise(.raise_exception, "unexpected failure inside scope", .{});
 }
 
 fn testUnexpectedErrorRestores() !void {
@@ -310,9 +310,9 @@ fn testUnexpectedErrorRestores() !void {
     try testing.expectError(error.PgError, failInsideScope());
     try testing.expectEqualStrings(
         "unexpected failure inside scope",
-        pguana.err.current().message,
+        pguana.currentError().message,
     );
-    pguana.err.clear();
+    pguana.clearError();
     try testing.expectEqual(baseline, try pguana.guc.get(i32, "work_mem"));
 }
 
@@ -320,21 +320,21 @@ const FailScopedSet = struct {
     kilobytes: i32,
 
     pub fn call(self: FailScopedSet) !void {
-        var inner: pguana.guc.Scope = .init();
+        var inner: pguana.GucScope = .init();
         defer inner.end();
         try inner.set(i32, "work_mem", self.kilobytes);
-        return pguana.err.raise(.raise_exception, "subtransaction set failed", .{});
+        return pguana.raise(.raise_exception, "subtransaction set failed", .{});
     }
 };
 
 fn testSubtransactionRollback() !void {
     const baseline = try pguana.guc.get(i32, "work_mem");
-    var outer: pguana.guc.Scope = .init();
+    var outer: pguana.GucScope = .init();
     defer outer.end();
     try outer.set(i32, "work_mem", baseline + 1024);
-    const failed = pguana.txn.subtransaction(FailScopedSet{ .kilobytes = baseline + 2048 });
+    const failed = pguana.subtransaction(FailScopedSet{ .kilobytes = baseline + 2048 });
     try testing.expectError(error.PgError, failed);
-    pguana.err.clear();
+    pguana.clearError();
     try testing.expectEqual(baseline + 1024, try pguana.guc.get(i32, "work_mem"));
     outer.end();
     try testing.expectEqual(baseline, try pguana.guc.get(i32, "work_mem"));
@@ -349,7 +349,7 @@ fn testUnknownSetting() !void {
 }
 
 fn testUnknownScopedSetting() !void {
-    var scope: pguana.guc.Scope = .init();
+    var scope: pguana.GucScope = .init();
     defer scope.end();
     try scope.set(i32, "no_such_setting", 1024);
 }

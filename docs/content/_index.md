@@ -28,7 +28,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
 - [Memory contexts](#memory-contexts): choose where Zig allocates and when Postgres frees the memory.
-- [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
+- [Errors](#errors): ordinary Zig error unions, `pguana.raise`, and the exception guard.
 - [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
 - [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
@@ -503,15 +503,15 @@ These checks cover allocations and frees through pguana's allocators, not arbitr
 
 # Errors
 
-A function may return `T` or `!T`. The error set is inferred; inside the function, return `error` values normally. To raise a PostgreSQL error with a specific SQLSTATE, use `pguana.err.raise` or `raiseFmt`:
+A function may return `T` or `!T`. The error set is inferred; inside the function, return `error` values normally. To raise a PostgreSQL error with a specific SQLSTATE, use `pguana.raise` or `raiseFmt`:
 
 ```zig
 if (value < 0) {
-    return pguana.err.raise(.numeric_value_out_of_range, "value must not be negative", .{});
+    return pguana.raise(.numeric_value_out_of_range, "value must not be negative", .{});
 }
 ```
 
-`pguana.err.raise(sqlstate, message, options)` takes a `pg.sqlstate.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. In a callback that returns nothing, such as a hook or background worker main, use `pguana.err.fail(code, message, options)` or `pguana.err.failFmt(code, fmt, args)` instead of returning the error. `pguana.log.debug`, `.log`, `.notice`, and `.warning` write formatted messages to the PostgreSQL server log; `notice` and `warning` also reach the client. SQLSTATE names are fields of `pg.sqlstate.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.err.raiseFmt(code, fmt, args)` formats the message. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
+`pguana.raise(sqlstate, message, options)` takes a `pguana.SqlState`, a message used as written, and `RaiseOptions` with optional `.detail` and `.hint`. In a callback that returns nothing, such as a hook or background worker main, use `pguana.fail(code, message, options)` or `pguana.failFmt(code, fmt, args)` instead of returning the error. `pguana.log.debug`, `.log`, `.notice`, and `.warning` write formatted messages to the PostgreSQL server log; `notice` and `warning` also reach the client. SQLSTATE names are fields of `pguana.SqlState`, for example `.invalid_parameter_value` (22023), `.unique_violation` (23505), `.numeric_value_out_of_range` (22003), `.null_value_not_allowed` (22004), and `.datatype_mismatch` (42804). `pguana.raiseFmt(code, fmt, args)` formats the message. The report travels through the error slot and is re-raised at the wrapper boundary. Any other Zig error becomes a PostgreSQL error with SQLSTATE `XX000` and the error name in the message. A Zig panic inside a backend function is caught and reported as an internal error instead of aborting the process.
 
 pguana's generated library entry installs `pguana.log.logFn` as `std_options.logFn`, so `std.log` messages from extension code and its dependencies go to the PostgreSQL server log. `std.log` levels map as follows: `err` and `warn` to WARNING, `info` to LOG, and `debug` to DEBUG1; a non-default scope prefixes the message with the scope name.
 
@@ -521,7 +521,7 @@ For a fallible direct PostgreSQL C call, wrap it in `pguana.guard.call`:
 const text = try pguana.guard.call(c.get_namespace_name, .{namespace_oid});
 ```
 
-`guard.call` puts a PostgreSQL exception frame around the C call, so `ereport(ERROR)` longjmps back as `error.PgError` and ordinary Zig `defer`s run. Catch the error and inspect `pguana.err.current()` for SQLSTATE, message, detail, and hint. A caught PostgreSQL error poisons the transaction: the function boundary re-raises it unless a `pguana.txn.subtransaction` rolls it back first. After rollback, use [`pguana.err.consume`](#spi-and-transactions) to handle an expected SQLSTATE. A query cancel (57014) is always re-raised. `pguana.err.fail` and a Zig panic raise directly, so defers inside the callback do not run.
+`guard.call` puts a PostgreSQL exception frame around the C call, so `ereport(ERROR)` longjmps back as `error.PgError` and ordinary Zig `defer`s run. Catch the error and inspect `pguana.currentError()` for SQLSTATE, message, detail, and hint. A caught PostgreSQL error poisons the transaction: the function boundary re-raises it unless a `pguana.subtransaction` rolls it back first. After rollback, use [`pguana.consumeError`](#spi-and-transactions) to handle an expected SQLSTATE. A query cancel (57014) is always re-raised. `pguana.fail` and a Zig panic raise directly, so defers inside the callback do not run.
 
 # SPI and transactions
 
@@ -543,6 +543,8 @@ _ = try conn.exec("INSERT INTO notes (body) VALUES ($1)", .{title});
 _ = try conn.queryOne(bool, "SELECT ($1::bigint IS NULL)::boolean", .{try pguana.param(.int8, null)});
 ```
 
+`spi.connect()` returns a `pguana.Conn`. Its statements, cursors and results use `pguana.Stmt`, `pguana.Cursor`, `pguana.Rows` and `pguana.Row`. For a custom type registry, use `pguana.spi.Conn(Registry)` and the corresponding generic SPI types.
+
 The common query methods are:
 
 - `query` returns `Rows` for a read-only query; `execRows` returns `Rows` for a read-write statement, needed to see rows written earlier in the same backend call.
@@ -558,22 +560,22 @@ Functions that only read through SPI should usually set `.volatility = .stable`;
 
 A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
 
-`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. An error caught with `guard.call` outside a subtransaction aborts the function at its boundary. For the narrow exception for read-only calls, see [Parse SQL](#parse-sql). Handle a failed write after rollback:
+`pguana.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. An error caught with `guard.call` outside a subtransaction aborts the function at its boundary. For the narrow exception for read-only calls, see [Parse SQL](#parse-sql). Handle a failed write after rollback:
 
 ```zig
-pguana.txn.subtransaction(Insert{ .title = title }) catch |e| {
-    if (!pguana.err.consume(e, .unique_violation)) return e;
+pguana.subtransaction(Insert{ .title = title }) catch |e| {
+    if (!pguana.consumeError(e, .unique_violation)) return e;
 };
 ```
 
-`consume` clears only a matching, recoverable Postgres error. Every other error keeps its report. Do not use `errdefer pguana.err.clear()`: that discards the report on the path that needs it.
+`consumeError` clears only a matching, recoverable Postgres error. Every other error keeps its report. Do not use `errdefer pguana.clearError()`: that discards the report on the path that needs it.
 
-To inspect a report without clearing it, compare `pguana.err.current().sqlstate == .unique_violation`. The field is a `?pguana.err.SqlState`. It is null when no report is pending. The SQLSTATE is a copy. The message, detail and hint expire when the report changes.
+To inspect a report without clearing it, compare `pguana.currentError().sqlstate == .unique_violation`. The field is a `?pguana.SqlState`. It is null when no report is pending. The SQLSTATE is a copy. The message, detail and hint expire when the report changes.
 
-`pguana.txn.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.txn.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
+`pguana.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
 
 ```zig
-var snapshot = pguana.txn.freshSnapshot();
+var snapshot = pguana.freshSnapshot();
 defer snapshot.end();
 const count = try conn.execRowsOne(i64, "SELECT count(*) FROM t", .{});
 ```
@@ -651,10 +653,10 @@ const search_path = try pguana.guc.get([]const u8, "search_path");
 
 An unknown name raises PostgreSQL's `unrecognized configuration parameter` error with SQLSTATE `42704` (`undefined_object`), and PostgreSQL's privilege checks apply. A value that does not parse as `T` raises `datatype_mismatch` (`42804`).
 
-Override existing settings for a lexical scope with `pguana.guc.Scope`:
+Override existing settings for a lexical scope with `pguana.GucScope`:
 
 ```zig
-var scope: pguana.guc.Scope = .init();
+var scope: pguana.GucScope = .init();
 defer scope.end();
 try scope.set(i32, "work_mem", 8192);
 try scope.set([]const u8, "search_path", "pg_catalog");
@@ -775,7 +777,7 @@ fn onCommit(
 }
 ```
 
-`startup` runs once when a slot is created (`is_init = true`, with no options) and again at each decode start (`is_init = false`, with the slot options). It returns the state value; pguana allocates it in the decoding context and passes `*State` to the other callbacks. `.begin`, `.change`, and `.commit` are required; `.truncate`, `.message`, `.skip_origin`, and `.shutdown` are optional. Callback error unions propagate as PostgreSQL errors at the boundary; callbacks that return nothing may use `pguana.err.fail`. `.skip_origin(state, ctx, origin_id) bool` returns true to skip changes from that replication origin. Streaming and two-phase callbacks are not part of the API yet.
+`startup` runs once when a slot is created (`is_init = true`, with no options) and again at each decode start (`is_init = false`, with the slot options). It returns the state value; pguana allocates it in the decoding context and passes `*State` to the other callbacks. `.begin`, `.change`, and `.commit` are required; `.truncate`, `.message`, `.skip_origin`, and `.shutdown` are optional. Callback error unions propagate as PostgreSQL errors at the boundary; callbacks that return nothing may use `pguana.fail`. `.skip_origin(state, ctx, origin_id) bool` returns true to skip changes from that replication origin. Streaming and two-phase callbacks are not part of the API yet.
 
 `OutputOptions` sets `output_type` (`.binary` by default, or `.textual`) and `receive_rewrites`. `Context` exposes `options()`, `slotName()`, `memoryContext()`, `allocator()` (pinned to the decoding context), and output methods: `prepareWrite(last_write)`, `append(bytes)`, `appendByte`, `appendFmt`, `write(last_write)`, and the single-write `emit(bytes)` and `emitFmt(fmt, args)`. Only call write methods from writable callbacks (`begin`, `change`, `truncate`, `commit`, `message`); one `write` becomes one output row in `pg_logical_slot_get_changes` or one `pg_recvlogical` frame.
 
@@ -807,25 +809,25 @@ The plugin above emits text and accepts only `include-xids`. The [full example](
 
 ## Parse SQL
 
-`pguana.parse.raw(sql)` runs PostgreSQL's raw parser and returns a borrowed `pguana.List(pguana.nodes.RawStmt)`. Use `pguana.nodes.Node.tag()` or a checked `cast()` to inspect statement nodes:
+`pguana.parse.raw(sql)` runs PostgreSQL's raw parser and returns a borrowed `pguana.List(pguana.RawStmt)`. Use `pguana.Node.tag()` or a checked `cast()` to inspect statement nodes:
 
 ```zig
 fn hasUpdateWhere(sql: []const u8) !bool {
     const statements = pguana.parse.raw(sql) catch |e| {
-        if (pguana.err.consume(e, .syntax_error)) return false;
+        if (pguana.consumeError(e, .syntax_error)) return false;
         return e;
     };
     var iterator = statements.iterator();
     while (iterator.next()) |raw_stmt| {
         const stmt = raw_stmt.stmt() orelse continue;
-        const update = stmt.cast(pguana.nodes.UpdateStmt) orelse continue;
+        const update = stmt.cast(pguana.UpdateStmt) orelse continue;
         return update.hasWhereClause();
     }
     return false;
 }
 ```
 
-`pguana.parse.raw` rejects embedded NUL bytes. A syntax error returns `error.PgError` with the SQLSTATE and message in `pguana.err.current()`, but does not poison the transaction; use `pguana.err.consume(e, .syntax_error)` to handle it. Query cancellation is never recovered: it stays pending and fails the statement. The statement list and nodes borrow the current memory context, so copy anything you need after that context resets. `pguana.List(T)` also wraps pointer, `i32`, `pguana.Oid`, and `pguana.Xid` list elements.
+`pguana.parse.raw` rejects embedded NUL bytes. A syntax error returns `error.PgError` with the SQLSTATE and message in `pguana.currentError()`, but does not poison the transaction; use `pguana.consumeError(e, .syntax_error)` to handle it. Query cancellation is never recovered: it stays pending and fails the statement. The statement list and nodes borrow the current memory context, so copy anything you need after that context resets. `pguana.List(T)` also wraps pointer, `i32`, `pguana.Oid`, and `pguana.Xid` list elements.
 
 For raw PostgreSQL calls that can change state, use a [subtransaction](#spi-and-transactions).
 
@@ -843,14 +845,14 @@ fn init() void {
 
 fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
-        pguana.err.fail(.raise_exception, "only superusers can truncate", .{});
+        pguana.fail(.raise_exception, "only superusers can truncate", .{});
     }
     args.next();
 }
 
 fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
     if (args.commandType() == .delete and !args.hasWhereClause()) {
-        pguana.err.fail(.raise_exception, "DELETE requires a WHERE clause", .{});
+        pguana.fail(.raise_exception, "DELETE requires a WHERE clause", .{});
     }
     args.next();
 }
@@ -866,7 +868,7 @@ In a `post_parse_analyze` hook, Postgres has already resolved function names. Th
 const FirstCall = struct {
     id: ?pguana.Oid = null,
 
-    pub fn visit(self: *FirstCall, node: pguana.nodes.Node) pguana.Error!pguana.nodes.Visit {
+    pub fn visit(self: *FirstCall, node: pguana.Node) pguana.Error!pguana.Visit {
         self.id = node.functionId() orelse return .descend;
         return .stop;
     }
@@ -882,7 +884,7 @@ fn firstCall(args: *const pguana.hooks.post_parse_analyze.Args) !?pguana.Oid {
 
 The walk visits the query before its children. It includes subqueries and range table entries, but skips the payload of utility statements. The nodes belong to Postgres. Keep only the copied OID after the hook returns.
 
-For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.err.fail(.raise_exception, "message", .{})` (or `pguana.err.rethrow(pguana.err.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.
+For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.fail(.raise_exception, "message", .{})` (or `pguana.rethrow(pguana.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.
 
 # Background workers
 
@@ -909,9 +911,9 @@ fn workerMain(arg: i32) !void {
     try pguana.bgworker.connect("postgres", null);
     while (true) {
         pguana.bgworker.wait(100);
-        pguana.txn.transaction(tick) catch {
-            pguana.log.warning("worker tick failed: {s}", .{pguana.err.current().message});
-            pguana.err.clear();
+        pguana.transaction(tick) catch {
+            pguana.log.warning("worker tick failed: {s}", .{pguana.currentError().message});
+            pguana.clearError();
         };
     }
 }
@@ -977,7 +979,7 @@ A case transaction is rolled back, so a separate background worker cannot see ro
 ```zig
 var attempts: usize = 0;
 while (attempts < 100) : (attempts += 1) {
-    var snapshot = pguana.txn.freshSnapshot();
+    var snapshot = pguana.freshSnapshot();
     defer snapshot.end();
     const state = (try conn.execRowsOne([]const u8, "SELECT state FROM jobs WHERE id = $1", .{id})) orelse "";
     if (std.mem.eql(u8, state, "done")) return;

@@ -52,11 +52,11 @@ fn backgroundWorkerMain() !void {
     try pguana.bgworker.connect("postgres", null);
     while (true) {
         pguana.bgworker.wait(100);
-        pguana.txn.transaction(insertTick) catch {
+        pguana.transaction(insertTick) catch {
             pguana.log.warning("background worker tick failed: {s}", .{
-                pguana.err.current().message,
+                pguana.currentError().message,
             });
-            pguana.err.clear();
+            pguana.clearError();
         };
     }
 }
@@ -89,7 +89,7 @@ fn testWorkerWrites() !void {
     var attempts: usize = 0;
     while (attempts < 100) : (attempts += 1) {
         const count = blk: {
-            var snapshot = pguana.txn.freshSnapshot();
+            var snapshot = pguana.freshSnapshot();
             defer snapshot.end();
             break :blk readLogCount() catch 0;
         };

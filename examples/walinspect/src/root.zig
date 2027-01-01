@@ -126,7 +126,7 @@ fn testStaleRecord() !void {
         defer reader.deinit();
         record = try reader.next();
     }
-    const stale = record orelse return pguana.err.raise(
+    const stale = record orelse return pguana.raise(
         .internal_error,
         "no WAL record found for stale check",
         .{},

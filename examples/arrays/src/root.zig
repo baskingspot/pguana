@@ -102,7 +102,7 @@ pub const extension = pguana.extension(.{
 
 fn sqEuclid(a: []const f32, b: []const f32) !f32 {
     if (a.len != b.len) {
-        return pguana.err.raise(.invalid_parameter_value, "arrays must have equal length", .{});
+        return pguana.raise(.invalid_parameter_value, "arrays must have equal length", .{});
     }
     var sum: f32 = 0;
     for (a, b) |x, y| {
@@ -194,7 +194,7 @@ fn anyCount(input: pguana.AnyArray) i64 {
 fn anyDoubled(input: pguana.AnyArray) !pguana.AnyArray {
     const items = try input.as(i32);
     const slice = items.slice() orelse {
-        return pguana.err.raise(
+        return pguana.raise(
             .datatype_mismatch,
             "any_doubled needs a one-dimensional int array without NULLs",
             .{},
