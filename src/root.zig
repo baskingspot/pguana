@@ -31,8 +31,17 @@ pub const symbol = ext.symbol;
 pub const hookFn = @import("hook.zig").hookFn;
 pub const hooks = @import("hook.zig");
 pub const Command = hooks.Command;
+pub const ExecutorCheckPermsArgs = hooks.executor_check_perms.Args;
+pub const ExecutorCheckPermsHandler = hooks.executor_check_perms.Handler;
 pub const FunctionEvent = hooks.fmgr.Event;
 pub const FunctionHookArgs = hooks.fmgr.Args;
+pub const PermissionDecision = hooks.executor_check_perms.Decision;
+pub const PermissionEvent = hooks.executor_check_perms.Event;
+pub const PermissionInfo = hooks.executor_check_perms.PermissionInfo;
+pub const RangeKind = hooks.executor_check_perms.RangeKind;
+pub const RangeTableEntry = hooks.executor_check_perms.RangeTableEntry;
+pub const RelationOperation = hooks.executor_check_perms.Operation;
+pub const RelationOperations = hooks.executor_check_perms.Operations;
 pub const print = @import("cstr.zig").print;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;
@@ -177,4 +186,5 @@ test {
     _ = @import("oid.zig");
 
     _ = @import("fmgr.zig");
+    _ = @import("executor.zig");
 }

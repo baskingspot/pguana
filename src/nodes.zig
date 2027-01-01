@@ -30,6 +30,7 @@ pub const NodeTag = enum(u32) {
     type_name = c.T_TypeName,
     string = c.T_String,
     range_table_entry = c.T_RangeTblEntry,
+    range_table_permission_info = c.T_RTEPermissionInfo,
     list = c.T_List,
     int_list = c.T_IntList,
     oid_list = c.T_OidList,
@@ -264,7 +265,8 @@ pub const Node = struct {
             @compileError("pguana: node type must declare node_tag");
         }
         if (self.tag() != T.node_tag) return null;
-        return T.fromNode(self);
+        if (@hasDecl(T, "fromNode")) return T.fromNode(self);
+        return .{ .raw = @ptrCast(@alignCast(self.raw)) };
     }
 };
 
@@ -275,10 +277,6 @@ pub const Visit = enum { descend, stop };
 pub const Query = struct {
     raw: *c.Query,
     pub const node_tag: NodeTag = .query;
-
-    fn fromNode(node: Node) Query {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     /// Borrow the utility statement, if present. Query.walk skips this subtree.
     pub fn utility(self: Query) ?Node {
@@ -298,10 +296,6 @@ pub const Query = struct {
 pub const Constant = struct {
     raw: *c.Const,
     pub const node_tag: NodeTag = .constant;
-
-    fn fromNode(node: Node) Constant {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     pub fn typeOid(self: Constant) types.TypeOid {
         return @fromBackingInt(self.raw.consttype);
@@ -383,10 +377,6 @@ pub const DefElemAction = enum { set, add, drop };
 pub const DefElem = struct {
     raw: *c.DefElem,
     pub const node_tag: NodeTag = .def_elem;
-
-    fn fromNode(node: Node) DefElem {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     /// The option name (`defname`).
     pub fn name(self: DefElem) err.Error![]const u8 {
@@ -519,10 +509,6 @@ pub const TypeName = struct {
     raw: *c.TypeName,
     pub const node_tag: NodeTag = .type_name;
 
-    fn fromNode(node: Node) TypeName {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     /// The possibly schema-qualified name parts.
     pub fn qualifiedName(self: TypeName) err.Error!NameParts {
         return NameParts.init(@ptrCast(self.raw.names));
@@ -574,10 +560,6 @@ pub const ExecuteStmt = struct {
     raw: *c.ExecuteStmt,
     pub const node_tag: NodeTag = .execute;
 
-    fn fromNode(node: Node) ExecuteStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     pub fn name(self: ExecuteStmt) [:0]const u8 {
         return std.mem.span(@as([*:0]const u8, @ptrCast(self.raw.name)));
     }
@@ -614,10 +596,6 @@ pub const CopyStmt = struct {
     pub const node_tag: NodeTag = .copy;
     pub const Endpoint = union(enum) { client, file: [:0]const u8, program: [:0]const u8 };
 
-    fn fromNode(node: Node) CopyStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     pub fn endpoint(self: CopyStmt) Endpoint {
         const name = self.raw.filename orelse return .client;
         const text = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
@@ -643,10 +621,6 @@ pub const CreateFunctionStmt = struct {
     raw: *c.CreateFunctionStmt,
     pub const node_tag: NodeTag = .create_function;
 
-    fn fromNode(node: Node) CreateFunctionStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     /// The option list (AS, LANGUAGE, STRICT, ...), checked as DefElems.
     pub fn options(self: CreateFunctionStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.options));
@@ -657,10 +631,6 @@ pub const CreateFunctionStmt = struct {
 pub const AlterFunctionStmt = struct {
     raw: *c.AlterFunctionStmt,
     pub const node_tag: NodeTag = .alter_function;
-
-    fn fromNode(node: Node) AlterFunctionStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     /// The option action list (IMMUTABLE, STRICT, COST, SET, ...).
     pub fn actions(self: AlterFunctionStmt) err.Error!StatementOptions {
@@ -673,10 +643,6 @@ pub const DefineStmt = struct {
     raw: *c.DefineStmt,
     pub const node_tag: NodeTag = .define;
 
-    fn fromNode(node: Node) DefineStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     /// The definition option list, checked as DefElems.
     pub fn definition(self: DefineStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.definition));
@@ -687,10 +653,6 @@ pub const DefineStmt = struct {
 pub const AlterForeignServerStmt = struct {
     raw: *c.AlterForeignServerStmt,
     pub const node_tag: NodeTag = .alter_foreign_server;
-
-    fn fromNode(node: Node) AlterForeignServerStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     /// The option list, checked as DefElems.
     pub fn options(self: AlterForeignServerStmt) err.Error!StatementOptions {
@@ -703,10 +665,6 @@ pub const CreateStmt = struct {
     raw: *c.CreateStmt,
     pub const node_tag: NodeTag = .create;
 
-    fn fromNode(node: Node) CreateStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     /// The WITH clause option list, checked as DefElems.
     pub fn options(self: CreateStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.options));
@@ -718,10 +676,6 @@ pub const RawStmt = struct {
     raw: *c.RawStmt,
 
     pub const node_tag: NodeTag = .raw;
-
-    fn fromNode(node: Node) RawStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     /// The statement node, or null when the raw statement has no statement.
     pub fn stmt(self: RawStmt) ?Node {
@@ -745,10 +699,6 @@ pub const UpdateStmt = struct {
 
     pub const node_tag: NodeTag = .update;
 
-    fn fromNode(node: Node) UpdateStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     pub fn whereClause(self: UpdateStmt) ?Node {
         return Node.fromC(self.raw.whereClause);
     }
@@ -764,10 +714,6 @@ pub const DeleteStmt = struct {
 
     pub const node_tag: NodeTag = .delete;
 
-    fn fromNode(node: Node) DeleteStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
-
     pub fn whereClause(self: DeleteStmt) ?Node {
         return Node.fromC(self.raw.whereClause);
     }
@@ -782,10 +728,6 @@ pub const SelectStmt = struct {
     raw: *c.SelectStmt,
 
     pub const node_tag: NodeTag = .select;
-
-    fn fromNode(node: Node) SelectStmt {
-        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
-    }
 
     pub fn whereClause(self: SelectStmt) ?Node {
         return Node.fromC(self.raw.whereClause);

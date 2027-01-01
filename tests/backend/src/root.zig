@@ -20,6 +20,9 @@ pub const tests = pguana.tests(.{
                 .message_contains = "unexpected node tag",
             },
         }),
+        pguana.case("executor hook chains and restores previous", testExecutorChain, .{}),
+        pguana.case("executor hook preserves deny and non-throwing paths", testExecutorDeny, .{}),
+        pguana.case("executor hook propagates errors", testExecutorErrors, .{}),
     },
 });
 
@@ -115,4 +118,169 @@ fn testHookChain() !void {
     try testing.expectEqual(4, Chain.previous_ends);
     // Each context lifetime sees counters 1 then 2, at the same slot address.
     try testing.expectEqual(6, Chain.ends);
+}
+
+const ExecutorPrevious = struct {
+    const c = pguana.c;
+    const params = @typeInfo(pguana.hookFn(c.ExecutorCheckPerms_hook_type)).@"fn".param_types;
+
+    var calls: u32 = 0;
+    var allow = true;
+    var report = true;
+    var lists_are_null = false;
+
+    fn check(
+        range_table: params[0].?,
+        permission_infos: params[1].?,
+        ereport_on_violation: params[2].?,
+    ) callconv(.c) bool {
+        calls += 1;
+        report = ereport_on_violation;
+        lists_are_null = range_table == null and permission_infos == null;
+        return allow;
+    }
+};
+
+const ExecutorHandler = struct {
+    var calls: u32 = 0;
+
+    fn check(_: *const pguana.ExecutorCheckPermsArgs) pguana.Error!pguana.PermissionDecision {
+        calls += 1;
+        return .allow;
+    }
+};
+
+var saved_executor_hook: @TypeOf(pguana.c.ExecutorCheckPerms_hook) = null;
+
+fn testExecutorChain() !void {
+    const c = pguana.c;
+    saved_executor_hook = c.ExecutorCheckPerms_hook;
+    defer c.ExecutorCheckPerms_hook = saved_executor_hook;
+    ExecutorPrevious.calls = 0;
+    ExecutorPrevious.allow = true;
+    ExecutorPrevious.report = true;
+    ExecutorPrevious.lists_are_null = false;
+    ExecutorHandler.calls = 0;
+    c.ExecutorCheckPerms_hook = ExecutorPrevious.check;
+    pguana.hooks.executor_check_perms.set(ExecutorHandler.check);
+    defer pguana.hooks.executor_check_perms.remove();
+
+    try testing.expect(try pguana.guard.call(c.ExecCheckPermissions, .{ null, null, false }));
+    try testing.expectEqual(@as(u32, 1), ExecutorPrevious.calls);
+    try testing.expect(!ExecutorPrevious.report);
+    try testing.expect(ExecutorPrevious.lists_are_null);
+    try testing.expectEqual(@as(u32, 1), ExecutorHandler.calls);
+
+    ExecutorPrevious.allow = false;
+    try testing.expect(!try pguana.guard.call(c.ExecCheckPermissions, .{ null, null, false }));
+    try testing.expect(!try pguana.guard.call(c.ExecCheckPermissions, .{ null, null, true }));
+    try testing.expectEqual(@as(u32, 3), ExecutorPrevious.calls);
+    try testing.expectEqual(@as(u32, 1), ExecutorHandler.calls);
+
+    ExecutorPrevious.allow = true;
+    pguana.hooks.executor_check_perms.remove();
+    try testing.expectEqual(ExecutorPrevious.check, c.ExecutorCheckPerms_hook);
+    try testing.expect(try pguana.guard.call(c.ExecCheckPermissions, .{ null, null, false }));
+    try testing.expectEqual(@as(u32, 4), ExecutorPrevious.calls);
+    try testing.expectEqual(@as(u32, 1), ExecutorHandler.calls);
+}
+
+const ExecutorDeny = struct {
+    var report = true;
+
+    fn check(args: *const pguana.ExecutorCheckPermsArgs) pguana.Error!pguana.PermissionDecision {
+        report = args.ereport_on_violation;
+        return .deny;
+    }
+};
+
+fn testExecutorDeny() !void {
+    const c = pguana.c;
+    const old = c.ExecutorCheckPerms_hook;
+    defer c.ExecutorCheckPerms_hook = old;
+    c.ExecutorCheckPerms_hook = null;
+    pguana.hooks.executor_check_perms.set(ExecutorDeny.check);
+    defer pguana.hooks.executor_check_perms.remove();
+
+    try testing.expect(!try pguana.guard.call(c.ExecCheckPermissions, .{ null, null, false }));
+    try testing.expect(!ExecutorDeny.report);
+    try testing.expect(pguana.currentError().sqlstate == null);
+
+    const DenyCall = struct {
+        const Self = @This();
+
+        pub fn call(_: Self) !void {
+            _ = try pguana.guard.call(pguana.c.ExecCheckPermissions, .{ null, null, true });
+        }
+    };
+    try testing.expectError(error.PgError, pguana.subtransaction(DenyCall{}));
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .insufficient_privilege);
+    try testing.expectEqualStrings("permission denied", report.message);
+    pguana.clearError();
+    try testing.expect(ExecutorDeny.report);
+}
+
+const ExecutorError = struct {
+    var calls: u32 = 0;
+
+    fn check(_: *const pguana.ExecutorCheckPermsArgs) pguana.Error!pguana.PermissionDecision {
+        calls += 1;
+        return pguana.raise(.invalid_parameter_value, "executor handler failed", .{
+            .detail = "handler detail",
+            .hint = "handler hint",
+        });
+    }
+};
+
+const ExecutorFailPrevious = struct {
+    const c = pguana.c;
+    const params = @typeInfo(pguana.hookFn(c.ExecutorCheckPerms_hook_type)).@"fn".param_types;
+
+    fn check(
+        _: params[0].?,
+        _: params[1].?,
+        _: params[2].?,
+    ) callconv(.c) bool {
+        pguana.fail(.raise_exception, "previous executor hook failed", .{
+            .detail = "previous detail",
+        });
+    }
+};
+
+fn testExecutorErrors() !void {
+    const c = pguana.c;
+    const old = c.ExecutorCheckPerms_hook;
+    defer c.ExecutorCheckPerms_hook = old;
+    c.ExecutorCheckPerms_hook = null;
+    ExecutorError.calls = 0;
+    pguana.hooks.executor_check_perms.set(ExecutorError.check);
+    defer pguana.hooks.executor_check_perms.remove();
+
+    const ErrorCall = struct {
+        const Self = @This();
+
+        pub fn call(_: Self) !void {
+            _ = try pguana.guard.call(pguana.c.ExecCheckPermissions, .{ null, null, true });
+        }
+    };
+    try testing.expectError(error.PgError, pguana.subtransaction(ErrorCall{}));
+    var report = pguana.currentError();
+    try testing.expect(report.sqlstate == .invalid_parameter_value);
+    try testing.expectEqualStrings("executor handler failed", report.message);
+    try testing.expectEqualStrings("handler detail", report.detail);
+    try testing.expectEqualStrings("handler hint", report.hint);
+    pguana.clearError();
+    try testing.expectEqual(@as(u32, 1), ExecutorError.calls);
+
+    pguana.hooks.executor_check_perms.remove();
+    c.ExecutorCheckPerms_hook = ExecutorFailPrevious.check;
+    pguana.hooks.executor_check_perms.set(ExecutorError.check);
+    try testing.expectError(error.PgError, pguana.subtransaction(ErrorCall{}));
+    report = pguana.currentError();
+    try testing.expect(report.sqlstate == .raise_exception);
+    try testing.expectEqualStrings("previous executor hook failed", report.message);
+    try testing.expectEqualStrings("previous detail", report.detail);
+    pguana.clearError();
+    try testing.expectEqual(@as(u32, 1), ExecutorError.calls);
 }

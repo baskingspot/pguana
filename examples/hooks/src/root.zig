@@ -251,8 +251,10 @@ const Probe = struct {
 
     pub fn visit(self: *Probe, node: pguana.Node) pguana.Error!pguana.Visit {
         if (node.is(pguana.Query)) self.queries += 1;
-        if (node.tag() == .range_table_entry) self.entries += 1;
-        if (node.relationId() != null) self.relations += 1;
+        if (node.cast(pguana.RangeTableEntry)) |entry| {
+            self.entries += 1;
+            if (entry.kind() == .relation and node.relationId() != null) self.relations += 1;
+        }
         switch (node.tag()) {
             .aggregate => self.aggregate = node.functionId(),
             .window_function => self.window = node.functionId(),

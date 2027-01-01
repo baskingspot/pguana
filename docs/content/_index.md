@@ -186,6 +186,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Hello](https://github.com/baskingspot/pguana/blob/main/examples/hello/src/root.zig): call a Zig function from SQL and test it inside Postgres.
 - [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
+- [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
@@ -956,6 +957,41 @@ On success, Postgres sends `.end`. On error, it sends `.abort` while the origina
 
 Install, replace or remove handlers only between calls. `pguana.hooks.fmgr.remove()` disables the handler. It restores the previous hook if no later hook wraps it.
 
+## Observe relation privileges
+
+Postgres calls `ExecutorCheckPerms_hook` after its own relation checks pass. Install a handler from `_PG_init` with `pguana.hooks.executor_check_perms.set(handler)`:
+
+```zig
+var watched: pguana.Oid = .invalid;
+
+fn init() void {
+    pguana.hooks.executor_check_perms.set(observePrivileges);
+}
+
+fn observePrivileges(
+    args: *const pguana.ExecutorCheckPermsArgs,
+) pguana.Error!pguana.PermissionDecision {
+    var permissions = try args.permissionInfos();
+    var infos = permissions.iterator();
+    while (infos.next()) |info| {
+        if (info.relation().value == watched.value and
+            info.operations().contains(.update))
+        {
+            return args.deny("updates are disabled for the watched relation", .{});
+        }
+    }
+    return .allow;
+}
+```
+
+`args.permissionInfos()` borrows PostgreSQL's `rtePermInfos` list as `pguana.List(pguana.PermissionInfo)`. Each entry records the relation (`relation()`, a `pguana.Oid`), its required operations (`operations()`, a `pguana.RelationOperations` set of `read`, `insert`, `update`, and `delete`), the check-as role (`checkAsUser()`, a `?pguana.Oid`; null means the current user), and whether inheritance children are checked separately (`inherits()`). `args.events()` returns one `pguana.PermissionEvent` per required operation with the same fields. Use these values for privilege checks.
+
+`args.rangeTable()` borrows PostgreSQL's `rangeTable` list as `pguana.List(pguana.RangeTableEntry)`. Range table entries include joins, subqueries, functions, and relation references. `kind()` returns a `pguana.RangeKind`, `relation()` returns a `?pguana.Oid`, and `permissionIndex()` returns the 1-based index into `permissionInfos()` or null when no check applies. The range table carries no required privileges. Read privileges from `permissionInfos()` or `events()`, not from the range table.
+
+Postgres checks every permission entry before the hook runs. A core denial raises `insufficient_privilege` or returns false without calling the hook, so the hook cannot grant privileges Postgres denied. Return `.allow` to accept the checked privileges. A bare `.deny` raises `insufficient_privilege` when `args.ereport_on_violation` is true. `args.deny(message, options)` raises with `insufficient_privilege`, your message, and the detail and hint from `options`. When `args.ereport_on_violation` is false, as in the `RI_Initial_Check` that `ALTER TABLE ... ADD FOREIGN KEY` runs, `args.deny` returns `.deny` and the wrapper returns false without raising; Postgres falls back to trigger validation. A Zig error returned from the handler reaches PostgreSQL with its SQLSTATE, message, detail, and hint.
+
+The wrapper calls the previous hook first. If the previous hook returns false, the handler is skipped and false is returned. A Postgres error from the previous hook or the handler propagates with its report intact. `pguana.hooks.executor_check_perms.remove()` disables the handler and restores the captured hook when this wrapper is still topmost. If a newer hook wraps it, `remove()` leaves a pass-through until the newer hook is removed and `remove()` runs again. Install, replace, or remove the hook only between queries. See [examples/executor](https://github.com/baskingspot/pguana/tree/main/examples/executor) for a disposable-schema test suite.
+
 # Background workers
 
 A background worker registers from `_PG_init`, loaded through `shared_preload_libraries`:
@@ -1164,3 +1200,4 @@ Not implemented:
 
 - Windows support: pguana targets Unix-like systems.
 - Function-manager hooks do not see PostgreSQL's built-in functions, and they also see `SECURITY DEFINER` and `proconfig` calls whose `needs` returned false; filter by `args.oid`. Removing `pguana.hooks.fmgr` while a newer hook is installed over it leaves a pass-through in the chain until the newer hook is removed and `remove` runs again.
+- `PermissionInfo` exposes relation-level required operations. Column-level ACL bitmaps (`selectedCols`, `insertedCols`, and `updatedCols`) are not exposed.

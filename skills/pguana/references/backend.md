@@ -48,6 +48,8 @@ For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` 
 
 To forward a statement, call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
 
+For relation privilege checks, `pguana.hooks.executor_check_perms.set(handler)` observes `ExecutorCheckPerms_hook`. Read required operations and typed relation and role OIDs from `args.permissionInfos()` or `args.events()`, not from `args.rangeTable()`. Return `.allow` or call `args.deny("message", .{})`; when `args.ereport_on_violation` is false, `args.deny` returns `.deny` and the wrapper returns false without raising.
+
 ## Triggers
 
 Declare tables with `pguana.sql(ddl, .{ .name = "table_name", .bootstrap = true })` in `.sql`. Put `CREATE TRIGGER` in a separate named block without `.bootstrap`, after generated functions.

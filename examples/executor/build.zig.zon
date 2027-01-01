@@ -1,0 +1,15 @@
+.{
+    .name = .executor,
+    .version = "0.1.0",
+    .fingerprint = 0xf7728bd474ea946a,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .pguana = .{ .path = "../.." },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "tests",
+    },
+}

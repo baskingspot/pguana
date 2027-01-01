@@ -7,6 +7,8 @@ const err = @import("err.zig");
 const guard = @import("guard.zig");
 const nodes = @import("nodes.zig");
 
+/// Executor permission-check hooks for observing relation privileges.
+pub const executor_check_perms = @import("executor.zig");
 /// Function-manager hooks for function call instrumentation.
 pub const fmgr = @import("fmgr.zig");
 /// A statement node tag from PostgreSQL's `NodeTag`, for utility hooks.
