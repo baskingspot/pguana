@@ -3,32 +3,33 @@ title = "Quickstart"
 template = "quickstart.html"
 +++
 
-Write PostgreSQL extensions in Zig.
+# Write PostgreSQL extensions in Zig.
 
-The starter adds `greet(text)` to Postgres. Run it in a private database without a system install. Already have an extension? See the [guide](guide/) or the [API reference](api/).
-
-# Getting started
+Add `greet(text)` to Postgres, call it from SQL and test it in a private cluster. You need no write access to the Postgres installation.
 
 ## Install
 
-Start in an empty directory as a non-root user. Choose one setup.
-
-**With Zig and Postgres**, use Zig 0.17.1 and PostgreSQL 18 or 19 with server headers on [Linux](guide/#platforms-and-compatibility). Put `pg_config` on `PATH` or set `PG_CONFIG` to its path. Check `pg_config --bindir` for `postgres`, `initdb`, `pg_ctl` and `psql`.
+Start in an empty directory as a non-root user. On [Linux](guide/#platforms-and-compatibility), install Zig 0.17.1, PostgreSQL 18 or 19 and the server headers. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path. Check `pg_config --bindir` for `postgres`, `initdb`, `pg_ctl` and `psql`.
 
 ```sh
 curl -fsSL https://baskingspot.dev/pguana/v0.1.0.tar.gz | tar -xz --strip-components=2 pguana-0.1.0/starter
 ```
 
-**With Nix**, the starter includes a development shell with Zig 0.17.1 and PostgreSQL 18 or 19.
+<details>
+<summary>Use Nix instead</summary>
 
 ```sh
 nix flake init -t github:baskingspot/pguana/v0.1.0
-nix develop              # or nix develop .#pg19 for PostgreSQL 19
+nix develop
 ```
+
+For PostgreSQL 19, use `nix develop .#pg19`. Both shells include Zig 0.17.1.
+
+</details>
 
 ## Run the extension
 
-With either setup, add pguana and call `greet`:
+Add pguana to the starter and call `greet`:
 
 ```sh
 zig fetch --save https://baskingspot.dev/pguana/v0.1.0.tar.gz
@@ -66,5 +67,7 @@ zig build stop
 ```
 
 The starter runs one Zig test and one SQL test in a fresh Postgres cluster. `stop` shuts down the development server and keeps its data.
+
+---
 
 Try [a null argument](guide/#let-postgres-pass-a-null), [inspect a query before it runs](guide/#hooks) or read [why we chose Zig](guide/#why-zig).
