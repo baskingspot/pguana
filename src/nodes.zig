@@ -26,6 +26,9 @@ pub const NodeTag = enum(u32) {
     null_if = c.T_NullIfExpr,
     collate_expr = c.T_CollateExpr,
     constant = c.T_Const,
+    def_elem = c.T_DefElem,
+    type_name = c.T_TypeName,
+    string = c.T_String,
     range_table_entry = c.T_RangeTblEntry,
     list = c.T_List,
     int_list = c.T_IntList,
@@ -370,7 +373,203 @@ fn walkTree(root: *c.Node, visitor: anytype) err.Error!bool {
     return stopped;
 }
 
-/// An EXECUTE statement. The arguments are raw expressions, not evaluated values.
+/// The action a `DefElem` carries in ALTER ... OPTIONS. Statements that do not
+/// write SET, ADD or DROP leave the action unspecified; `DefElem.action()`
+/// returns null for those.
+pub const DefElemAction = enum { set, add, drop };
+
+/// A typed PostgreSQL `DefElem` option. It borrows the parse tree; the
+/// argument accessors follow PostgreSQL's `defGet*` rules.
+pub const DefElem = struct {
+    raw: *c.DefElem,
+    pub const node_tag: NodeTag = .def_elem;
+
+    fn fromNode(node: Node) DefElem {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The option name (`defname`).
+    pub fn name(self: DefElem) err.Error![]const u8 {
+        const ptr = self.raw.defname;
+        if (ptr == null) {
+            return err.raise(.internal_error, "PostgreSQL option has no name", .{});
+        }
+        const text: [*:0]const u8 = @ptrCast(ptr);
+        return std.mem.span(text);
+    }
+
+    /// The option namespace (`defnamespace`), or null when unqualified.
+    pub fn namespace(self: DefElem) ?[]const u8 {
+        const ptr = self.raw.defnamespace;
+        if (ptr == null) return null;
+        const text: [*:0]const u8 = @ptrCast(ptr);
+        return std.mem.span(text);
+    }
+
+    /// The SET, ADD or DROP action, or null when unspecified.
+    pub fn action(self: DefElem) ?DefElemAction {
+        return switch (self.raw.defaction) {
+            c.DEFELEM_SET => .set,
+            c.DEFELEM_ADD => .add,
+            c.DEFELEM_DROP => .drop,
+            else => null,
+        };
+    }
+
+    /// Byte offset of the option in the SQL string, or -1 when unknown.
+    pub fn location(self: DefElem) i32 {
+        return self.raw.location;
+    }
+
+    /// The argument as text with `defGetString` semantics: integers and floats
+    /// become their literal text, booleans "true"/"false", type names and
+    /// name lists their formatted names, and `*` stays "*". An option without
+    /// a parameter raises `syntax_error`. The result borrows the parse tree or
+    /// the current memory context.
+    pub fn string(self: DefElem) err.Error![]const u8 {
+        const ptr = try guard.callRecoverable(c.defGetString, .{self.raw});
+        if (ptr == null) {
+            return err.raise(.internal_error, "PostgreSQL returned no option string", .{});
+        }
+        const text: [*:0]const u8 = @ptrCast(ptr);
+        return std.mem.span(text);
+    }
+
+    /// The argument as a boolean with `defGetBoolean` semantics: a bare
+    /// option is true, 0/1 and true/false/on/off (case-insensitive) are
+    /// accepted, and anything else raises `syntax_error`.
+    pub fn boolean(self: DefElem) err.Error!bool {
+        return guard.callRecoverable(c.defGetBoolean, .{self.raw});
+    }
+
+    /// The argument as a type name with `defGetTypeName` semantics. A quoted
+    /// string is accepted for backwards compatibility; other node kinds raise
+    /// `syntax_error`.
+    pub fn typeName(self: DefElem) err.Error!TypeName {
+        const raw = try guard.callRecoverable(c.defGetTypeName, .{self.raw});
+        if (raw == null) {
+            return err.raise(.internal_error, "PostgreSQL returned no type name", .{});
+        }
+        return .{ .raw = @ptrCast(raw) };
+    }
+
+    /// The argument as a qualified name with `defGetQualifiedName` semantics.
+    /// A TypeName contributes its name parts, a List its String elements, and
+    /// a quoted String becomes one unqualified name. Other kinds raise
+    /// `syntax_error`. The result borrows the parse tree or the current memory
+    /// context.
+    pub fn qualifiedName(self: DefElem) err.Error!NameParts {
+        const raw = try guard.callRecoverable(c.defGetQualifiedName, .{self.raw});
+        return NameParts.init(@ptrCast(raw));
+    }
+};
+
+/// A borrowed qualified name: PostgreSQL's list of String name parts.
+pub const NameParts = struct {
+    const Part = struct {
+        raw: *c.String,
+        pub const node_tag: NodeTag = .string;
+    };
+    parts: List(Part),
+
+    fn init(raw: ?*c.List) err.Error!NameParts {
+        const parts: List(Part) = try .init(raw);
+        for (0..parts.len()) |i| {
+            if (parts.get(i)) |part| {
+                if (part.raw.sval != null) continue;
+            }
+            return err.raise(.internal_error, "missing name component", .{});
+        }
+        return .{ .parts = parts };
+    }
+
+    pub fn len(self: NameParts) usize {
+        return self.parts.len();
+    }
+
+    pub fn isEmpty(self: NameParts) bool {
+        return self.parts.isEmpty();
+    }
+
+    pub fn get(self: NameParts, index: usize) ?[]const u8 {
+        const part = self.parts.get(index) orelse return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(part.raw.sval)));
+    }
+
+    /// Iterate the name parts in written order, from left to right.
+    pub fn iterator(self: NameParts) Iterator {
+        return .{ .name = self, .index = 0 };
+    }
+
+    pub const Iterator = struct {
+        name: NameParts,
+        index: usize,
+
+        pub fn next(self: *Iterator) ?[]const u8 {
+            const index = self.index;
+            const part = self.name.get(index) orelse return null;
+            self.index += 1;
+            return part;
+        }
+    };
+};
+
+/// A borrowed `TypeName` from a `DefElem` argument.
+pub const TypeName = struct {
+    raw: *c.TypeName,
+    pub const node_tag: NodeTag = .type_name;
+
+    fn fromNode(node: Node) TypeName {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The possibly schema-qualified name parts.
+    pub fn qualifiedName(self: TypeName) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.names));
+    }
+};
+
+/// A borrowed, checked list of `DefElem` options shared by statements with
+/// option lists. `init` rejects a list whose elements are not DefElems.
+pub const StatementOptions = struct {
+    list: List(DefElem),
+
+    /// Wrap a borrowed PostgreSQL List, checking every element is a DefElem.
+    pub fn init(raw: ?*c.List) err.Error!StatementOptions {
+        const list: List(DefElem) = try .init(raw);
+        return .{ .list = list };
+    }
+
+    pub fn len(self: StatementOptions) usize {
+        return self.list.len();
+    }
+
+    pub fn isEmpty(self: StatementOptions) bool {
+        return self.list.isEmpty();
+    }
+
+    /// Return the option at `index`, or null when out of range.
+    pub fn get(self: StatementOptions, index: usize) ?DefElem {
+        return self.list.get(index);
+    }
+
+    /// Iterate the options in source order.
+    pub fn iterator(self: StatementOptions) List(DefElem).Iterator {
+        return self.list.iterator();
+    }
+
+    /// Return the first option with this unqualified name in source order, or
+    /// null. Use iteration when duplicate names matter.
+    pub fn find(self: StatementOptions, name: []const u8) err.Error!?DefElem {
+        var it = self.iterator();
+        while (it.next()) |option| {
+            if (std.mem.eql(u8, try option.name(), name)) return option;
+        }
+        return null;
+    }
+};
+
+/// A raw EXECUTE statement. The arguments are raw expressions, not evaluated values.
 pub const ExecuteStmt = struct {
     raw: *c.ExecuteStmt,
     pub const node_tag: NodeTag = .execute;
@@ -431,6 +630,86 @@ pub const CopyStmt = struct {
 
     pub fn whereClause(self: CopyStmt) ?Node {
         return Node.fromC(self.raw.whereClause);
+    }
+
+    /// The COPY option list, checked to contain DefElem nodes.
+    pub fn options(self: CopyStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw CREATE FUNCTION or CREATE PROCEDURE statement.
+pub const CreateFunctionStmt = struct {
+    raw: *c.CreateFunctionStmt,
+    pub const node_tag: NodeTag = .create_function;
+
+    fn fromNode(node: Node) CreateFunctionStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The option list (AS, LANGUAGE, STRICT, ...), checked as DefElems.
+    pub fn options(self: CreateFunctionStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw ALTER FUNCTION, ALTER PROCEDURE or ALTER ROUTINE statement.
+pub const AlterFunctionStmt = struct {
+    raw: *c.AlterFunctionStmt,
+    pub const node_tag: NodeTag = .alter_function;
+
+    fn fromNode(node: Node) AlterFunctionStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The option action list (IMMUTABLE, STRICT, COST, SET, ...).
+    pub fn actions(self: AlterFunctionStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.actions));
+    }
+};
+
+/// A raw CREATE AGGREGATE, OPERATOR or TYPE statement with definition options.
+pub const DefineStmt = struct {
+    raw: *c.DefineStmt,
+    pub const node_tag: NodeTag = .define;
+
+    fn fromNode(node: Node) DefineStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The definition option list, checked as DefElems.
+    pub fn definition(self: DefineStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.definition));
+    }
+};
+
+/// A raw ALTER SERVER statement. Its options carry SET, ADD and DROP actions.
+pub const AlterForeignServerStmt = struct {
+    raw: *c.AlterForeignServerStmt,
+    pub const node_tag: NodeTag = .alter_foreign_server;
+
+    fn fromNode(node: Node) AlterForeignServerStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The option list, checked as DefElems.
+    pub fn options(self: AlterForeignServerStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw CREATE TABLE statement. Foreign and partitioned tables embed it too.
+pub const CreateStmt = struct {
+    raw: *c.CreateStmt,
+    pub const node_tag: NodeTag = .create;
+
+    fn fromNode(node: Node) CreateStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The WITH clause option list, checked as DefElems.
+    pub fn options(self: CreateStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
     }
 };
 

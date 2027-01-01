@@ -829,6 +829,38 @@ fn hasUpdateWhere(sql: []const u8) !bool {
 
 `pguana.parse.raw` rejects embedded NUL bytes. A syntax error returns `error.PgError` with the SQLSTATE and message in `pguana.currentError()`, but does not poison the transaction; use `pguana.consumeError(e, .syntax_error)` to handle it. Query cancellation is never recovered: it stays pending and fails the statement. The statement list and nodes borrow the current memory context, so copy anything you need after that context resets. `pguana.List(T)` also wraps pointer, `i32`, `pguana.Oid`, and `pguana.Xid` list elements.
 
+Statements that carry PostgreSQL `DefElem` options expose a checked `pguana.StatementOptions` view: `CopyStmt.options()`, `CreateFunctionStmt.options()`, `AlterFunctionStmt.actions()`, `DefineStmt.definition()`, `AlterForeignServerStmt.options()`, and `CreateStmt.options()`. Iterate or index the options, or use `find(name)` for the first option with that unqualified name. `DefElem.name()` and `namespace()` return option names, `action()` returns `.set`, `.add`, or `.drop` (or null when unspecified), and `location()` returns the SQL byte offset.
+
+Argument accessors follow PostgreSQL's `defGet*` rules. `string()` converts integers and floats to literal text, booleans to `"true"`/`"false"`, type names and name lists to their formatted names, and `*` to `"*"`. `boolean()` treats a bare option as true and accepts 0, 1, true, false, on, and off case-insensitively. `typeName()` accepts a `TypeName` or a quoted string and returns a `pguana.TypeName`; use its `qualifiedName()` for the name parts. `qualifiedName()` accepts a `TypeName`, a list of strings, or a quoted string and returns a `pguana.NameParts` with `len()`, `get()`, and `iterator()`. For a `syntax_error`, use `pguana.consumeError(e, .syntax_error)` as for a parse error. The option list, names, and synthesized strings and lists borrow the current memory context. Do not keep them after it resets.
+
+```zig
+fn copyFormat(sql: []const u8) !?[]const u8 {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return null;
+    const stmt = raw.stmt() orelse return null;
+    const copy = stmt.cast(pguana.CopyStmt) orelse return null;
+    const options = try copy.options();
+    const option = try options.find("format") orelse return null;
+    const value = try option.string();
+    return value;
+}
+
+fn functionStrict(sql: []const u8) !?bool {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return null;
+    const stmt = raw.stmt() orelse return null;
+    const options = if (stmt.cast(pguana.CreateFunctionStmt)) |create|
+        try create.options()
+    else if (stmt.cast(pguana.AlterFunctionStmt)) |alter|
+        try alter.actions()
+    else
+        return null;
+    const option = try options.find("strict") orelse return null;
+    const value = try option.boolean();
+    return value;
+}
+```
+
 For raw PostgreSQL calls that can change state, use a [subtransaction](#spi-and-transactions).
 
 ## Hooks
