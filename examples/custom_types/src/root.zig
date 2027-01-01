@@ -328,6 +328,7 @@ pub const tests = pguana.tests(.{
         pguana.case("round trips a base type", testTagBump, .{}),
         pguana.case("round trips base type arrays", testTagBumpArray, .{}),
         pguana.case("round trips custom types through SQL", testSqlRoundTrip, .{}),
+        pguana.case("round trips OIDs", testOidValues, .{}),
         pguana.case("binds scalar parameters through SPI", testScalarParams, .{}),
         pguana.case("parses an alias value", testIp4, .{}),
         pguana.case("binds custom types through SPI", testSpiCustomTypes, .{}),
@@ -505,4 +506,26 @@ test "tag round trips" {
 
 test "host mood up" {
     try testing.expectEqual(.ok, moodUp(.sad));
+}
+
+fn testOidValues() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const event_trigger = pguana.TypeOid.event_trigger.toOid();
+    const echoed = (try conn.queryOne(pguana.Oid, "SELECT oid_echo($1)", .{event_trigger})).?;
+    try testing.expectEqual(event_trigger.value, echoed.value);
+    const invalid = (try conn.queryOne(pguana.Oid, "SELECT oid_echo($1)", .{pguana.Oid.invalid})).?;
+    try testing.expectEqual(@as(u32, 0), invalid.value);
+    const custom: pguana.Oid = .{ .value = 4_242_424 };
+    const from_param = (try conn.queryOne(pguana.Oid, "SELECT oid_echo($1)", .{custom})).?;
+    try testing.expectEqual(custom.value, from_param.value);
+    const from_sql = (try conn.queryOne(pguana.Oid, "SELECT oid_echo(4242424::oid)", .{})).?;
+    try testing.expectEqual(custom.value, from_sql.value);
+    const int4 = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT $1::oid",
+        .{pguana.TypeOid.int4.toOid()},
+    )).?;
+    try testing.expectEqual(pguana.TypeOid.int4.toOid().value, int4.value);
+    try testing.expectEqual(pguana.TypeOid.int4, pguana.TypeOid.fromOid(int4));
 }

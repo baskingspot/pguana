@@ -374,14 +374,14 @@ pub const Relation = extern struct {
         return mem.span(value);
     }
 
-    pub fn columnType(self: Relation, col: usize) err.Error!Oid {
+    pub fn columnType(self: Relation, col: usize) err.Error!types.TypeOid {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
-        return .{ .value = shim.pguana_tupdesc_attr_typid(
+        return @fromBackingInt(shim.pguana_tupdesc_attr_typid(
             self.tableDesc(),
             @intCast(col),
-        ) };
+        ));
     }
 
     pub fn isRewrite(self: Relation) bool {

@@ -16,6 +16,11 @@ const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
 
+/// PostgreSQL `oid`, distinct from `u32` in signatures. Built-in type OID
+/// names live on `TypeOid`.
+pub const Oid = @import("oid.zig").Oid;
+pub const TypeOid = @import("oid.zig").TypeOid;
+
 /// A text datum borrowed from PostgreSQL. Zero-copy in and out.
 pub const Text = struct {
     datum: c.Datum,
@@ -88,13 +93,6 @@ pub const Interval = struct {
     month: i32,
 
     pub const pguana_sql_name = "interval";
-};
-
-/// PostgreSQL `oid`, distinct from `u32` in signatures.
-pub const Oid = struct {
-    value: u32,
-
-    pub const pguana_sql_name = "oid";
 };
 
 /// PostgreSQL `name`: up to 63 bytes plus a NUL terminator.
@@ -219,8 +217,8 @@ pub const AnyElement = struct {
         };
     }
 
-    pub fn typeOid(self: *const AnyElement) c.Oid {
-        return self.oid;
+    pub fn typeOid(self: *const AnyElement) TypeOid {
+        return @fromBackingInt(self.oid);
     }
 };
 
@@ -241,8 +239,8 @@ pub const AnyArray = struct {
         return self.len() == 0;
     }
 
-    pub fn elementOid(self: *const AnyArray) c.Oid {
-        return shim.pguana_array_element_type(self.array_oid);
+    pub fn elementOid(self: *const AnyArray) TypeOid {
+        return @fromBackingInt(shim.pguana_array_element_type(self.array_oid));
     }
 
     pub fn getAny(self: *const AnyArray, i: usize) err.Error!?AnyElement {
@@ -252,7 +250,7 @@ pub const AnyArray = struct {
             return null;
         }
         if (isnull) return null;
-        return .{ .datum = value, .oid = self.elementOid() };
+        return .{ .datum = value, .oid = shim.pguana_array_element_type(self.array_oid) };
     }
 
     pub fn as(self: *const AnyArray, comptime T: type) err.Error!Array(T) {
@@ -351,8 +349,8 @@ pub const FnCall = struct {
         return .{ .raw = fcinfo };
     }
 
-    pub fn collation(self: FnCall) c.Oid {
-        return self.raw[0].fncollation;
+    pub fn collation(self: FnCall) Oid {
+        return .{ .value = self.raw[0].fncollation };
     }
 };
 
