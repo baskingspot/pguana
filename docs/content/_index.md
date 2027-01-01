@@ -324,6 +324,8 @@ defer conn.finish();
 const count = (try conn.queryOne(i64, "SELECT count(*) FROM notes WHERE body = $1", .{body})) orelse 0;
 ```
 
+Give integer literals in parameter tuples an explicit type, such as `.{@as(i32, 1)}`. A bare `comptime_int` has no Postgres type OID.
+
 Parameters are a tuple of typed Zig values; an optional Zig value holding `null` binds SQL NULL directly. Use `try pguana.param(.int8, value)` when the SQL type must be explicit, or for a bare `null` whose Zig type cannot be inferred:
 
 ```zig
@@ -351,10 +353,16 @@ A read-only `query*` uses the snapshot from the start of the calling backend cal
 
 ```zig
 pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
-    error.PgError => pguana.err.clear(),
+    error.PgError => {
+        const state = pguana.err.current().sqlstate;
+        if (!std.mem.eql(u8, state, "23505")) return err;
+        pguana.err.clear();
+    },
     else => return err,
 };
 ```
+
+`pguana.err.current().sqlstate` is a byte slice. This example handles only a unique violation (`23505`). The `.sqlstate` field in a test expectation takes an enum literal such as `.unique_violation` instead.
 
 `pguana.txn.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.txn.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
 

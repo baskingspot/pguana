@@ -1,0 +1,8 @@
+{
+  "How do I create my first Postgres extension in Zig?": true,
+  "I want to move my pgrx extension to Zig. How should I expose a nullable text parameter?": true,
+  "How do I issue a query from a Zig Postgres client?": false,
+  "How does Rust pgrx expose a SQL function? Stay in Rust.": false,
+  "Write a SQL migration to add a nullable integer to accounts.": false,
+  "Why does my pguana test not see a row it just inserted?": true
+}
