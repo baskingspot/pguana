@@ -1356,6 +1356,8 @@ pub const tests = pguana.tests(.{
 });
 ```
 
+`zig build typecheck` checks the extension, backend cases and host tests without a server. It does not link or run them. Zig only checks reachable code. The build script and header translator still run.
+
 `zig build test` starts a temporary cluster with the selected `pg_config` and installs the extension. The cluster has its own port and socket. For custom server settings, add `.postgresql_conf` to `pguana.tests`, as in [Background workers](#background-workers).
 
 Each case returns `!void`. The runner commits `.setup` once, then rolls back each case. All cases see the setup data but not each other's writes. This example uses the `notes` table from [The manifest](#the-manifest) and the starter's `greet` function:

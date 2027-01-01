@@ -476,6 +476,20 @@ pub fn extension(b: *Build, options: ExtensionOptions) !void {
 
     const test_step = b.step("test", "Run host tests and in-backend tests");
     const host_tests = b.addTest(.{ .root_module = user_mod });
+    // Install and run steps request binaries. Separate compile steps keep
+    // typecheck on -fno-emit-bin even when the caller also requests a build.
+    const check = b.step("typecheck", "Check extension and test code without running it");
+    for ([_]*Build.Module{ lib_mod, test_mod }) |mod| {
+        const library = b.addLibrary(.{
+            .name = options.name,
+            .linkage = .dynamic,
+            .root_module = mod,
+        });
+        check.dependOn(&library.step);
+    }
+    const check_host = b.addTest(.{ .root_module = user_mod });
+    check.dependOn(&check_host.step);
+
     const run_host_tests = b.addRunArtifact(host_tests);
     run_host_tests.stdio = .inherit;
     test_step.dependOn(&run_host_tests.step);
