@@ -44,7 +44,10 @@ pub const MemoryContext = struct {
     }
 
     /// Pin allocations to this context even when the current context changes.
-    /// The allocator remains valid across resets, but its allocations do not.
+    /// The allocator remains valid across resets, but its allocations do not:
+    /// free them or copy what you keep before this context resets or is
+    /// deleted. Use it when a result must outlive the current context, such as
+    /// a value returned after `conn.finish()`.
     pub fn allocator(self: MemoryContext) Allocator {
         return .{ .ptr = @ptrCast(self.raw), .vtable = &pinned_vtable };
     }
@@ -163,8 +166,10 @@ comptime {
 
 /// The `std.mem.Allocator` over `CurrentMemoryContext`.
 ///
-/// This singleton holds no state:
-/// each allocation goes to whichever context is current when it runs.
+/// This singleton holds no state: each allocation goes to whichever context
+/// is current when it runs. The allocation lives until that context resets or
+/// `free` returns it; use `MemoryContext.allocator()` or `FnCall.allocator()`
+/// when the result must outlive the current context.
 pub const allocator: Allocator = .{
     .ptr = undefined,
     .vtable = &current_vtable,

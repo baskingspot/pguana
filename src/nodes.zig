@@ -589,7 +589,7 @@ pub const DefElem = struct {
     raw: *c.DefElem,
     pub const node_tag: NodeTag = .def_elem;
 
-    /// The option name (`defname`).
+    /// The option name (`defname`). Borrows the parse tree.
     pub fn name(self: DefElem) err.Error![]const u8 {
         const ptr = self.raw.defname;
         if (ptr == null) {
@@ -600,6 +600,7 @@ pub const DefElem = struct {
     }
 
     /// The option namespace (`defnamespace`), or null when unqualified.
+    /// Borrows the parse tree.
     pub fn namespace(self: DefElem) ?[]const u8 {
         const ptr = self.raw.defnamespace;
         if (ptr == null) return null;
@@ -746,6 +747,8 @@ pub const NameParts = struct {
         return self.len() == 0;
     }
 
+    /// Return name part `index` in written order, or null when out of range.
+    /// The slice borrows the parse tree or the current memory context.
     pub fn get(self: NameParts, index: usize) ?[]const u8 {
         return switch (self.source) {
             .list => |value| {
@@ -766,6 +769,8 @@ pub const NameParts = struct {
         name: NameParts,
         index: usize,
 
+        /// Return the next name part, or null at the end. Borrows the name's
+        /// storage.
         pub fn next(self: *Iterator) ?[]const u8 {
             const index = self.index;
             const part = self.name.get(index) orelse return null;
@@ -839,7 +844,8 @@ pub const StatementOptions = struct {
     }
 
     /// Return the first option with this unqualified name in source order, or
-    /// null. Use iteration when duplicate names matter.
+    /// null. The option borrows the parse tree. Use iteration when duplicate
+    /// names matter.
     pub fn find(self: StatementOptions, name: []const u8) err.Error!?DefElem {
         var it = self.iterator();
         while (it.next()) |option| {
@@ -1215,7 +1221,7 @@ pub const VariableSetStmt = struct {
         return if (self.raw.is_local) .local else .session;
     }
 
-    /// The setting name, or null for `RESET ALL`.
+    /// The setting name, or null for `RESET ALL`. Borrows the parse tree.
     pub fn name(self: VariableSetStmt) ?[]const u8 {
         const ptr = self.raw.name;
         if (ptr == null) return null;
@@ -1234,7 +1240,8 @@ pub const VariableSetStmt = struct {
     /// values. Returns null for statements without a server value (`DEFAULT`,
     /// `RESET`, `RESET ALL`, and `SET TRANSACTION`). Raises a
     /// PostgreSQL error when a non-list setting receives multiple values, or
-    /// when `FROM CURRENT` names an unknown setting.
+    /// when `FROM CURRENT` names an unknown setting. The returned string is
+    /// allocated in the current memory context and valid until it resets.
     pub fn formatted(self: VariableSetStmt) err.Error!?[]const u8 {
         const assignment = self.kind();
         if (assignment != .set_value and assignment != .set_current) return null;
@@ -1271,6 +1278,7 @@ pub const RoleSpec = struct {
     }
 
     /// The written role name, or null for a special role specification.
+    /// Borrows the parse tree.
     pub fn name(self: RoleSpec) ?[]const u8 {
         if (self.kind() != .name) return null;
         const ptr = self.raw.rolename;
@@ -1358,6 +1366,7 @@ pub const AlterRoleSetStmt = struct {
     }
 
     /// The database name, or null when the setting applies to all databases.
+    /// Borrows the parse tree.
     pub fn database(self: AlterRoleSetStmt) ?[]const u8 {
         const ptr = self.raw.database;
         if (ptr == null) return null;
@@ -1401,16 +1410,19 @@ pub const CopyStmt = struct {
     pub const node_tag: NodeTag = .copy;
     pub const Endpoint = union(enum) { client, file: [:0]const u8, program: [:0]const u8 };
 
+    /// The COPY endpoint. `file` and `program` borrow the parse tree.
     pub fn endpoint(self: CopyStmt) Endpoint {
         const name = self.raw.filename orelse return .client;
         const text = mem.span(@as([*:0]const u8, @ptrCast(name)));
         return if (self.raw.is_program) .{ .program = text } else .{ .file = text };
     }
 
+    /// True for `COPY FROM`; false for `COPY TO`.
     pub fn isFrom(self: CopyStmt) bool {
         return self.raw.is_from;
     }
 
+    /// The raw `WHERE` filter, or null. Borrows the parse tree.
     pub fn whereClause(self: CopyStmt) ?Node {
         return Node.fromC(self.raw.whereClause);
     }
@@ -1710,6 +1722,7 @@ pub const PartitionElem = struct {
     pub const node_tag: NodeTag = .partition_elem;
 
     /// The partitioning column name, or null when the key is an expression.
+    /// Borrows the parse tree.
     pub fn name(self: PartitionElem) ?[]const u8 {
         return spanText(self.raw.name);
     }
@@ -2139,7 +2152,7 @@ pub const CreateExtensionStmt = struct {
     raw: *c.CreateExtensionStmt,
     pub const node_tag: NodeTag = .create_extension;
 
-    /// The extension name.
+    /// The extension name. Borrows the parse tree.
     pub fn extensionName(self: CreateExtensionStmt) err.Error![]const u8 {
         return requiredText(self.raw.extname, "CREATE EXTENSION has no extension name");
     }
@@ -2160,7 +2173,7 @@ pub const AlterExtensionStmt = struct {
     raw: *c.AlterExtensionStmt,
     pub const node_tag: NodeTag = .alter_extension;
 
-    /// The extension name.
+    /// The extension name. Borrows the parse tree.
     pub fn extensionName(self: AlterExtensionStmt) err.Error![]const u8 {
         return requiredText(self.raw.extname, "ALTER EXTENSION has no extension name");
     }
@@ -2176,7 +2189,7 @@ pub const AlterExtensionContentsStmt = struct {
     raw: *c.AlterExtensionContentsStmt,
     pub const node_tag: NodeTag = .alter_extension_contents;
 
-    /// The extension name.
+    /// The extension name. Borrows the parse tree.
     pub fn extensionName(self: AlterExtensionContentsStmt) err.Error![]const u8 {
         return requiredText(self.raw.extname, "ALTER EXTENSION has no extension name");
     }
@@ -2238,7 +2251,7 @@ pub const AlterObjectSchemaStmt = struct {
         return ObjectRef.init(self.raw.objectType, self.raw.relation, self.raw.object);
     }
 
-    /// The target schema name.
+    /// The target schema name. Borrows the parse tree.
     pub fn newSchema(self: AlterObjectSchemaStmt) err.Error![]const u8 {
         return requiredText(self.raw.newschema, "ALTER SET SCHEMA has no schema name");
     }
@@ -2417,6 +2430,7 @@ pub fn List(comptime T: type) type {
             list: Self,
             index: usize,
 
+            /// Return the next borrowed element, or null at the end.
             pub fn next(self: *Iterator) ?T {
                 while (self.index < self.list.len()) {
                     const index = self.index;
@@ -2446,6 +2460,7 @@ fn kindFor(comptime T: type) ListKind {
     @compileError("pguana: unsupported List element type " ++ @typeName(T));
 }
 
+/// Compatibility alias for `ColumnName`.
 pub const PublicationColumn = ColumnName;
 
 /// A borrowed column name from a PostgreSQL list of identifiers.
@@ -2490,8 +2505,8 @@ pub const PublicationTable = struct {
 
     /// The column list in source order. An empty list publishes every column.
     /// Borrows the parse tree.
-    pub fn columns(self: PublicationTable) err.Error!List(PublicationColumn) {
-        return List(PublicationColumn).init(@ptrCast(self.raw.columns));
+    pub fn columns(self: PublicationTable) err.Error!List(ColumnName) {
+        return List(ColumnName).init(@ptrCast(self.raw.columns));
     }
 
     /// The raw `WHERE` filter expression, not analyzed or copied. Borrows the
@@ -2763,7 +2778,7 @@ pub const CreateStatsStmt = struct {
     }
 
     /// The comment assigned by an internal statistics clone, or null. The raw
-    /// parser leaves it null.
+    /// parser leaves it null. Borrows the parse tree.
     pub fn comment(self: CreateStatsStmt) ?[]const u8 {
         return spanText(self.raw.stxcomment);
     }

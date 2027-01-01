@@ -16,19 +16,27 @@ const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
 const types = @import("types.zig");
 
+/// SQL function volatility: `VOLATILE`, `STABLE`, or `IMMUTABLE`.
 pub const Volatility = enum { @"volatile", stable, immutable };
+/// SQL function parallel safety: `PARALLEL UNSAFE`, `RESTRICTED`, or `SAFE`.
 pub const Parallel = enum { unsafe, restricted, safe };
+/// NULL-input handling: infer from optional parameters, or force STRICT or
+/// CALLED ON NULL INPUT.
 pub const Strict = enum { infer, strict, not_strict };
+/// SQL function security context: `SECURITY INVOKER` or `SECURITY DEFINER`.
 pub const Security = enum { invoker, definer };
 
+/// A rendered SQL default expression for a function argument.
 pub const Default = struct {
     text: []const u8,
 };
 
+/// Render a Zig literal as a SQL default value.
 pub fn default(comptime value: anytype) Default {
     return .{ .text = renderDefault(value) };
 }
 
+/// Use an arbitrary SQL expression as an argument default.
 pub fn sqlDefault(comptime expr: []const u8) Default {
     return .{ .text = expr };
 }
@@ -55,6 +63,7 @@ fn renderDefault(comptime value: anytype) []const u8 {
     @compileError("pguana: unsupported default value of type " ++ @typeName(T));
 }
 
+/// A SQL function argument declaration built by `pguana.arg`.
 // ast-grep-ignore: public-struct-field-default -- built by pguana.arg, not literals
 pub const Arg = struct {
     name: []const u8,
@@ -74,12 +83,14 @@ fn optionOrDefault(
     return fallback;
 }
 
+/// Options for `pguana.arg`: a literal or SQL default and `VARIADIC`.
 // ast-grep-ignore: public-struct-field-default -- options bag for pguana.arg
 pub const ArgOptions = struct {
     default: ?Default = null,
     variadic: bool = false,
 };
 
+/// Declare a SQL function argument with a required SQL name.
 pub fn arg(comptime name: []const u8, comptime options: ArgOptions) Arg {
     return .{
         .name = name,
@@ -131,6 +142,10 @@ fn argsFromOptions(comptime options: anytype) []const Arg {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.function, see docs/slop/api.md
+/// Declare a SQL function over a Zig implementation. Options cover `.args`,
+/// `.name`, `.schema`, `.volatility`, `.parallel`, `.strict`, `.cost`,
+/// `.rows`, `.leakproof`, and `.security`; the declaration generates SQL and
+/// exports the C entry point.
 pub fn function(comptime impl: anytype, comptime options: anytype) type {
     const Fn = @TypeOf(impl);
     const fn_info = @typeInfo(Fn).@"fn";
@@ -317,6 +332,7 @@ fn magicFunc() callconv(.c) *const c.Pg_magic_struct {
     return shim.pguana_magic();
 }
 
+/// A raw SQL block emitted in generated extension SQL by `pguana.sql`.
 pub const SqlBlock = struct {
     text: []const u8,
     name: ?[]const u8,
@@ -335,6 +351,9 @@ pub fn sql(comptime text: []const u8, comptime options: anytype) SqlBlock {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.extension, see docs/slop/api.md
+/// Declare the extension manifest: `.functions`, `.types`, `.sql`, `.gucs`,
+/// `.output_plugin`, `.init`, `.fini`, and `.exports`. The returned type
+/// generates the SQL surface and exports the C entry points.
 pub fn extension(comptime manifest: anytype) type {
     const types_table = comptime blk: {
         if (@hasField(@TypeOf(manifest), "types")) break :blk manifest.types;

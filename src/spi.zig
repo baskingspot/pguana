@@ -89,7 +89,9 @@ pub const Param = struct {
 /// var none = try conn.query("SELECT $1::text IS NULL", .{pguana.param(.text, null)});
 /// ```
 ///
-/// `null` and `?T` with a null payload bind a NULL of the named type.
+/// `null` and `?T` with a null payload bind a NULL of the named type. A text
+/// or bytea value is copied into the current memory context; keep the returned
+/// `Param` alive only until that context resets.
 pub fn param(comptime kind: ParamKind, value: anytype) Error!Param {
     const oid = @backingInt(kind);
     if (@TypeOf(value) == @TypeOf(null)) {
@@ -214,6 +216,11 @@ inline fn assertBatchLive(conn_id: ConnToken, batch: BatchToken) void {
     }
 }
 
+/// Generic SPI connection for a custom type registry. Use `pguana.Conn` for
+/// built-in types, or `connectWith(extension.Registry)` for custom types. The
+/// connection allocates cursor slots and statement argument types in the
+/// memory context current before `connect()`. Finish it before that context
+/// resets.
 pub fn Conn(comptime Registry: type) type {
     return struct {
         const Self = @This();
@@ -223,6 +230,8 @@ pub fn Conn(comptime Registry: type) type {
         cursor_slots: std.ArrayList(*CursorSlot),
         conn_id: ConnToken,
 
+        /// Finish this SPI connection. Call once; a second call is a no-op.
+        /// Cursors and statements created on the connection expire.
         pub fn finish(self: *Self) void {
             if (self.finished) return;
             self.finished = true;
@@ -251,7 +260,9 @@ pub fn Conn(comptime Registry: type) type {
         }
 
         /// Execute a read-write statement and return a cursor over its result
-        /// rows. Use this for `INSERT ... RETURNING` and locking selects.
+        /// rows. Use this for `INSERT ... RETURNING` and locking selects. The
+        /// `Rows` view and its rows borrow the connection's SPI result until
+        /// the next SPI execution on this connection or `finish`.
         pub fn execRows(
             self: *const Self,
             sql: []const u8,
@@ -268,7 +279,9 @@ pub fn Conn(comptime Registry: type) type {
             );
         }
 
-        /// Execute a read-only query and return a cursor over the result.
+        /// Execute a read-only query and return a cursor over the result. The
+        /// `Rows` view and its rows borrow the connection's SPI result until
+        /// the next SPI execution on this connection or `finish`.
         pub fn query(
             self: *const Self,
             sql: []const u8,
@@ -341,7 +354,8 @@ pub fn Conn(comptime Registry: type) type {
 
         /// Open a read-only cursor over a query. Fetch rows in batches with
         /// `Cursor.fetch`, and release the portal with `Cursor.close` or by
-        /// finishing the connection.
+        /// finishing the connection. The cursor borrows the connection and
+        /// must not outlive it.
         pub fn openCursor(
             self: *Self,
             sql: []const u8,
@@ -393,7 +407,9 @@ pub fn Conn(comptime Registry: type) type {
         /// Prepare a reusable plan. `arg_types` is a tuple of Zig types or
         /// `ParamKind` values, for example `.{ []const u8, i64 }` or `.{ .text }`.
         /// The plan lives in the SPI connection and is freed by `finish` or by
-        /// `Stmt.free`.
+        /// `Stmt.free`. The cached argument type slice lives in the memory
+        /// context current before `connect()`; free the statement or finish the
+        /// connection before that context resets.
         pub fn prepare(
             self: *const Self,
             sql: []const u8,
@@ -447,7 +463,9 @@ pub fn Conn(comptime Registry: type) type {
     };
 }
 
-/// A cursor over a query result opened with `Conn.openCursor`.
+/// Generic cursor type for a custom type registry. Use `pguana.Cursor` for
+/// built-in types. A cursor over a query result opened with
+/// `Conn.openCursor`; close it before the connection finishes.
 pub fn Cursor(comptime Registry: type) type {
     return struct {
         const Self = @This();
@@ -459,7 +477,9 @@ pub fn Cursor(comptime Registry: type) type {
         conn_id: ConnToken,
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
-        /// rows. The rows live until the next fetch or until the cursor closes.
+        /// rows. The returned `Rows` and its rows borrow the connection's SPI
+        /// result table until the next SPI execution on the connection, the
+        /// next `fetch`, `close`, or `finish`.
         pub fn fetch(self: *Self, count: usize) Error!Rows(Registry) {
             assertConnLive(self.conn_id);
             if (runtime_safety) {
@@ -490,6 +510,8 @@ pub fn Cursor(comptime Registry: type) type {
             };
         }
 
+        /// Close the cursor portal and release its tuple table. Rows fetched
+        /// from it expire. Safe to call more than once.
         pub fn close(self: *Self) void {
             if (self.closed) return;
             self.closed = true;
@@ -510,8 +532,11 @@ pub fn Cursor(comptime Registry: type) type {
     };
 }
 
-/// A prepared SPI plan. Execute it with `query`, `queryAs`, or `exec`; free
-/// it with `free`, or let the owning connection's `finish` drop it.
+/// Generic prepared statement type for a custom type registry. Use
+/// `pguana.Stmt` for built-in types. A prepared SPI plan sharing the
+/// connection's SPI state and a cached argument-type slice in the pre-connect
+/// memory context. Free it with `free`, or let `finish` drop the plan; call
+/// `free` before `finish` and before the pre-connect context resets.
 pub fn Stmt(comptime Registry: type) type {
     return struct {
         const Self = @This();
@@ -523,6 +548,9 @@ pub fn Stmt(comptime Registry: type) type {
         caller_context: palloc.MemoryContext,
         conn_id: ConnToken,
 
+        /// Free the plan and its cached argument OIDs. Call before the owning
+        /// connection's `finish` and before the pre-connect context resets.
+        /// Safe to call more than once; `finish` also releases the plan.
         pub fn free(self: *Self) void {
             if (self.freed) return;
             self.freed = true;
@@ -541,6 +569,8 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-only and return a cursor over its result rows.
+        /// The `Rows` view borrows the connection's SPI result until the next
+        /// SPI execution or `finish`.
         pub fn query(self: *const Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, true);
             return makeRows(
@@ -554,6 +584,8 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-write and return a cursor over its result rows.
+        /// The `Rows` view borrows the connection's SPI result until the next
+        /// SPI execution or `finish`.
         pub fn execRows(self: *const Self, params: anytype) Error!Rows(Registry) {
             const status = try self.run(params, false);
             return makeRows(
@@ -583,14 +615,16 @@ pub fn Stmt(comptime Registry: type) type {
         }
 
         /// Execute the plan read-only and collect the rows into a slice of `T`,
-        /// matching struct fields to columns by name.
+        /// matching struct fields to columns by name. The rows are copied into
+        /// the memory context that was current before `connect`.
         pub fn queryAs(self: *const Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.query(params);
             return collectRows(Registry, T, &rows, self.caller_context.allocator());
         }
 
         /// Execute the plan read-write and collect the rows into a slice of `T`,
-        /// matching struct fields to columns by name.
+        /// matching struct fields to columns by name. The rows are copied into
+        /// the memory context that was current before `connect`.
         pub fn execRowsAs(self: *const Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.execRows(params);
             return collectRows(Registry, T, &rows, self.caller_context.allocator());
@@ -649,8 +683,13 @@ fn firstValue(comptime Registry: type, comptime T: type, rows: *Rows(Registry)) 
     return value;
 }
 
+/// Compatibility alias for the default connection type returned by
+/// `connect()`. Use `pguana.Conn` in extension code.
 pub const DefaultConn = Conn(custom.Empty);
 
+/// Start SPI with the built-in type registry. Use `pguana.Conn` for the
+/// connection type; call `connectWith(extension.Registry)` when parameters or
+/// rows use custom types.
 pub fn connect() Error!DefaultConn {
     return connectWith(custom.Empty);
 }
@@ -670,6 +709,10 @@ pub fn connectWith(comptime Registry: type) Error!Conn(Registry) {
     };
 }
 
+/// Generic result rows for a custom type registry. Use `pguana.Rows` for
+/// built-in types. The view and rows returned from it borrow the SPI result
+/// table until the next SPI execution on the connection or `finish`; copy a
+/// value with `Row.get` to keep it longer.
 pub fn Rows(comptime Registry: type) type {
     return struct {
         const Self = @This();
@@ -682,6 +725,8 @@ pub fn Rows(comptime Registry: type) type {
         batch: BatchToken,
         row_valid: if (runtime_safety) bool else void,
 
+        /// Advance to the next row. Returns false at the end. The result table
+        /// remains borrowed until the next SPI execution or `finish`.
         pub fn next(self: *Self) bool {
             assertBatchLive(self.conn_id, self.batch);
             if (self.index >= self.count) {
@@ -693,6 +738,8 @@ pub fn Rows(comptime Registry: type) type {
             return true;
         }
 
+        /// Borrow the current row. Valid until the next SPI execution on the
+        /// connection, `Cursor.fetch`, or `finish`.
         pub fn row(self: *const Self) Row(Registry) {
             assertBatchLive(self.conn_id, self.batch);
             if (runtime_safety) {
@@ -709,6 +756,9 @@ pub fn Rows(comptime Registry: type) type {
     };
 }
 
+/// Generic row view for a custom type registry. Use `pguana.Row` for built-in
+/// types. A `Row` borrows the SPI tuple table; `get` copies into the caller
+/// context and `borrow` points into SPI memory.
 pub fn Row(comptime Registry: type) type {
     return struct {
         const Self = @This();

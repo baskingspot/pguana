@@ -22,7 +22,9 @@ pub const Oid = types.Oid;
 pub const TypeOid = types.TypeOid;
 
 /// A relation name. `unqualified` resolves through the search path; `qualified`
-/// names an explicit schema. Use `quoted()` to render SQL text.
+/// names an explicit schema. Use `quoted()` to render SQL text. The name
+/// slices belong to the caller and must stay alive for the lifetime of the
+/// `QualifiedName`.
 pub const QualifiedName = union(enum) {
     unqualified: []const u8,
     qualified: struct {
@@ -30,7 +32,8 @@ pub const QualifiedName = union(enum) {
         name: []const u8,
     },
 
-    /// The explicit schema, or null for an unqualified name.
+    /// The explicit schema, or null for an unqualified name. Borrows this
+    /// value's slice.
     pub fn schemaName(self: QualifiedName) ?[]const u8 {
         return switch (self) {
             .unqualified => null,
@@ -38,7 +41,7 @@ pub const QualifiedName = union(enum) {
         };
     }
 
-    /// The object name without its schema.
+    /// The object name without its schema. Borrows this value's slice.
     pub fn objectName(self: QualifiedName) []const u8 {
         return switch (self) {
             .unqualified => |name| name,
@@ -112,6 +115,7 @@ pub const RangeVar = struct {
     }
 
     /// The name as a `QualifiedName`, or null when the node names a catalog.
+    /// The returned slices borrow the node.
     pub fn qualifiedName(self: RangeVar) ?QualifiedName {
         if (self.catalogName() != null) return null;
         if (self.schemaName()) |schema| {
@@ -184,7 +188,8 @@ pub const SearchPathScope = enum {
 pub const SearchPath = struct {
     entries: nodes.List(Oid),
 
-    /// The schema OIDs in search order.
+    /// The schema OIDs in search order. Borrows the snapshot; valid until the
+    /// current memory context resets.
     pub fn oids(self: SearchPath) nodes.List(Oid) {
         return self.entries;
     }

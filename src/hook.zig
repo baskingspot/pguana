@@ -17,7 +17,7 @@ pub const fmgr = @import("fmgr.zig");
 /// The statement kind of an analyzed query, for `post_parse_analyze`.
 /// Non-exhaustive: kinds added by a future server still decode.
 pub const Command = nodes.Command;
-/// A statement node tag from PostgreSQL's `NodeTag`, for utility hooks.
+/// Compatibility alias for `pguana.NodeTag`, for utility hooks.
 /// Non-exhaustive: tags added by a future server still decode.
 pub const UtilityTag = @import("nodes.zig").NodeTag;
 
@@ -46,6 +46,9 @@ pub const process_utility = struct {
     const hook_fn = hookFn(c.ProcessUtility_hook_type);
     const hook_params = @typeInfo(hook_fn).@"fn".param_types;
 
+    /// The arguments passed to a `ProcessUtility` hook. Root alias:
+    /// `pguana.ProcessUtilityArgs`. All pointers borrow the hook call unless
+    /// copied with `copyForRewrite`.
     pub const Args = struct {
         pstmt: hook_params[0].?,
         query_string: hook_params[1].?,
@@ -182,6 +185,9 @@ pub const post_parse_analyze = struct {
     const hook_fn = hookFn(c.post_parse_analyze_hook_type);
     const hook_params = @typeInfo(hook_fn).@"fn".param_types;
 
+    /// The arguments passed to a `post_parse_analyze` hook. Root alias:
+    /// `pguana.PostParseAnalyzeArgs`. The analyzed tree belongs to the hook
+    /// call and expires when it returns.
     pub const Args = struct {
         pstate: hook_params[0].?,
         query: hook_params[1].?,
@@ -265,6 +271,9 @@ pub const executor_run = struct {
     const hook_fn = hookFn(c.ExecutorRun_hook_type);
     const hook_params = @typeInfo(hook_fn).@"fn".param_types;
 
+    /// The arguments passed to an `ExecutorRun` hook. Root alias:
+    /// `pguana.ExecutorRunArgs`. The query descriptor and its plan borrow the
+    /// hook call.
     pub const Args = struct {
         query_desc: hook_params[0].?,
         direction: hook_params[1].?,
@@ -366,7 +375,8 @@ pub const object_access = struct {
         _,
     };
 
-    /// The borrowed payload of an `.post_create` event.
+    /// The borrowed payload of an `.post_create` event. Expires when the hook
+    /// returns.
     pub const PostCreate = struct {
         raw: *c.ObjectAccessPostCreate,
 
@@ -376,7 +386,7 @@ pub const object_access = struct {
         }
     };
 
-    /// The borrowed payload of a `.drop` event.
+    /// The borrowed payload of a `.drop` event. Expires when the hook returns.
     pub const Drop = struct {
         raw: *c.ObjectAccessDrop,
 
@@ -386,7 +396,8 @@ pub const object_access = struct {
         }
     };
 
-    /// The borrowed payload of a `.post_alter` event.
+    /// The borrowed payload of a `.post_alter` event. Expires when the hook
+    /// returns.
     pub const PostAlter = struct {
         raw: *c.ObjectAccessPostAlter,
 
@@ -401,7 +412,8 @@ pub const object_access = struct {
         }
     };
 
-    /// The borrowed payload of a `.namespace_search` event.
+    /// The borrowed payload of a `.namespace_search` event. Expires when the
+    /// hook returns.
     pub const NamespaceSearch = struct {
         raw: *c.ObjectAccessNamespaceSearch,
 
@@ -424,6 +436,9 @@ pub const object_access = struct {
         }
     };
 
+    /// The arguments passed to an `object_access` hook. Root alias:
+    /// `pguana.ObjectAccessArgs`. The payload in `arg` expires when the hook
+    /// returns.
     pub const Args = struct {
         /// What kind of object access happened.
         event: Event,
@@ -460,6 +475,7 @@ pub const object_access = struct {
         }
 
         /// The payload of a `.post_create` event, or null for another event.
+        /// The payload expires when the hook returns.
         pub fn postCreate(self: *const Args) ?PostCreate {
             if (self.event != .post_create) return null;
             const raw: *c.ObjectAccessPostCreate =
@@ -467,7 +483,8 @@ pub const object_access = struct {
             return .{ .raw = raw };
         }
 
-        /// The payload of a `.drop` event, or null for another event.
+        /// The payload of a `.drop` event, or null for another event. The
+        /// payload expires when the hook returns.
         pub fn drop(self: *const Args) ?Drop {
             if (self.event != .drop) return null;
             const raw: *c.ObjectAccessDrop = @ptrCast(@alignCast(self.arg orelse return null));
@@ -475,6 +492,7 @@ pub const object_access = struct {
         }
 
         /// The payload of a `.post_alter` event, or null for another event.
+        /// The payload expires when the hook returns.
         pub fn postAlter(self: *const Args) ?PostAlter {
             if (self.event != .post_alter) return null;
             const raw: *c.ObjectAccessPostAlter = @ptrCast(@alignCast(self.arg orelse return null));
@@ -482,7 +500,7 @@ pub const object_access = struct {
         }
 
         /// The payload of a `.namespace_search` event, or null for another
-        /// event.
+        /// event. The payload expires when the hook returns.
         pub fn namespaceSearch(self: *const Args) ?NamespaceSearch {
             if (self.event != .namespace_search) return null;
             const raw: *c.ObjectAccessNamespaceSearch =

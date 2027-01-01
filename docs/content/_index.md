@@ -328,7 +328,7 @@ if let Some(previous) = PREV_PROCESS_UTILITY_HOOK {
 Here's how the same hook fits in pguana. `warnUtility` stands for the extension's own checks.
 
 ```zig
-fn processUtility(args: *const pguana.hooks.process_utility.Args) void {
+fn processUtility(args: *const pguana.ProcessUtilityArgs) void {
     if (args.statement()) |stmt| warnUtility(stmt);
     args.next();
 }
@@ -415,12 +415,12 @@ Operators, casts, aggregates, and triggers over generated functions live in ordi
 Function parameters and results use ordinary Zig types:
 
 - `bool`, `i16`, `i32`, `i64`, `f32`, `f64` map to the matching PostgreSQL types.
-- `[]const u8` is `text`; function argument bytes are borrowed for the call. `[]u8` is a mutable copy in the current memory context. `pguana.Text` and `pguana.Bytea` are borrowed datum views with `.bytes()`; SPI `Row.get` copies them into the caller context, while `Row.borrow` aliases SPI memory.
+- `[]const u8` is `text`; function argument bytes are borrowed for the call. `[]u8` is a mutable copy in the current memory context. `pguana.Text` and `pguana.Bytea` are borrowed datum views with `.bytes()`; SPI `Row.get` copies them into the caller context, while `Row.borrow` aliases SPI memory. `.bytes()` returns a slice of the datum, or of a detoasted copy in the current memory context when the datum is toasted. Copy it to keep it after the owning call, SPI result, or context is released.
 - `pguana.Uuid`, `pguana.Date`, `pguana.Time`, `pguana.TimeTz`, `pguana.Timestamp`, `pguana.TimestampTz`, `pguana.Interval`, `pguana.Oid`, `pguana.Name`, `pguana.Char`, `pguana.Json`, `pguana.Jsonb`, `pguana.Numeric`, `pguana.Lsn` (`pg_lsn`), and `pguana.Xid` (`xid`) cover the remaining built-in scalar types. `pguana.Oid` holds any 32-bit OID with `Oid.invalid` and `isValid()`; `pguana.TypeOid` names built-in type OIDs (including `event_trigger`) and converts to and from `Oid` with `toOid()` and `fromOid()`. Custom type OIDs stay in the non-exhaustive `TypeOid` backing value and round-trip through SQL and SPI.
 - `?T` maps to a nullable SQL type; SQL NULL decodes as `null` and `null` encodes as SQL NULL.
-- `[]const T` and `[]const ?T` are copied arrays of the built-in element types. `pguana.Array(T)` is a borrowed array view with `len`, `isEmpty`, `get`, and a zero-copy `slice()` for inline scalar element types.
-- `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read built-in types with `.get(T)` or `.as(T)`, and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`.
-- `pguana.SetOf(T)` returns `SETOF T`; `pguana.Table(Row)` returns `TABLE (...)` with column names from the struct fields. Both accept `.fromSlice` or `.iterate`.
+- `[]const T` and `[]const ?T` are copied arrays of the built-in element types. `pguana.Array(T)` is a borrowed array view with `len`, `isEmpty`, `get`, and a zero-copy `slice()` for inline scalar element types. The view and `slice()` borrow the `ArrayType` datum: a function argument view lives for the call, a `Row.borrow` view until the next SPI execution, and a `Row.get` view in the caller context until that context resets.
+- `pguana.AnyElement` and `pguana.AnyArray` bind `anyelement` and `anyarray`; read built-in types with `.get(T)` or `.as(T)`, and build with `AnyElement.from(T, value)` or `AnyArray.fromSlice(T, items)`. `.get` and `.as` borrow the input datum. `from` and `fromSlice` encode into the current memory context, which owns the result until it resets.
+- `pguana.SetOf(T)` returns `SETOF T`; `pguana.Table(Row)` returns `TABLE (...)` with column names from the struct fields. Both accept `.fromSlice` or `.iterate`. The wrapper reads `.fromSlice(items)` after your Zig handler returns. Use static or context-owned storage, never a local array. `.iterate(state)` copies `state` into the current memory context and calls `state.next()` once per row during the call, then `state.deinit()` when it defines one. Slices returned by `next` must stay valid until that row is encoded; use memory owned by the state or the current context.
 
 `pguana.Table(Row)` returns a table with columns from the row struct; nullable fields become nullable columns:
 
@@ -453,6 +453,8 @@ const Point = struct { x: f64, y: f64 };
 
 Enums and composites get generated DDL, and generated type DDL runs before `.bootstrap` SQL blocks so bootstrap tables can use custom types. Enum values use the Zig enum tag names. A base type provides `encode(value, allocator) ![]u8` and `decode(bytes) !T`. An alias maps a Zig type to an existing SQL type with parse/format functions. Custom types work as function parameters, results, and array elements; the wrapper resolves their runtime type OIDs from the catalog.
 
+The encode, textOut, and format callbacks receive `pguana.allocator`, which allocates in the current memory context for the call. The wrapper copies the returned bytes into the PostgreSQL datum before returning, so the slice only needs to live for the call. Decode, text input, and alias parse callbacks receive borrowed input bytes that expire when the callback returns; copy any bytes the Zig value retains.
+
 The extension type exposes its manifest type registry as `extension.Registry`. `pguana.spi.connect()` handles built-in types; use `pguana.spi.connectWith(extension.Registry)` when SPI parameters or rows use custom types:
 
 ```zig
@@ -469,7 +471,7 @@ _ = try conn.exec(
 
 Postgres keeps a tree of memory contexts and one pointer to the current context in each backend process. `pguana.allocator` follows that pointer at each allocation. `pguana.MemoryContext.current()` reads it once and returns a handle to that particular context.
 
-PostgreSQL operations such as `record.description()` allocate their results in the current context unless the API specifies another lifetime. For a Zig helper that takes `std.mem.Allocator`, pass `pguana.allocator` in the extension and `std.testing.allocator` in host tests.
+PostgreSQL operations such as `record.description()` allocate their results in the current context unless the API specifies another lifetime. `pguana.allocator` follows the current context, so an allocation lives until the context active at allocation resets or `free` returns it. For a Zig helper that takes `std.mem.Allocator`, pass `pguana.allocator` in the extension and `std.testing.allocator` in host tests. Use `ctx.allocator()` when the helper's result must outlive the current context, such as a value returned after `conn.finish()`, `call.allocator()` for state kept at a function call site, and `logical.Context.allocator()` for logical decoding state that outlives one callback.
 
 A Zig arena can use Postgres memory too:
 
@@ -606,7 +608,7 @@ const text = try pguana.guard.call(c.get_namespace_name, .{namespace_oid});
 
 # SPI and transactions
 
-`pguana.spi.connect()` starts SPI and returns a `Conn`; `defer conn.finish()` ends it.
+`pguana.spi.connect()` starts SPI and returns a `pguana.Conn`; `defer conn.finish()` ends it.
 
 ```zig
 var conn = try pguana.spi.connect();
@@ -624,20 +626,20 @@ _ = try conn.exec("INSERT INTO notes (body) VALUES ($1)", .{title});
 _ = try conn.queryOne(bool, "SELECT ($1::bigint IS NULL)::boolean", .{try pguana.param(.int8, null)});
 ```
 
-`spi.connect()` returns a `pguana.Conn`. Its statements, cursors and results use `pguana.Stmt`, `pguana.Cursor`, `pguana.Rows` and `pguana.Row`. For a custom type registry, use `pguana.spi.Conn(Registry)` and the corresponding generic SPI types.
+The connection’s statements, cursors and results use `pguana.Stmt`, `pguana.Cursor`, `pguana.Rows` and `pguana.Row`. For a custom type registry, use the generic `pguana.spi.Conn(Registry)`, `pguana.spi.Cursor(Registry)`, `pguana.spi.Stmt(Registry)`, `pguana.spi.Rows(Registry)` and `pguana.spi.Row(Registry)`. `pguana.spi.connectWith(extension.Registry)` returns `pguana.spi.Conn(extension.Registry)`, and its results use the matching generic types. `pguana.spi.DefaultConn` remains a compatibility alias for `pguana.Conn`.
 
 The common query methods are:
 
-- `query` returns `Rows` for a read-only query; `execRows` returns `Rows` for a read-write statement, needed to see rows written earlier in the same backend call.
+- `query` returns `Rows` for a read-only query; `execRows` returns `Rows` for a read-write statement, needed to see rows written earlier in the same backend call. `Rows` and the rows it yields borrow the connection's SPI result table. They expire at the next SPI execution on that connection or `conn.finish()`; call `row.get` to copy a value into the pre-connect context.
 - `queryOne(T, sql, params)` and `execRowsOne(T, sql, params)` return the first column of the first row. The return type is `!?T`, or `!?U` when `T` is `?U`; a missing row is `null`, and when `T` is optional a SQL NULL column is also `null`. When `T` is not optional, a NULL column raises `null_value_not_allowed`. `Stmt.queryOne` follows the same rule.
-- `queryAs(T, sql, params)` and `execRowsAs(T, sql, params)` collect rows into `[]T`, matching result columns to struct fields by name. The rows are copied into the memory context that was current before `connect`.
+- `queryAs(T, sql, params)` and `execRowsAs(T, sql, params)` collect rows into `[]T`, matching result columns to struct fields by name. The rows are copied into the memory context that was current before `connect`. `Stmt.queryAs` and `Stmt.execRowsAs` use the same context.
 - `exec(sql, params)` runs a statement that returns no rows and returns the affected row count.
-- `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs` (read-only), and `execRows`, `execRowsOne`, and `execRowsAs` (read-write); free it with `stmt.free()` or let `conn.finish()` clean it up.
-- `openCursor(sql, params)` returns a `Cursor`; `fetch(count)` returns the next batch of rows and `close()` releases the portal.
+- `prepare(sql, .{ i32, []const u8 })` returns a `Stmt` with `exec`, `query`, `queryOne`, and `queryAs` (read-only), and `execRows`, `execRowsOne`, and `execRowsAs` (read-write); free it with `stmt.free()` before `conn.finish()` or let `conn.finish()` clean up the plan. The statement's cached argument types live in the memory context that was current before `connect`; free or finish before that context resets.
+- `openCursor(sql, params)` returns a `Cursor`; `fetch(count)` returns the next batch of rows, valid until the next fetch or `cursor.close()`, and `close()` releases the portal. Close the cursor before `conn.finish()`.
 
 Functions that only read through SPI should usually set `.volatility = .stable`; leave `.parallel` at `.unsafe` unless you know the function is parallel safe. Write functions keep the default volatile and parallel unsafe settings.
 
-`Rows.next()` advances and `rows.row()` returns a `Row`. `row.get(T, col)` copies a column into the pre-connect context; `row.borrow(T, col)` reads it in place until the next SPI execution or `finish`. Both have `getByName`/`borrowByName` variants.
+`Rows.next()` advances and `rows.row()` returns a `Row`. `row.get(T, col)` copies a column into the pre-connect context; `row.borrow(T, col)` reads it in place until the next SPI execution or `finish`. Both have `getByName`/`borrowByName` variants. `pguana.param` copies a text or bytea parameter into the current memory context; keep the returned `Param` in use before that context resets.
 
 A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
 
@@ -704,7 +706,7 @@ while (try scan.next()) |tuple| {
 }
 ```
 
-`pguana.Relation.open(oid, lock_mode)` takes `pguana.Oid` and `pguana.LockMode` and raises a PostgreSQL error for a missing relation; `tryOpen` returns null instead. `close` uses the lock mode recorded at open. `Relation` also exposes `oid()`, `name()`, `columnCount()`, and `columnName(col)`. `catalogScan()` scans a system catalog with PostgreSQL's catalog snapshot and rejects non-catalog relations; close the scan before closing the relation. `catalogScanBy(cache, keys)` uses the cache's catalog index with the same typed key signature checks as syscache lookup. A scanned `Tuple` borrows the scan and exposes 0-based `get(T, col)`, `getByName(T, name)`, `columnCount()`, and `columnName(col)`.
+`pguana.Relation.open(oid, lock_mode)` takes `pguana.Oid` and `pguana.LockMode` and raises a PostgreSQL error for a missing relation; `tryOpen` returns null instead. `close` uses the lock mode recorded at open. `Relation` also exposes `oid()`, `name()`, `columnCount()`, and `columnName(col)`. `name()` and `columnName()` borrow the relcache entry and stay valid until `close` or a relcache invalidation rebuilds it. `catalogScan()` scans a system catalog with PostgreSQL's catalog snapshot and rejects non-catalog relations; close the scan before closing the relation. `catalogScanBy(cache, keys)` uses the cache's catalog index with the same typed key signature checks as syscache lookup. A scanned `Tuple` borrows the scan until the next `next()` or `close` and exposes 0-based `get(T, col)`, `getByName(T, name)`, `columnCount()`, and `columnName(col)`. String values from `Tuple.get` borrow the tuple or the current context after detoasting; `[]u8`, arrays and composites copy into the current memory context.
 
 `Relation.persistence()` distinguishes permanent, unlogged and temporary relations. The temporary relation can belong to another session. `Relation.createdOrRewritten()` reports whether the current transaction created the relation or changed its storage locator. For example, `TRUNCATE` can change the locator without a change to the OID.
 
@@ -723,7 +725,7 @@ if (try pguana.lookupSysCache(.type_oid, .{type_oid})) |found| {
 }
 ```
 
-The cache and key tuple are checked at comptime: the key count and each key type must match the cache's public catalog signature (`pguana.Oid`, `pguana.Name`, `[]const u8` for a `name`, `i16`, `i32`, `pguana.Char`, or `bool`). `lookupSysCache` returns null when no entry matches. The returned `SysCacheTuple` must be released exactly once with `release()`; 0-based `get(T, col)` and `getByName` validate the requested Zig type against the catalog column type before conversion. [The catalog example](https://github.com/baskingspot/pguana/tree/main/examples/catalog) opens relations, scans catalogs, uses indexed scans, and reads typed syscache fields.
+The cache and key tuple are checked at comptime: the key count and each key type must match the cache's public catalog signature (`pguana.Oid`, `pguana.Name`, `[]const u8` for a `name`, `i16`, `i32`, `pguana.Char`, or `bool`). `lookupSysCache` returns null when no entry matches. The returned `SysCacheTuple` must be released exactly once with `release()`; values from `get(T, col)` and `getByName` borrow the cached tuple until that release, except detoasted strings, `[]u8`, arrays and composites, which copy into the current memory context. The two accessors validate the requested Zig type against the catalog column type before conversion. [The catalog example](https://github.com/baskingspot/pguana/tree/main/examples/catalog) opens relations, scans catalogs, uses indexed scans, and reads typed syscache fields.
 
 # Triggers
 
@@ -754,7 +756,7 @@ fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
 }
 ```
 
-`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnTuple` for a NEW or OLD row and `returnNull` to return NULL.
+`Trigger` exposes `name`, `when` (`.before`/`.after`/`.instead`), `level` (`.row`/`.statement`), `operation` (`.insert`/`.update`/`.delete`/`.truncate`), `old`, `new`, `args`, `relationName`, and `relationSchema`. `TriggerTuple` reads and writes columns with `get(T, col)`, `set(T, col, value)`, `setNull(col)`, `getByName(T, name)`, `setByName(T, name, value)`, and `setNullByName(name)`; each setter returns a new tuple and leaves the original unchanged. Set NULL by name with `setByName(?[]const u8, name, null)` or `setNullByName(name)`. It inspects columns with `columnCount`, `columnName`, and `columnText`. `TriggerResult` has `returnTuple` for a NEW or OLD row and `returnNull` to return NULL. `Trigger` views, `old()`/`new()` tuples, and `args()` borrow the trigger call and expire when it returns. `relationSchema()` and `columnText()` allocate in the current memory context; setter tuples allocate there too. `get` copies by-value columns and borrows string values from the tuple or a detoasted copy in the current memory context, while `[]u8`, arrays and composites copy into the current memory context.
 
 # GUCs
 
@@ -957,7 +959,7 @@ while (try reader.next()) |record| {
 
 `Reader.init` takes `.start_lsn` and `.mode`: `.available` (default) stops at the end of WAL that exists now and returns `null`; `.wait` blocks for future WAL. The reader owns a child memory context and must be deinitialized before that context resets. `seek(lsn)` positions at the first valid record at or after `lsn`. A `Record` borrows the reader until the next `next`, `seek`, or `deinit`.
 
-A record exposes `lsn`, `end_lsn`, `prev_lsn`, `total_len`, `xid`, `rmid`, `info`, `origin_id`, `top_level_xid`, and `main_data`. `blocks()` yields each in-use `BlockRef`: its `id`, `locator`, `fork`, `blockno`, `flags`, image and data presence, `Image` metadata (`len`, `hole_offset`, `hole_length`, `hasHole()`, `compression()`), and borrowed `data`. `restoreImage(block_id, &page)` restores a full-page image into a `[page_size]u8`. `rmgrName()` returns null for unknown or custom resource managers; `recordType()` returns `rm_identify` and `description()` copies `rm_desc` output into the caller's current memory context. The copy survives `next()` and `deinit()`. Free it after use in a long loop or let the context reclaim it.
+A record exposes `lsn`, `end_lsn`, `prev_lsn`, `total_len`, `xid`, `rmid`, `info`, `origin_id`, `top_level_xid`, and `main_data`. `main_data` borrows the reader's record buffer until the next `next`, `seek`, or `deinit`. `blocks()` yields each in-use `BlockRef`: its `id`, `locator`, `fork`, `blockno`, `flags`, image and data presence, `Image` metadata (`len`, `hole_offset`, `hole_length`, `hasHole()`, `compression()`), and borrowed `data` with the same reader lifetime. `restoreImage(block_id, &page)` restores a full-page image into a `[page_size]u8`. `rmgrName()` returns null for unknown or custom resource managers and otherwise borrows PostgreSQL's static name; `recordType()` returns `rm_identify`'s static name; `description()` copies `rm_desc` output into the caller's current memory context. The copy survives `next()` and `deinit()`. Free it after use in a long loop or let the context reclaim it.
 
 Reading WAL does not reserve it: checkpoints can recycle segments while a reader is positioned in them. Use a replication slot for durable consumption. In SQL, a `pguana.Table` function over `Reader` produces an inspection function like `pg_walinspect`; restrict EXECUTE with a `.sql` block when the function should not be public. The [WAL inspection example](https://github.com/baskingspot/pguana/tree/main/examples/walinspect) shows `wal_current_lsn()` and `wal_records(start_lsn, end_lsn)`.
 
@@ -1028,14 +1030,14 @@ fn onCommit(
 
 `OutputOptions` sets `output_type` (`.binary` by default, or `.textual`) and `receive_rewrites`. `Context` exposes `options()`, `slotName()`, `memoryContext()`, `allocator()` (pinned to the decoding context), and output methods: `prepareWrite(last_write)`, `append(bytes)`, `appendByte`, `appendFmt`, `write(last_write)`, and the single-write `emit(bytes)` and `emitFmt(fmt, args)`. Only call write methods from writable callbacks (`begin`, `change`, `truncate`, `commit`, `message`); one `write` becomes one output row in `pg_logical_slot_get_changes` or one `pg_recvlogical` frame.
 
-During change callbacks, `pguana.allocator` uses a scratch context that pguana resets after each callback. Use `ctx.allocator()` for data that must outlive it. `Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Repeated names use the last value.
+During change callbacks, `pguana.allocator` uses a scratch context that pguana resets after each callback. Use `ctx.allocator()`, which is pinned to the decoding context, for data that must outlive the callback or the decoding step. `ctx.slotName()` borrows the replication slot's name. `Transaction.private()` and `setPrivate()` store only an opaque pointer that the caller must keep alive. `Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Option names and values borrow the slot option list or the callback context and expire when the callback returns. Repeated names use the last value. The `startup` callback returns the plugin state, which pguana copies into the decoding context; keep any slices in it in decoding-context, static or owned memory.
 
-- `Transaction`: `xid()`, `topLevelXid()`, `gid()`, `firstLsn()`, `finalLsn()`, `endLsn()`, `originId()`, `originLsn()`, `xactTime()`, `private()`/`setPrivate()`.
-- `Relation`: `oid()`, `relNumber()`, `name()`, `namespaceOid()`, `schemaName()`, `columnCount()`, `columnName(col)`, `columnType(col)`, `isRewrite()`.
-- `Tuple`: `get(T, col)`, `getByName`, `columnText(col)`, `columnCount()`, `columnName(col)`, `isNull(col)`, `isUnchangedToast(col)`. `columnText` returns text from the type's output function in the current memory context. An unchanged on-disk TOAST column raises `feature_not_supported`.
-- `Change`: `kind()` (`.insert`, `.update`, `.delete`), `lsn()`, `originId()`, `oldTuple()`, `newTuple()`, `relationLocator()`, `truncateInfo()`. An UPDATE that changes no replica-identity column has no old tuple unless the table uses `REPLICA IDENTITY FULL`.
-- `Message`: `lsn`, `transactional`, `prefix`, `payload` (length-delimited bytes), and `txn`.
-- `TruncateInfo`: `cascade()`, `restartSequences()`.
+- `Transaction`: `xid()`, `topLevelXid()`, `gid()`, `firstLsn()`, `finalLsn()`, `endLsn()`, `originId()`, `originLsn()`, `xactTime()`, `private()`/`setPrivate()`. `gid()` borrows the reorder-buffer transaction for the callback.
+- `Relation`: `oid()`, `relNumber()`, `name()`, `namespaceOid()`, `schemaName()`, `columnCount()`, `columnName(col)`, `columnType(col)`, `isRewrite()`. `name()` and `columnName()` borrow the relation and its descriptor for the callback; `schemaName()` allocates in the current memory context.
+- `Tuple`: `get(T, col)`, `getByName`, `columnText(col)`, `columnCount()`, `columnName(col)`, `isNull(col)`, `isUnchangedToast(col)`. `columnText` returns text from the type's output function in the current memory context. An unchanged on-disk TOAST column raises `feature_not_supported`. The tuple, its column names, and string values borrowed by `get` expire when the callback returns. Values copied by `get` use the callback scratch context, so copy with `ctx.allocator()` to keep them.
+- `Change`: `kind()` (`.insert`, `.update`, `.delete`), `lsn()`, `originId()`, `oldTuple()`, `newTuple()`, `relationLocator()`, `truncateInfo()`. Each view borrows the change or callback until it returns. An UPDATE that changes no replica-identity column has no old tuple unless the table uses `REPLICA IDENTITY FULL`.
+- `Message`: `lsn`, `transactional`, `prefix`, `payload` (length-delimited bytes), and `txn`. `prefix` and `payload` borrow the callback arguments and expire when it returns.
+- `TruncateInfo`: `cascade()`, `restartSequences()`. It borrows the change for the callback.
 
 To run a plugin, the server needs `wal_level = logical`, and PostgreSQL 18 and 19 require the plugin name in `output_plugin_libraries` (the default is `'pgoutput, test_decoding'`). Put those lines in `.postgresql_conf` for in-backend tests, in `tests/regress/postgresql.conf` for regression tests, and in the project-root `postgresql.conf` for the dev cluster. For a library named `logical`, set `output_plugin_libraries = 'logical'` in the test cluster. To see a change, insert a row after you create the slot:
 
@@ -1194,7 +1196,7 @@ fn ddlTarget(sql: []const u8) !?[]const u8 {
 
 `pguana.CreatePublicationStmt` and `pguana.AlterPublicationStmt` inspect `CREATE PUBLICATION` and `ALTER PUBLICATION` parse trees without resolving names or changing the tree. Both expose `name()`, `options()` as a checked `pguana.StatementOptions`, `targets()` as a `pguana.List(pguana.PublicationObjSpec)` in source order, and `forAllTables()`. `forAllSequences()` reports PostgreSQL 19 `ALL SEQUENCES` and returns false before 19. `AlterPublicationStmt.action()` returns a `pguana.PublicationAction`: `.add`, `.drop`, or `.set`. The options-only `SET (...)` form reports `.set`, although PostgreSQL leaves its raw action at the zero value.
 
-`PublicationObjSpec.kind()` returns a `pguana.PublicationObjectKind`: `.table`, `.schema`, `.current_schema`, or PostgreSQL 19 `.except_table`. `name()` returns the schema name for `.schema` targets, `table()` returns a `PublicationTable` for table and `EXCEPT` targets, and `location()` returns the SQL byte offset. `PublicationTable.relation()` returns the target `RangeVar`; `columns()` returns a `List(PublicationColumn)` whose entries have `name()`; `whereClause()` returns the raw `WHERE` filter as a `pguana.Node` without analyzing it; and `isExcept()` reports PostgreSQL 19 `EXCEPT` membership, always false before 19. In PostgreSQL 19, `FOR ALL TABLES EXCEPT (...)` sets `forAllTables()` and puts the excluded tables in `targets()` as `.except_table` targets. All returned nodes, lists and strings borrow the parse tree until the current memory context resets. The [Parser example](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig) builds `publication_targets(sql)` on these views.
+`PublicationObjSpec.kind()` returns a `pguana.PublicationObjectKind`: `.table`, `.schema`, `.current_schema`, or PostgreSQL 19 `.except_table`. `name()` returns the schema name for `.schema` targets, `table()` returns a `PublicationTable` for table and `EXCEPT` targets, and `location()` returns the SQL byte offset. `PublicationTable.relation()` returns the target `RangeVar`; `columns()` returns a `List(ColumnName)` whose entries have `name()`; `whereClause()` returns the raw `WHERE` filter as a `pguana.Node` without analyzing it; and `isExcept()` reports PostgreSQL 19 `EXCEPT` membership, always false before 19. In PostgreSQL 19, `FOR ALL TABLES EXCEPT (...)` sets `forAllTables()` and puts the excluded tables in `targets()` as `.except_table` targets. All returned nodes, lists and strings borrow the parse tree until the current memory context resets. The [Parser example](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig) builds `publication_targets(sql)` on these views.
 
 ```zig
 fn publicationTables(sql: []const u8) !void {
@@ -1281,14 +1283,14 @@ fn init() void {
     pguana.hooks.post_parse_analyze.set(postParseAnalyzeHook);
 }
 
-fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
+fn processUtilityHook(args: *const pguana.ProcessUtilityArgs) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         pguana.fail(.raise_exception, "only superusers can truncate", .{});
     }
     args.next();
 }
 
-fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
+fn postParseAnalyzeHook(args: *const pguana.PostParseAnalyzeArgs) void {
     if (args.commandType() == .delete and !args.hasWhereClause()) {
         pguana.fail(.raise_exception, "DELETE requires a WHERE clause", .{});
     }
@@ -1312,7 +1314,7 @@ const FirstCall = struct {
     }
 };
 
-fn firstCall(args: *const pguana.hooks.post_parse_analyze.Args) !?pguana.Oid {
+fn firstCall(args: *const pguana.PostParseAnalyzeArgs) !?pguana.Oid {
     const query = args.analyzedQuery() orelse return null;
     var visitor: FirstCall = .{};
     _ = try query.walk(&visitor);

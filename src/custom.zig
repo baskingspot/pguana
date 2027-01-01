@@ -13,6 +13,7 @@ const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
 const types = @import("types.zig");
 
+/// The kind of custom SQL type declared in the manifest.
 pub const Kind = enum { @"enum", composite, base, alias };
 
 /// The registry used when no custom types are declared.
@@ -121,6 +122,8 @@ fn hexDecode(text: []const u8, allocator: Allocator) err.Error![]u8 {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.enumType, see docs/slop/api.md
+/// Declare a SQL enum type backed by a Zig enum. Tags map to the enum labels
+/// in declaration order; `.name` overrides the manifest key as the SQL name.
 pub fn enumType(comptime T: type, comptime options: anytype) type {
     if (@typeInfo(T) != .@"enum") {
         @compileError("pguana: pguana.enumType requires an enum type, got " ++ @typeName(T));
@@ -179,6 +182,9 @@ pub fn enumType(comptime T: type, comptime options: anytype) type {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.composite, see docs/slop/api.md
+/// Declare a SQL composite type from a Zig struct. Field names become column
+/// names and field types use the regular type mapping; `.name` overrides the
+/// manifest key as the SQL name.
 pub fn composite(comptime T: type, comptime options: anytype) type {
     const info = @typeInfo(T);
     if (info != .@"struct") {
@@ -305,6 +311,20 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.base, see docs/slop/api.md
+/// Declare a varlena base type backed by a Zig type.
+///
+/// Required options:
+/// - `.encode`: `fn (T, std.mem.Allocator) ![]u8`. It receives
+///   `pguana.allocator`, which allocates in the current memory context during
+///   the call. The wrapper copies the returned bytes into the result datum
+///   before returning, so the slice only needs to live for the call.
+/// - `.decode`: `fn ([]const u8) !T`. The input borrows the datum only for the
+///   call; copy anything the value retains.
+///
+/// Optional `.textIn`: `fn ([]const u8) !T` receives borrowed input text for
+/// the call. Optional `.textOut`: `fn (T, std.mem.Allocator) ![]u8` receives
+/// `pguana.allocator` and its result is copied before return. Default text I/O
+/// is hex. Callback errors become PostgreSQL errors at the boundary.
 pub fn base(comptime T: type, comptime options: anytype) type {
     if (!hasSet(options, "encode")) {
         @compileError("pguana: pguana.base requires .encode");
@@ -494,6 +514,14 @@ pub fn base(comptime T: type, comptime options: anytype) type {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.alias, see docs/slop/api.md
+/// Map a Zig type onto an existing SQL type without generating DDL.
+///
+/// `.sql` names the existing SQL type. `.parse`: `fn ([]const u8) !T` receives
+/// the SQL type's text output borrowed for the call. `.format`:
+/// `fn (T, std.mem.Allocator) ![]u8` receives `pguana.allocator`, which
+/// allocates in the current memory context during the call; the wrapper copies
+/// the returned text into the SQL type's input function before returning, so
+/// the slice only needs to live for the call.
 pub fn alias(comptime T: type, comptime options: anytype) type {
     if (!hasSet(options, "sql")) {
         @compileError("pguana: pguana.alias requires .sql");

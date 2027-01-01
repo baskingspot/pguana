@@ -14,16 +14,24 @@ const shim = @import("shim.zig");
 const sqlgen = @import("sqlgen.zig");
 const types = @import("types.zig");
 
+/// The error a `pguana.case` expects. Both fields are optional; a missing
+/// field matches any value.
 pub const ExpectError = struct {
+    /// Expected SQLSTATE, or null to skip the SQLSTATE check.
     sqlstate: ?pg.sqlstate.SqlState = null,
+    /// Substring required in the message, or null to skip the message check.
     message_contains: ?[]const u8 = null,
 };
 
+/// Options for `pguana.case`.
 pub const TestOptions = struct {
+    /// Make the case expect this error instead of failing on any error.
     expect_error: ?ExpectError = null,
 };
 
 // ziglint-ignore: Z005 -- the public API name is pguana.case, see docs/slop/api.md
+/// Declare an in-backend test case. The function takes no arguments and
+/// returns `!void`; options may set `.expect_error`.
 pub fn testCase(
     comptime name: []const u8,
     comptime func: anytype,
@@ -189,6 +197,8 @@ fn Wrapper(comptime f: anytype) type {
 }
 
 // ziglint-ignore: Z005 -- the public API name is pguana.tests, see docs/slop/api.md
+/// Declare the extension's in-backend tests and benchmarks. Options cover
+/// `.cases`, `.benchmarks`, `.setup`, `.setup_sql`, and `.postgresql_conf`.
 pub fn tests(comptime options: anytype) type {
     const cases_raw = comptime blk: {
         if (@hasField(@TypeOf(options), "cases")) break :blk options.cases;

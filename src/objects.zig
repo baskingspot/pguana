@@ -204,7 +204,9 @@ pub const Dependency = struct {
 /// A row in `pg_extension`.
 pub const Extension = struct {
     oid: Oid,
+    /// Copied into the current memory context; valid until that context resets.
     name: []const u8,
+    /// Copied into the current memory context; valid until that context resets.
     version: []const u8,
     owner: Oid,
     schema: Oid,
@@ -228,8 +230,9 @@ pub fn extensionOid(name: []const u8) err.Error!Oid {
     return err.raiseFmt(.undefined_object, "extension \"{s}\" does not exist", .{name});
 }
 
-/// List every installed extension, ordered by OID. Names and versions are
-/// copied into the current memory context.
+/// List every installed extension, ordered by OID. The returned slice,
+/// names, and versions are allocated in the current memory context and valid
+/// until that context resets.
 pub fn extensions() err.Error![]Extension {
     var rel: catalog.Relation = try .open(ObjectClass.extension.toOid(), .access_share);
     defer rel.close();
@@ -245,7 +248,8 @@ pub fn extensions() err.Error![]Extension {
 }
 
 /// Read an extension row by OID, or null when the extension does not exist.
-/// Name and version are copied into the current memory context.
+/// Name and version are copied into the current memory context and valid
+/// until that context resets.
 pub fn extensionInfo(oid: Oid) err.Error!?Extension {
     var tuple = (try catalog.lookup(.extension_oid, .{oid})) orelse return null;
     defer tuple.release();
@@ -271,7 +275,8 @@ fn readExtension(tuple: anytype) err.Error!Extension {
 /// List the objects that belong to `extension_oid`, from `pg_depend`
 /// extension dependency records (`deptype` `'e'`). Auto-extension records
 /// (`'x'`) are dependencies, not membership, and are not included. Ordered by
-/// class, object, and subobject.
+/// class, object, and subobject. The returned slice lives in the current
+/// memory context until it resets.
 pub fn extensionMembers(extension_oid: Oid) err.Error![]ObjectAddress {
     var rel: catalog.Relation = try .open(depend_relid, .access_share);
     defer rel.close();
@@ -302,6 +307,7 @@ pub fn extensionMembers(extension_oid: Oid) err.Error![]ObjectAddress {
 /// The dependencies recorded against `address`: objects it depends on. When
 /// `object_sub_id` is 0, rows for the object and its subobjects match; a
 /// positive subobject number matches exactly. Ordered by referenced object.
+/// The returned slice lives in the current memory context until it resets.
 pub fn dependencies(address: ObjectAddress) err.Error![]Dependency {
     return readDependencies(address, .dependent);
 }
@@ -309,6 +315,7 @@ pub fn dependencies(address: ObjectAddress) err.Error![]Dependency {
 /// The objects that depend on `address`, from `pg_depend`. When
 /// `object_sub_id` is 0, rows for the object and its subobjects match; a
 /// positive subobject number matches exactly. Ordered by dependent object.
+/// The returned slice lives in the current memory context until it resets.
 pub fn dependents(address: ObjectAddress) err.Error![]Dependency {
     return readDependencies(address, .referenced);
 }

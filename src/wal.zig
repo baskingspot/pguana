@@ -105,6 +105,9 @@ pub const BlockRef = struct {
     apply_image: bool,
     has_data: bool,
     image: ?Image,
+    /// Borrowed block data from the XLogReader record. Valid until the owning
+    /// `Record` expires (the next `Reader.next`, `Reader.seek`, or
+    /// `Reader.deinit`).
     data: ?[]const u8,
 };
 
@@ -231,10 +234,12 @@ pub const Reader = struct {
         return record;
     }
 
+    /// The current reader position.
     pub fn currentLsn(self: *const Reader) Lsn {
         return .{ .value = shim.pguana_wal_reader_current_lsn(self.state) };
     }
 
+    /// Borrow the underlying `XLogReaderState`. Valid until `deinit`.
     pub fn raw(self: *const Reader) *c.XLogReaderState {
         return self.state;
     }
@@ -281,6 +286,9 @@ pub const Reader = struct {
     }
 };
 
+/// A borrowed WAL record view. Valid until the next `Reader.next`,
+/// `Reader.seek`, or `Reader.deinit`; `main_data` and block data borrow the
+/// reader's record buffer.
 pub const Record = struct {
     state: *c.XLogReaderState,
     desc_context: palloc.MemoryContext,
@@ -303,11 +311,15 @@ pub const Record = struct {
         return @intCast(max);
     }
 
+    /// Build a block reference for `id`, or null when the block is not in use.
+    /// Borrows the record's data.
     pub fn block(self: *const Record, id: u8) ?BlockRef {
         assertRecordLive(self.token);
         return buildBlock(self.state, id);
     }
 
+    /// Iterate the in-use blocks of this record. The iterator and its blocks
+    /// borrow the record.
     pub fn blocks(self: *const Record) BlockIter {
         assertRecordLive(self.token);
         return .{
@@ -335,14 +347,17 @@ pub const Record = struct {
         }
     }
 
-    /// The resource manager name, or null for an unknown or custom id.
+    /// The resource manager name, or null for an unknown or custom id. The
+    /// slice is PostgreSQL's static resource manager table entry and stays
+    /// valid for the backend lifetime.
     pub fn rmgrName(self: *const Record) ?[]const u8 {
         const name = shim.pguana_rmgr_name(@intCast(self.rmid)) orelse return null;
         return mem.span(name);
     }
 
     /// The resource manager's record type name from `rm_identify`, or null
-    /// when the resource manager has none.
+    /// when the resource manager has none. The name is a PostgreSQL static
+    /// string valid for the backend lifetime.
     pub fn recordType(self: *const Record) ?[]const u8 {
         const name = shim.pguana_rmgr_identify(@intCast(self.rmid), self.info) orelse return null;
         return mem.span(name);
@@ -381,6 +396,8 @@ pub const BlockIter = struct {
     next_id: usize,
     token: ReaderToken,
 
+    /// Return the next in-use block, or null at the end. The block borrows the
+    /// owning record.
     pub fn next(self: *BlockIter) ?BlockRef {
         assertRecordLive(self.token);
         const max = self.max_id orelse return null;

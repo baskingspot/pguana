@@ -25,6 +25,10 @@ pub const TypeOid = @import("oid.zig").TypeOid;
 pub const Text = struct {
     datum: c.Datum,
 
+    /// Borrow the datum's bytes. An inline datum stays borrowed from its
+    /// owner (the function call, SPI row, or copied datum). A toasted datum is
+    /// detoasted into the current memory context and the slice is valid until
+    /// that context resets.
     pub fn bytes(self: Text) err.Error![]const u8 {
         return textBytes(self.datum);
     }
@@ -34,6 +38,7 @@ pub const Text = struct {
 pub const Bytea = struct {
     datum: c.Datum,
 
+    /// Borrow the datum's bytes with the same lifetime as `Text.bytes`.
     pub fn bytes(self: Bytea) err.Error![]const u8 {
         return textBytes(self.datum);
     }
@@ -98,11 +103,14 @@ pub const Interval = struct {
 /// PostgreSQL `name`: up to 63 bytes plus a NUL terminator.
 pub const name_data_len = 64;
 
+/// A PostgreSQL `name`. The fixed buffer is stored inline, so the value owns
+/// its bytes and copies with the struct.
 pub const Name = struct {
     data: [name_data_len]u8,
 
     pub const pguana_sql_name = "name";
 
+    /// Borrow this value's bytes while the original `Name` remains alive and unchanged.
     pub fn bytes(self: *const Name) []const u8 {
         assert(self.data[name_data_len - 1] == 0);
         return mem.sliceTo(&self.data, 0);
@@ -144,6 +152,11 @@ fn hasInlineLayout(comptime T: type) bool {
 /// stores inline (bool, i16, i32, i64, f32, f64, Uuid, Date, Time, Timestamp,
 /// TimestampTz, Oid, Char); it returns null for nulls, more than one
 /// dimension, or an alignment it cannot honor.
+///
+/// The view and every slice borrow the `ArrayType` datum. A function argument
+/// view expires when the call returns; a `Row.borrow` view expires at the next
+/// SPI execution on the connection; a `Row.get` view lives in the caller
+/// context until that context resets. Copy before the owner is released.
 pub fn Array(comptime T: type) type {
     if (@typeInfo(T) == .optional) {
         @compileError("pguana: Array(T) element type must not be optional; use []const ?T");
@@ -155,14 +168,19 @@ pub fn Array(comptime T: type) type {
 
         datum: c.Datum,
 
+        /// Number of elements in the array.
         pub fn len(self: Self) usize {
             return @intCast(shim.pguana_array_len(self.datum));
         }
 
+        /// True when the array has no elements.
         pub fn isEmpty(self: Self) bool {
             return self.len() == 0;
         }
 
+        /// Decode element `i`, or null when `i` is out of range or the element
+        /// is NULL. Scalar values are copies; pass-by-reference elements borrow
+        /// the array datum.
         pub fn get(self: Self, i: usize) err.Error!?T {
             var value: c.Datum = 0;
             var isnull: bool = true;
@@ -173,6 +191,9 @@ pub fn Array(comptime T: type) type {
             return try decodeDatumWith(T, value, oidFor(T), custom.Empty);
         }
 
+        /// Borrow the inline element data as a slice, or null when the array
+        /// has nulls, more than one dimension, or an alignment unsupported for
+        /// `T`. The slice is valid while the array datum is alive.
         pub fn slice(self: Self) ?[]const T {
             if (comptime !hasInlineLayout(T)) {
                 @compileError(
@@ -204,11 +225,14 @@ pub const AnyElement = struct {
 
     pub const pguana_sql_name = "anyelement";
 
+    /// Decode the element as `T`. Pass-by-reference values borrow the datum.
     pub fn get(self: *const AnyElement, comptime T: type) err.Error!T {
         try checkOidWith(T, self.oid, custom.Empty);
         return decodeDatumWith(T, self.datum, self.oid, custom.Empty);
     }
 
+    /// Build an `AnyElement` from a Zig value. A pass-by-reference value is
+    /// encoded into the current memory context and is valid until it resets.
     pub fn from(comptime T: type, value: T) err.Error!AnyElement {
         const oid = oidFor(T);
         return .{
@@ -217,6 +241,7 @@ pub const AnyElement = struct {
         };
     }
 
+    /// The resolved element type OID.
     pub fn typeOid(self: *const AnyElement) TypeOid {
         return @fromBackingInt(self.oid);
     }
@@ -224,7 +249,8 @@ pub const AnyElement = struct {
 
 /// A borrowed `anyarray` datum. `.getAny(i)` reads one element as an
 /// `AnyElement`; `.as(T)` checks the element type and returns a typed
-/// `pguana.Array(T)` view.
+/// `pguana.Array(T)` view. Both borrow the array datum; copy before its owner
+/// (function call, SPI row, or caller context) is released.
 pub const AnyArray = struct {
     datum: c.Datum,
     array_oid: c.Oid,
@@ -243,6 +269,8 @@ pub const AnyArray = struct {
         return @fromBackingInt(shim.pguana_array_element_type(self.array_oid));
     }
 
+    /// Decode element `i` as an untyped `AnyElement`, or null when out of
+    /// range or NULL. Pass-by-reference values borrow the array datum.
     pub fn getAny(self: *const AnyArray, i: usize) err.Error!?AnyElement {
         var value: c.Datum = 0;
         var isnull: bool = true;
@@ -253,16 +281,21 @@ pub const AnyArray = struct {
         return .{ .datum = value, .oid = @backingInt(self.elementOid()) };
     }
 
+    /// Return a typed view over the array after checking its element type.
+    /// The view borrows this array datum.
     pub fn as(self: *const AnyArray, comptime T: type) err.Error!Array(T) {
         try checkOidWith(T, shim.pguana_array_element_type(self.array_oid), custom.Empty);
         return .{ .datum = self.datum };
     }
 
+    /// Decode element `i` as `T`, or null when out of range or NULL.
     pub fn get(self: *const AnyArray, comptime T: type, i: usize) err.Error!?T {
         const view = try self.as(T);
         return view.get(i);
     }
 
+    /// Build an `anyarray` from a slice. The datum is encoded into the current
+    /// memory context and is valid until it resets.
     pub fn fromSlice(comptime T: type, items: []const T) err.Error!AnyArray {
         return .{
             .datum = try encodeDatumWith([]const T, items, 0, custom.Empty),
@@ -286,6 +319,9 @@ fn DatumView(comptime oid_const: c_int, comptime sql_name: []const u8) type {
 
         pub const pguana_sql_name = sql_name;
 
+        /// Render the datum through its type output function. PostgreSQL
+        /// allocates the string in the current memory context; the slice is
+        /// valid until that context resets.
         pub fn bytes(self: Self) err.Error![]const u8 {
             var ptr: [*]const u8 = undefined;
             const len = try guard.call(shim.pguana_type_output_text, .{
@@ -315,7 +351,9 @@ pub const Lsn = struct {
         return .{ .value = value };
     }
 
-    /// Format as PostgreSQL prints an LSN: `X/Y` in uppercase hex.
+    /// Format as PostgreSQL prints an LSN: `X/Y` in uppercase hex. The
+    /// returned slice borrows `buf` and stays valid until `buf` is overwritten
+    /// or released; it is empty when `buf` is too small.
     pub fn format(self: Lsn, buf: []u8) []const u8 {
         return mem.print(buf, "{X}/{X}", .{
             @as(u32, @truncate(self.value >> 32)),
@@ -549,6 +587,7 @@ pub fn sqlTypeWith(comptime T: type, comptime Registry: type) []const u8 {
     return comptime sqlTypeComptimeWith(T, Registry);
 }
 
+/// The SQL type name for `T` using the built-in type mapping.
 pub fn sqlType(comptime T: type) []const u8 {
     return sqlTypeWith(T, custom.Empty);
 }
@@ -575,10 +614,18 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
             deinit_fn: ?*const fn (*anyopaque) void,
         };
 
+        /// Keep the slice alive after the Zig handler returns. The wrapper
+        /// encodes the rows afterward. Do not return a slice into the stack.
         pub fn fromSlice(items: []const T) Self {
             return .{ .source = .{ .slice = items } };
         }
 
+        /// Return rows from an iterator state copied into the current memory
+        /// context. The wrapper calls `state.next()` once per row during the
+        /// call and calls `state.deinit()` afterward when defined. The state
+        /// copy and any slices it returns must remain valid until the row is
+        /// encoded; use `pguana.allocator` for scratch and `FnCall.allocator`
+        /// or a query context for data that must outlive the call.
         pub fn iterate(state: anytype) err.Error!Self {
             const State = @TypeOf(state);
             const gpa = palloc.allocator;
@@ -616,6 +663,8 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
             }
         }
 
+        /// Return the next row, or null at the end. A row's fields are encoded
+        /// before the following `next` call.
         pub fn next(self: *Self) err.Error!?T {
             switch (self.source) {
                 .slice => |items| {

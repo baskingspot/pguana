@@ -90,6 +90,8 @@ pub const Relation = struct {
     }
 
     /// The relation's unqualified name, borrowed from the relcache entry.
+    /// Valid until `close` releases the relation or a relcache invalidation
+    /// rebuilds the entry.
     pub fn name(self: Relation) []const u8 {
         const rel = self.raw.*;
         if (rel.rd_rel == null) return "";
@@ -142,7 +144,9 @@ pub const Relation = struct {
     }
 
     /// Name of a 0-based column, or null when the column was dropped or the
-    /// index is out of range.
+    /// index is out of range. Borrows the relation's tuple descriptor; valid
+    /// until `close` releases the relation or a relcache invalidation rebuilds
+    /// it.
     pub fn columnName(self: Relation, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const attr_name = shim.pguana_tupdesc_attr_name(self.raw.*.rd_att, @intCast(col)) orelse
@@ -249,6 +253,9 @@ pub const Tuple = struct {
         return @intCast(shim.pguana_tupdesc_natts(self.desc));
     }
 
+    /// Name of a 0-based column, or null when the column was dropped or the
+    /// index is out of range. Borrows the scan's tuple descriptor; valid while
+    /// the scan and relation remain open.
     pub fn columnName(self: Tuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(col)) orelse return null;
@@ -256,7 +263,9 @@ pub const Tuple = struct {
     }
 
     /// Decode a 0-based column as `T`. `?T` returns null for a NULL column; a
-    /// bare `T` raises `null_value_not_allowed`.
+    /// bare `T` raises `null_value_not_allowed`. String values borrow the
+    /// tuple (or the current context after detoasting); `[]u8`, arrays and
+    /// composite values are copied into the current memory context.
     pub fn get(self: Tuple, comptime T: type, col: usize) err.Error!T {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
@@ -269,6 +278,7 @@ pub const Tuple = struct {
         return types.decodeChecked(T, datum, isnull, oid, custom.Empty);
     }
 
+    /// Decode a column by name with the same ownership and error rules as `get`.
     pub fn getByName(self: Tuple, comptime T: type, name: []const u8) err.Error!T {
         const col = self.findColumn(name) orelse {
             return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
@@ -276,6 +286,8 @@ pub const Tuple = struct {
         return self.get(T, col);
     }
 
+    /// Find the 0-based index of a column by name, or null when absent or
+    /// dropped. The name is matched against the scan descriptor.
     pub fn findColumn(self: Tuple, name: []const u8) ?usize {
         const natts = self.columnCount();
         var i: usize = 0;
@@ -439,7 +451,11 @@ pub const SysCacheTuple = struct {
         return rel;
     }
 
-    /// Decode a zero-based catalog column. Use an optional type for nullable columns.
+    /// Decode a zero-based catalog column. Use an optional type for nullable
+    /// columns. Returned values borrow this cached tuple until `release`,
+    /// except string values that were toasted, which copy into the current
+    /// memory context, and `[]u8`, arrays and composite values, which copy
+    /// there too.
     pub fn get(self: *const SysCacheTuple, comptime T: type, col: usize) err.Error!T {
         const rel = try self.openCatalog();
         defer guard.call(c.RelationClose, .{rel}) catch |e| err.rethrow(e);
@@ -456,7 +472,9 @@ pub const SysCacheTuple = struct {
     }
 };
 
-/// Look up a tuple in a PostgreSQL system cache.
+/// Look up a tuple in a PostgreSQL system cache. `pguana.lookupSysCache` is
+/// the documented root spelling; `catalog.lookup` remains available as a
+/// compatibility alias.
 ///
 /// `cache` must be a comptime-supported cache and `keys` must be a tuple that
 /// matches that cache's public key signature exactly. Key values are
@@ -595,8 +613,9 @@ test "syscache signatures reject mismatches" {
 pub const InheritanceVisibility = enum { snapshot, include_detaching };
 
 /// Return direct child OIDs in the current memory context, not descendants.
-/// PostgreSQL retains child locks until transaction end. With .none, a
-/// concurrent drop can remove a child before you open it.
+/// The slice is valid until that context resets. PostgreSQL retains child
+/// locks until transaction end. With .none, a concurrent drop can remove a
+/// child before you open it.
 pub fn inheritanceChildren(
     parent: types.Oid,
     lock: LockMode,

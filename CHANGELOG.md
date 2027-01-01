@@ -9,10 +9,12 @@ All notable changes to pguana are recorded here. The format follows
 
 - pguana now uses Apache-2.0 instead of MIT. The starter template remains under MIT.
 
+
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
 - Use `zig build clean` to remove abandoned test clusters and their sockets. The command skips active clusters and reports uncertain ownership.
+- Name process-utility and post-parse-analyze hook arguments at the root with `pguana.ProcessUtilityArgs` and `pguana.PostParseAnalyzeArgs`, matching the existing hook argument aliases.
 - Store typed scalar state at a call site with `FnCall.fnExtra(T, initial)`. Copy retained data with `FnCall.allocator()`.
 - Inspect plans in `pguana.hooks.executor_run` with `PlannedStatement.walk`, `Plan.cast` and `SeqScan.relationOid`.
 - Observe object events and their typed payloads with `pguana.hooks.object_access`.
@@ -37,7 +39,7 @@ All notable changes to pguana are recorded here. The format follows
 - Inspect `ALTER FUNCTION`, `CREATE AGGREGATE`/`OPERATOR`/`TYPE`/`COLLATION`/`TEXT SEARCH` definitions, and `ALTER TEXT SEARCH DICTIONARY` parse trees with typed `pguana.ObjectType` and `pguana.ObjectRef` targets. `AlterFunctionStmt.object()` returns the routine signature, `DefineStmt` adds `objectType()`, `name()`, `object()`, `oldStyle()`, `ifNotExists()`, and `replace()`, and `pguana.AlterTsDictionaryStmt` exposes `name()`, `object()`, and `options()`.
 - Use `args.copyForRewrite()` to change a utility statement without edits to the original plan. `RangeVar.qualify(schema)` preserves explicit schema names.
 
-- Inspect `CREATE PUBLICATION` and `ALTER PUBLICATION` parse trees with `pguana.CreatePublicationStmt`, `pguana.AlterPublicationStmt`, `pguana.PublicationObjSpec`, `pguana.PublicationTable`, `pguana.PublicationColumn`, `pguana.PublicationAction`, and `pguana.PublicationObjectKind`. Accessors expose publication names, `ADD`/`DROP`/`SET` actions, `WITH`/`SET` options, `FOR ALL TABLES` and PostgreSQL 19 `ALL SEQUENCES` flags, table targets with column lists and raw `WHERE` filters, schema and `CURRENT_SCHEMA` targets, and PostgreSQL 19 `EXCEPT` targets without resolving names or modifying the parse tree.
+- Inspect `CREATE PUBLICATION` and `ALTER PUBLICATION` parse trees with `pguana.CreatePublicationStmt`, `pguana.AlterPublicationStmt`, `pguana.PublicationObjSpec`, `pguana.PublicationTable`, `pguana.ColumnName`, `pguana.PublicationAction`, and `pguana.PublicationObjectKind`. Accessors expose publication names, `ADD`/`DROP`/`SET` actions, `WITH`/`SET` options, `FOR ALL TABLES` and PostgreSQL 19 `ALL SEQUENCES` flags, table targets with column lists and raw `WHERE` filters, schema and `CURRENT_SCHEMA` targets, and PostgreSQL 19 `EXCEPT` targets without resolving names or modifying the parse tree.
 - Inspect `CREATE EXTENSION`, `ALTER EXTENSION`, `ALTER EXTENSION ADD/DROP`, `ALTER OWNER` and `ALTER SET SCHEMA` parse trees with typed statement wrappers and a shared `pguana.ObjectRef` (`pguana.ObjectType`, `pguana.ObjectWithArgs`, `pguana.RoleSpec`, `pguana.ExtensionAction`, and single-name `pguana.NameParts`) without resolving catalog OIDs.
 - Resolve DDL targets with `pguana.resolveObjectRef` or `pguana.findObjectRef`. Postgres retains the requested lock until transaction end.
 - Inspect table DDL with typed raw parse views: `CreateStmt.relation()`, `tableElements()`, `inhRelations()`, `partitionSpec()`, and `partitionBound()`; `ColumnDef`, `Constraint`, `TableLikeClause`, `PartitionSpec`, `PartitionElem`, `PartitionBoundSpec`, `PartitionCmd`, `AlterTableStmt`, `AlterTableCmd`, `AlterTableAction`, and `RawConstant` expose names, raw defaults, LIKE options, inheritance, partition bounds, and ALTER TABLE subcommands including ATTACH PARTITION and ALTER COLUMN TYPE USING. `IndexStmt`, `CreateTrigStmt`, `CreatePolicyStmt`, and `AlterPolicyStmt` join `CreateStmt` and `AlterTableStmt` with a consistent `relation()` target.

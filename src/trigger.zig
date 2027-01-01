@@ -46,7 +46,8 @@ pub const Trigger = struct {
         return @ptrCast(@alignCast(ctx));
     }
 
-    /// The trigger's name in `pg_trigger` (`tgname`).
+    /// The trigger's name in `pg_trigger` (`tgname`). Borrows the trigger
+    /// data for this call.
     pub fn name(self: Trigger) []const u8 {
         const trig = self.td.tg_trigger;
         if (trig == null) return "";
@@ -81,7 +82,8 @@ pub const Trigger = struct {
     }
 
     /// The OLD row for a row-level UPDATE or DELETE. Null for INSERT,
-    /// statement-level triggers, and TRUNCATE.
+    /// statement-level triggers, and TRUNCATE. The tuple borrows the trigger
+    /// call and expires when the trigger returns.
     pub fn old(self: Trigger) ?TriggerTuple {
         if (self.level() != .row) return null;
         return switch (self.operation()) {
@@ -91,7 +93,8 @@ pub const Trigger = struct {
     }
 
     /// The NEW row for a row-level INSERT or UPDATE. Null for DELETE,
-    /// statement-level triggers, and TRUNCATE.
+    /// statement-level triggers, and TRUNCATE. The tuple borrows the trigger
+    /// call and expires when the trigger returns.
     pub fn new(self: Trigger) ?TriggerTuple {
         if (self.level() != .row) return null;
         return switch (self.operation()) {
@@ -108,7 +111,8 @@ pub const Trigger = struct {
         return .{ .tuple = tuple, .desc = rel.*.rd_att };
     }
 
-    /// The arguments from `EXECUTE FUNCTION ... (...)` (`tg_argv`).
+    /// The arguments from `EXECUTE FUNCTION ... (...)` (`tg_argv`). The view
+    /// borrows the trigger data for this call.
     pub fn args(self: Trigger) Args {
         const trig = self.td.tg_trigger;
         if (trig == null) return .{ .items = null, .count = 0 };
@@ -121,7 +125,8 @@ pub const Trigger = struct {
         };
     }
 
-    /// The table name the trigger is attached to.
+    /// The table name the trigger is attached to. Borrows the relation's
+    /// relcache entry for this call.
     pub fn relationName(self: Trigger) []const u8 {
         const rel = self.td.tg_relation;
         if (rel == null) return "";
@@ -130,7 +135,8 @@ pub const Trigger = struct {
         return mem.sliceTo(&rd_rel.*.relname.data, 0);
     }
 
-    /// The schema name of the table the trigger is attached to.
+    /// The schema name of the table the trigger is attached to. Allocated in
+    /// the current memory context and valid until it resets.
     pub fn relationSchema(self: Trigger) ![]const u8 {
         const rel = self.td.tg_relation;
         if (rel == null) return "";
@@ -148,10 +154,13 @@ pub const Args = struct {
     items: ?[*]const ?[*:0]const u8,
     count: usize,
 
+    /// Number of trigger arguments.
     pub fn len(self: *const Args) usize {
         return self.count;
     }
 
+    /// Borrow argument `index`, or null when out of range or NULL. The slice
+    /// borrows the trigger data for this call.
     pub fn get(self: *const Args, index: usize) ?[]const u8 {
         if (index >= self.count) return null;
         const ptrs = self.items orelse return null;
@@ -161,7 +170,10 @@ pub const Args = struct {
 };
 
 /// A row handed to an OLD or NEW trigger variable: the raw `HeapTuple` and the
-/// relation's `TupleDesc`.
+/// relation's `TupleDesc`. It borrows the trigger call. `get` returns copies
+/// for by-value types; string values borrow the tuple or its detoasted copy in
+/// the current memory context, and `[]u8`, arrays, and composite values copy
+/// into the current memory context.
 pub const TriggerTuple = struct {
     tuple: c.HeapTuple,
     desc: c.TupleDesc,
@@ -183,7 +195,9 @@ pub const TriggerTuple = struct {
     }
 
     /// Decode a 0-based column. `?T` returns null for a NULL column; a bare
-    /// `T` raises `null_value_not_allowed`.
+    /// `T` raises `null_value_not_allowed`. String values borrow the tuple or
+    /// a detoasted copy in the current memory context; `[]u8`, arrays, and
+    /// composite values copy into the current memory context.
     pub fn get(self: *const TriggerTuple, comptime T: type, col: usize) !T {
         const field = try self.datum(col);
         const oid = self.columnOid(col) orelse
@@ -197,7 +211,8 @@ pub const TriggerTuple = struct {
         return if (oid == 0) null else oid;
     }
 
-    /// Decode a column by name.
+    /// Decode a column by name with the same ownership and error rules as
+    /// `get`.
     pub fn getByName(self: *const TriggerTuple, comptime T: type, name: []const u8) !T {
         const col = self.findColumn(name) orelse {
             return err.raiseFmt(.undefined_column, "no column named {s}", .{name});
@@ -215,12 +230,14 @@ pub const TriggerTuple = struct {
         return self.modify(col, encoded[0], encoded[1] != 0);
     }
 
-    /// Return a new tuple with a column set to NULL.
+    /// Return a new tuple with a column set to NULL, allocated in the current
+    /// memory context.
     pub fn setNull(self: *const TriggerTuple, col: usize) !TriggerTuple {
         return self.modify(col, 0, true);
     }
 
-    /// Return a new tuple with a named column replaced.
+    /// Return a new tuple with a named column replaced, allocated in the
+    /// current memory context.
     pub fn setByName(
         self: *const TriggerTuple,
         comptime T: type,
@@ -239,7 +256,8 @@ pub const TriggerTuple = struct {
     }
 
     /// Name of a 0-based column, or null when the column was dropped or the
-    /// index is out of range.
+    /// index is out of range. Borrows the relation's tuple descriptor for this
+    /// trigger call.
     pub fn columnName(self: *const TriggerTuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(col)) orelse return null;
@@ -263,7 +281,8 @@ pub const TriggerTuple = struct {
         return mem.span(@as([*:0]const u8, @ptrCast(value)));
     }
 
-    /// Return a new tuple with a named column set to NULL.
+    /// Return a new tuple with a named column set to NULL, allocated in the
+    /// current memory context.
     pub fn setNullByName(self: *const TriggerTuple, name: []const u8) !TriggerTuple {
         const col = self.findColumn(name) orelse {
             return err.raiseFmt(.undefined_column, "no column named {s}", .{name});

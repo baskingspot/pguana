@@ -53,14 +53,17 @@ pub const Args = struct {
     /// usually the current statement. Do not `deinit` this borrowed handle.
     context: MemoryContext,
 
-    /// Borrow the state for this call site. Use one type per handler.
+    /// Borrow the state for this call site, or null before `getOrInit`. Use
+    /// one type per handler. The pointer belongs to the call-site context.
     pub fn state(self: Args, comptime T: type) ?*T {
         const ptr = self.storage.* orelse return null;
         return @ptrCast(@alignCast(ptr));
     }
 
-    /// On first use, allocate the state in the call site's memory context.
-    /// Call only during .start. Use the same T for every event.
+    /// On first use, allocate the state in the call site's memory context
+    /// (`FmgrInfo.fn_mcxt`, see `context`) and initialize it from `initial`.
+    /// The returned pointer lives until that context resets or is deleted. Call
+    /// only during .start. Use the same T for every event.
     pub fn getOrInit(self: Args, comptime T: type, initial: T) err.Error!*T {
         if (self.state(T)) |ptr| return ptr;
         const ptr = try self.context.allocator().create(T);

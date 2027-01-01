@@ -56,6 +56,8 @@ pub const OutputOptions = struct {
     receive_rewrites: bool = false,
 };
 
+/// One slot option. `name` and `value` borrow the slot option list or the
+/// callback's current memory context and expire when the callback returns.
 pub const Option = struct {
     name: []const u8,
     value: ?[]const u8,
@@ -72,6 +74,9 @@ fn debugWritable(value: bool) Writable {
     return {};
 }
 
+/// The logical decoding callback context. It borrows PostgreSQL's
+/// `LogicalDecodingContext` for the callback; pointers and slices read from it
+/// expire when the decoding step ends.
 pub const Context = struct {
     raw: *c.LogicalDecodingContext,
     prepared: bool,
@@ -85,20 +90,28 @@ pub const Context = struct {
         };
     }
 
+    /// The slot options. The returned view and its strings borrow the
+    /// decoding context for this callback.
     pub fn options(self: *const Context) Options {
         const list = self.raw.output_plugin_options;
         return .{ .list = if (list == null) null else @ptrCast(list) };
     }
 
+    /// The replication slot name. Borrows the slot's name storage for the
+    /// backend lifetime or until the slot is dropped.
     pub fn slotName(self: *const Context) []const u8 {
         const name = shim.pguana_logical_slot_name(self.raw) orelse return "";
         return mem.span(name);
     }
 
+    /// Borrow the decoding memory context. Do not `deinit` this handle.
     pub fn memoryContext(self: *const Context) palloc.MemoryContext {
         return .{ .raw = self.raw.context };
     }
 
+    /// Allocator pinned to the decoding context, for data that must outlive
+    /// the current callback. Allocations live until that context resets or is
+    /// deleted. `pguana.allocator` uses a per-callback scratch context.
     pub fn allocator(self: *const Context) Allocator {
         return self.memoryContext().allocator();
     }
@@ -168,9 +181,13 @@ pub const Context = struct {
     }
 };
 
+/// Slot options readable during startup and callbacks. Option names and
+/// values borrow the option list or the callback's current memory context;
+/// copy them with `Context.allocator()` to keep them after the callback.
 pub const Options = struct {
     list: ?*c.List,
 
+    /// Number of slot options.
     pub fn len(self: Options) usize {
         return @intCast(shim.pguana_logical_option_count(self.list));
     }
@@ -193,6 +210,8 @@ pub const Options = struct {
         };
     }
 
+    /// Find the last option named `name`, or null. Borrows the option list
+    /// for the callback.
     pub fn get(self: Options, name: []const u8) err.Error!?Option {
         var found: ?Option = null;
         var index: usize = 0;
@@ -203,6 +222,9 @@ pub const Options = struct {
         return found;
     }
 
+    /// Read option `name` as a string, or null when absent. A present option
+    /// without a value raises `invalid_parameter_value`. The slice borrows the
+    /// option storage until the callback returns.
     pub fn getString(self: Options, name: []const u8) err.Error!?[]const u8 {
         const option = try self.get(name) orelse return null;
         return option.value orelse err.raiseFmt(
@@ -212,6 +234,8 @@ pub const Options = struct {
         );
     }
 
+    /// Read option `name` as a boolean, using `default` when absent. A bare
+    /// option is true. Invalid text raises `invalid_parameter_value`.
     pub fn getBool(self: Options, name: []const u8, default: bool) err.Error!bool {
         const option = try self.get(name) orelse return default;
         const value = option.value orelse return true;
@@ -231,6 +255,8 @@ pub const Options = struct {
         return parsed;
     }
 
+    /// Read option `name` as an integer, using `default` when absent. Invalid
+    /// text raises `invalid_parameter_value`.
     pub fn getInt(self: Options, name: []const u8, default: i64) err.Error!i64 {
         const option = try self.get(name) orelse return default;
         const value = option.value orelse return err.raiseFmt(
@@ -245,6 +271,8 @@ pub const Options = struct {
         );
     }
 
+    /// Raise `invalid_parameter_value` for the first option name not in
+    /// `allowed`.
     pub fn rejectUnknown(self: Options, allowed: []const []const u8) err.Error!void {
         var index: usize = 0;
         while (index < self.len()) : (index += 1) {
@@ -266,6 +294,7 @@ pub const Options = struct {
         }
     }
 
+    /// Iterate options in source order.
     pub fn iterator(self: Options) Iterator {
         return .{ .options = self, .index = 0 };
     }
@@ -274,6 +303,7 @@ pub const Options = struct {
         options: Options,
         index: usize,
 
+        /// Return the next borrowed option, or null at the end.
         pub fn next(self: *Iterator) err.Error!?Option {
             if (self.index >= self.options.len()) return null;
             const option = try self.options.at(self.index);
@@ -283,39 +313,50 @@ pub const Options = struct {
     };
 };
 
+/// A borrowed reorder-buffer transaction passed to a callback. It expires when
+/// the callback returns.
 pub const Transaction = struct {
     raw: *c.ReorderBufferTXN,
 
+    /// The transaction ID.
     pub fn xid(self: Transaction) Xid {
         return .{ .value = self.raw.xid };
     }
 
+    /// The top-level transaction ID for a subtransaction.
     pub fn topLevelXid(self: Transaction) Xid {
         return .{ .value = self.raw.toplevel_xid };
     }
 
+    /// The two-phase transaction GID, or null. Borrows the reorder-buffer
+    /// transaction for this callback.
     pub fn gid(self: Transaction) ?[]const u8 {
         const value = self.raw.gid;
         if (value == null) return null;
         return mem.span(@as([*:0]const u8, @ptrCast(value)));
     }
 
+    /// The transaction's first LSN.
     pub fn firstLsn(self: Transaction) Lsn {
         return .{ .value = self.raw.first_lsn };
     }
 
+    /// The transaction's final LSN.
     pub fn finalLsn(self: Transaction) Lsn {
         return .{ .value = self.raw.final_lsn };
     }
 
+    /// The transaction's end LSN.
     pub fn endLsn(self: Transaction) Lsn {
         return .{ .value = self.raw.end_lsn };
     }
 
+    /// The replication origin ID, or 0 when none.
     pub fn originId(self: Transaction) u32 {
         return self.raw.origin_id;
     }
 
+    /// The replication origin LSN.
     pub fn originLsn(self: Transaction) Lsn {
         return .{ .value = self.raw.origin_lsn };
     }
@@ -325,36 +366,48 @@ pub const Transaction = struct {
         return .{ .micros = shim.pguana_logical_txn_xact_time(self.raw) };
     }
 
+    /// The opaque pointer saved with `setPrivate`. The pointer belongs to the
+    /// caller; this transaction only borrows it for the callback.
     pub fn private(self: Transaction) ?*anyopaque {
         return self.raw.output_plugin_private;
     }
 
+    /// Save an opaque pointer for this transaction. The pointer remains owned
+    /// by the caller and must outlive the transaction callbacks that read it.
     pub fn setPrivate(self: Transaction, ptr: ?*anyopaque) void {
         self.raw.output_plugin_private = ptr;
     }
 };
 
+/// A borrowed logical relation passed to a callback. It wraps PostgreSQL's
+/// `Relation` and expires when the callback returns.
 pub const Relation = extern struct {
     raw: c.Relation,
 
+    /// The relation OID.
     pub fn oid(self: Relation) Oid {
         return .{ .value = shim.pguana_logical_relation_oid(self.raw) };
     }
 
+    /// The relation file number.
     pub fn relNumber(self: Relation) u32 {
         return shim.pguana_logical_relation_relnumber(self.raw);
     }
 
+    /// The unqualified relation name. Borrows the relation's relcache entry
+    /// for this callback.
     pub fn name(self: Relation) []const u8 {
         const value = shim.pguana_logical_relation_name(self.raw) orelse return "";
         return mem.span(value);
     }
 
+    /// The schema OID that contains the relation.
     pub fn namespaceOid(self: Relation) Oid {
         return .{ .value = shim.pguana_logical_relation_namespace(self.raw) };
     }
 
-    /// The schema name, allocated in the current memory context.
+    /// The schema name, allocated in the current memory context and valid
+    /// until it resets (after the callback).
     pub fn schemaName(self: Relation) err.Error![]const u8 {
         const value = try guard.call(c.get_namespace_name, .{
             shim.pguana_logical_relation_namespace(self.raw),
@@ -363,10 +416,13 @@ pub const Relation = extern struct {
         return mem.span(@as([*:0]const u8, @ptrCast(value)));
     }
 
+    /// Number of columns in the relation's row descriptor.
     pub fn columnCount(self: Relation) usize {
         return @intCast(shim.pguana_tupdesc_natts(self.tableDesc()));
     }
 
+    /// Name of a 0-based column, or null when dropped or out of range.
+    /// Borrows the relation's tuple descriptor for this callback.
     pub fn columnName(self: Relation, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const value = shim.pguana_tupdesc_attr_name(self.tableDesc(), @intCast(col)) orelse
@@ -374,6 +430,8 @@ pub const Relation = extern struct {
         return mem.span(value);
     }
 
+    /// The SQL type OID of a 0-based column. Raises `invalid_parameter_value`
+    /// when out of range.
     pub fn columnType(self: Relation, col: usize) err.Error!types.TypeOid {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
@@ -384,6 +442,7 @@ pub const Relation = extern struct {
         ));
     }
 
+    /// True when the relation is a rewrite target.
     pub fn isRewrite(self: Relation) bool {
         return shim.pguana_logical_relation_is_rewrite(self.raw);
     }
@@ -393,6 +452,10 @@ pub const Relation = extern struct {
     }
 };
 
+/// A borrowed logical tuple view. It borrows the reorder-buffer record and
+/// the relation descriptor for this callback. `get` copies scalar values and
+/// borrows strings from the tuple or callback scratch context; copy with
+/// `Context.allocator()` before the callback returns.
 pub const Tuple = struct {
     heap: c.HeapTuple,
     desc: c.TupleDesc,
@@ -403,10 +466,13 @@ pub const Tuple = struct {
         unchanged_toast: bool,
     };
 
+    /// Number of columns in the tuple descriptor.
     pub fn columnCount(self: *const Tuple) usize {
         return @intCast(shim.pguana_tupdesc_natts(self.desc));
     }
 
+    /// Name of a 0-based column, or null when dropped or out of range.
+    /// Borrows the relation's tuple descriptor for this callback.
     pub fn columnName(self: *const Tuple, col: usize) ?[]const u8 {
         if (col >= self.columnCount()) return null;
         const name = shim.pguana_tupdesc_attr_name(self.desc, @intCast(col)) orelse return null;
@@ -429,17 +495,21 @@ pub const Tuple = struct {
         return .{ .datum = datum, .is_null = is_null, .unchanged_toast = unchanged };
     }
 
+    /// True when the 0-based column is NULL.
     pub fn isNull(self: *const Tuple, col: usize) err.Error!bool {
         return (try self.field(col)).is_null;
     }
 
+    /// True when the 0-based column is an unchanged on-disk TOAST value.
     pub fn isUnchangedToast(self: *const Tuple, col: usize) err.Error!bool {
         return (try self.field(col)).unchanged_toast;
     }
 
     /// Decode a 0-based column. `?T` returns null for a NULL column; a bare
     /// `T` raises `null_value_not_allowed`. An unchanged on-disk TOAST value
-    /// raises `feature_not_supported`.
+    /// raises `feature_not_supported`. String values borrow the tuple or the
+    /// callback scratch context; `[]u8`, arrays and composite values are copied
+    /// into the current (scratch) context and expire when the callback returns.
     pub fn get(self: *const Tuple, comptime T: type, col: usize) err.Error!T {
         const value = try self.field(col);
         if (value.unchanged_toast) {
@@ -456,6 +526,7 @@ pub const Tuple = struct {
         return types.decodeChecked(T, value.datum, value.is_null, oid, custom.Empty);
     }
 
+    /// Decode a column by name with the same ownership rules as `get`.
     pub fn getByName(self: *const Tuple, comptime T: type, name: []const u8) err.Error!T {
         const natts = self.columnCount();
         var index: usize = 0;
@@ -497,10 +568,13 @@ pub const Tuple = struct {
 
 pub const ChangeKind = enum { insert, update, delete };
 
+/// A borrowed reorder-buffer change passed to a change callback. It expires
+/// when the callback returns.
 pub const Change = struct {
     raw: *c.ReorderBufferChange,
     relation: Relation,
 
+    /// The change kind: insert, update, or delete.
     pub fn kind(self: *const Change) err.Error!ChangeKind {
         return switch (shim.pguana_logical_change_action(self.raw)) {
             c.REORDER_BUFFER_CHANGE_INSERT => .insert,
@@ -510,28 +584,33 @@ pub const Change = struct {
         };
     }
 
+    /// The change LSN.
     pub fn lsn(self: *const Change) Lsn {
         return .{ .value = shim.pguana_logical_change_lsn(self.raw) };
     }
 
+    /// The replication origin ID, or 0 when none.
     pub fn originId(self: *const Change) u32 {
         return shim.pguana_logical_change_origin(self.raw);
     }
 
-    /// The OLD tuple for UPDATE and DELETE, when logged.
+    /// The OLD tuple for UPDATE and DELETE, when logged. Borrows the change
+    /// for this callback.
     pub fn oldTuple(self: *const Change) ?Tuple {
         const heap = shim.pguana_logical_change_old_tuple(self.raw);
         if (heap == null) return null;
         return .{ .heap = heap.?, .desc = self.relation.tableDesc() };
     }
 
-    /// The NEW tuple for INSERT and UPDATE, when logged.
+    /// The NEW tuple for INSERT and UPDATE, when logged. Borrows the change
+    /// for this callback.
     pub fn newTuple(self: *const Change) ?Tuple {
         const heap = shim.pguana_logical_change_new_tuple(self.raw);
         if (heap == null) return null;
         return .{ .heap = heap.?, .desc = self.relation.tableDesc() };
     }
 
+    /// The relation file locator for the changed relation.
     pub fn relationLocator(self: *const Change) wal.RelFileLocator {
         var spc_oid: u32 = 0;
         var db_oid: u32 = 0;
@@ -544,23 +623,30 @@ pub const Change = struct {
         };
     }
 
+    /// Borrow the change as a `TruncateInfo` for a truncate callback.
     pub fn truncateInfo(self: *const Change) TruncateInfo {
         return .{ .raw = self.raw };
     }
 };
 
+/// A borrowed truncate change view. It expires when the callback returns.
 pub const TruncateInfo = struct {
     raw: *c.ReorderBufferChange,
 
+    /// True for `TRUNCATE ... CASCADE`.
     pub fn cascade(self: TruncateInfo) bool {
         return shim.pguana_logical_change_truncate_cascade(self.raw);
     }
 
+    /// True for `TRUNCATE ... RESTART IDENTITY`.
     pub fn restartSequences(self: TruncateInfo) bool {
         return shim.pguana_logical_change_truncate_restart_sequences(self.raw);
     }
 };
 
+/// A logical decoding message passed to the message callback. `prefix` and
+/// `payload` borrow the callback arguments and expire when the callback
+/// returns; copy them with `Context.allocator()` to keep them.
 pub const Message = struct {
     lsn: Lsn,
     transactional: bool,
@@ -717,6 +803,12 @@ fn callBool(
 /// Required callbacks: `.startup`, `.begin`, `.change`, `.commit`. Optional:
 /// `.truncate`, `.message`, `.skip_origin`, `.shutdown`. Streaming and
 /// two-phase callbacks are not supported yet.
+///
+/// `startup` returns the plugin state. The wrapper stores the state in the
+/// decoding memory context (`ctx.allocator()`). Any slices in `State` must
+/// point to storage that outlives the callbacks, such as decoding context,
+/// static, or owned memory; slices of callback arguments expire with the
+/// callback.
 pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
     const Config = @TypeOf(config);
     const info = @typeInfo(Config);

@@ -252,6 +252,8 @@ pub fn string(comptime options: StringOptions) type {
             return defined;
         }
 
+        /// The current value. Borrows PostgreSQL's GUC storage until the
+        /// setting changes or the backend exits.
         pub fn get() []const u8 {
             if (!defined or storage == null) return options.default;
             return mem.span(@as([*:0]const u8, @ptrCast(storage)));

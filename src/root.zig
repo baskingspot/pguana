@@ -21,7 +21,9 @@ pub const pg_version = c.PG_VERSION_NUM;
 pub const block_size: usize = c.BLCKSZ;
 
 /// Borrow the server's data directory, or null before backend initialization.
-/// This reads DataDir directly. Do not expose the path to unprivileged SQL callers.
+/// The returned slice names the server's `DataDir` string directly and stays
+/// valid for the backend lifetime; it does not check SQL privileges, so do not
+/// expose the path to unprivileged SQL callers.
 pub fn dataDirectory() ?[:0]const u8 {
     const path: [*:0]const u8 = @ptrCast(c.DataDir orelse return null);
     return mem.span(path);
@@ -51,10 +53,13 @@ pub const hooks = @import("hook.zig");
 pub const Command = hooks.Command;
 pub const ExecutorCheckPermsArgs = hooks.executor_check_perms.Args;
 pub const ExecutorCheckPermsHandler = hooks.executor_check_perms.Handler;
+/// Arguments passed to an `ExecutorRun` hook. The plan borrows the hook call.
 pub const ExecutorRunArgs = hooks.executor_run.Args;
 pub const FunctionEvent = hooks.fmgr.Event;
 pub const FunctionHookArgs = hooks.fmgr.Args;
 pub const FunctionHookOrder = hooks.fmgr.Order;
+/// Arguments passed to an `object_access` hook. Payloads expire when the hook
+/// returns.
 pub const ObjectAccessArgs = hooks.object_access.Args;
 pub const ObjectAccessDrop = hooks.object_access.Drop;
 pub const ObjectAccessEvent = hooks.object_access.Event;
@@ -64,6 +69,12 @@ pub const ObjectAccessPostCreate = hooks.object_access.PostCreate;
 pub const PermissionDecision = hooks.executor_check_perms.Decision;
 pub const PermissionEvent = hooks.executor_check_perms.Event;
 pub const PermissionInfo = hooks.executor_check_perms.PermissionInfo;
+/// Arguments passed to a `post_parse_analyze` hook. Borrows the analyzed tree
+/// for the hook call.
+pub const PostParseAnalyzeArgs = hooks.post_parse_analyze.Args;
+/// Arguments passed to a `ProcessUtility` hook. The statement borrows the
+/// plan for the hook call.
+pub const ProcessUtilityArgs = hooks.process_utility.Args;
 pub const RangeKind = hooks.executor_check_perms.RangeKind;
 pub const RangeTableEntry = hooks.executor_check_perms.RangeTableEntry;
 pub const RelationOperation = hooks.executor_check_perms.Operation;
@@ -88,10 +99,16 @@ pub const Char = types.Char;
 pub const Date = types.Date;
 pub const FnCall = types.FnCall;
 pub const Interval = types.Interval;
+/// A borrowed `json` datum. `.bytes()` returns its text in the current memory
+/// context.
 pub const Json = types.Json;
+/// A borrowed `jsonb` datum. `.bytes()` returns canonical text in the current
+/// memory context.
 pub const Jsonb = types.Jsonb;
 pub const Lsn = types.Lsn;
 pub const Name = types.Name;
+/// A borrowed `numeric` datum. `.bytes()` returns decimal text in the current
+/// memory context.
 pub const Numeric = types.Numeric;
 pub const Oid = types.Oid;
 pub const TypeOid = types.TypeOid;
@@ -106,6 +123,7 @@ pub const Timestamp = types.Timestamp;
 pub const TimestampTz = types.TimestampTz;
 pub const Uuid = types.Uuid;
 pub const Xid = types.Xid;
+/// The SQL type name for a Zig type, or a compile error when unsupported.
 pub const sqlType = types.sqlType;
 
 // Objects, extensions, and dependencies.
@@ -130,18 +148,35 @@ pub const resolveObjectRef = objects.resolveObjectRef;
 // Runtime.
 pub const bgworker = @import("bgworker.zig");
 pub const guc = @import("guc.zig");
+/// Module path for the error API. The documented entry points are the root
+/// names (`pguana.raise`, `pguana.currentError`, `pguana.consumeError`, and
+/// their siblings); this namespace stays available for compatibility.
 pub const err = @import("err.zig");
+/// The error set returned by pguana operations: a pending PostgreSQL error or
+/// an allocation failure.
 pub const Error = err.Error;
+/// The last caught PostgreSQL error report. Message, detail, and hint borrow
+/// the pending error slot and expire when the report changes or is cleared.
 pub const ErrorReport = err.Report;
+/// Optional detail and hint for `raise`, `fail`, or a GUC rejection.
 pub const RaiseOptions = err.RaiseOptions;
+/// Record a PostgreSQL error report and return `error.PgError`.
 pub const raise = err.raise;
+/// Format a message into the pending error slot and return `error.PgError`.
 pub const raiseFmt = err.raiseFmt;
+/// Record a PostgreSQL error report and raise it immediately.
 pub const fail = err.fail;
+/// Format and raise a PostgreSQL error immediately.
 pub const failFmt = err.failFmt;
+/// Re-raise the pending error slot as a PostgreSQL `ERROR`.
 pub const rethrow = err.rethrow;
+/// Record an arbitrary Zig error in the pending slot as `error.PgError`.
 pub const recordError = err.record;
+/// Return the pending PostgreSQL error report.
 pub const currentError = err.current;
+/// Clear a matching, recoverable PostgreSQL error and return true.
 pub const consumeError = err.consume;
+/// Discard a handled error report.
 pub const clearError = err.clear;
 pub const GucScope = guc.Scope;
 pub const GucSource = guc.Source;
@@ -152,6 +187,8 @@ pub const log = @import("log.zig");
 pub const palloc = @import("palloc.zig");
 pub const allocator = palloc.allocator;
 pub const MemoryContext = palloc.MemoryContext;
+/// Panic handler that reports `panic: <message>` as a PostgreSQL error when
+/// called inside a backend, or writes to stderr and aborts otherwise.
 pub const panic = @import("panic.zig").panic;
 pub const role = @import("role.zig");
 pub const RolePrivilege = role.Privilege;
@@ -265,18 +302,22 @@ pub const Expression = nodes.Expression;
 pub const Constant = nodes.Constant;
 pub const IndexStmt = nodes.IndexStmt;
 pub const PartitionBoundSpec = nodes.PartitionBoundSpec;
+/// One resolved partition bound datum.
 pub const PartitionBoundValue = PartitionBoundSpec.Value;
+/// Which partition bound list to resolve or inspect.
 pub const PartitionBoundSource = PartitionBoundSpec.Source;
 pub const PartitionCmd = nodes.PartitionCmd;
 pub const PartitionElem = nodes.PartitionElem;
 pub const PartitionSpec = nodes.PartitionSpec;
 pub const PartitionStrategy = nodes.PartitionStrategy;
 pub const PublicationAction = nodes.PublicationAction;
+/// Compatibility alias for `pguana.ColumnName`.
 pub const PublicationColumn = nodes.PublicationColumn;
 pub const PublicationObjectKind = nodes.PublicationObjectKind;
 pub const PublicationObjSpec = nodes.PublicationObjSpec;
 pub const PublicationTable = nodes.PublicationTable;
 pub const RawConstant = nodes.RawConstant;
+/// A raw constant literal value.
 pub const RawConstantValue = nodes.RawConstant.Value;
 pub const StatementOptions = nodes.StatementOptions;
 pub const NameParts = nodes.NameParts;
@@ -322,14 +363,26 @@ pub const SysCacheTuple = catalog.SysCacheTuple;
 
 // SPI.
 pub const spi = @import("spi.zig");
-/// Connection from `spi.connect()`. With a custom registry use `spi.Conn(Registry)`.
+/// Connection from `spi.connect()`. For a custom type registry, use
+/// `pguana.spi.Conn(Registry)`.
 pub const Conn = spi.DefaultConn;
+/// Cursor from `Conn.openCursor()`. For a custom type registry, use
+/// `pguana.spi.Cursor(Registry)`.
 pub const Cursor = spi.Cursor(custom.Empty);
+/// Prepared statement from `Conn.prepare()`. For a custom type registry, use
+/// `pguana.spi.Stmt(Registry)`.
 pub const Stmt = spi.Stmt(custom.Empty);
+/// Query result rows from `Conn.query()` or `Conn.execRows()`. For a custom
+/// type registry, use `pguana.spi.Rows(Registry)`.
 pub const Rows = spi.Rows(custom.Empty);
+/// One row of a `Rows` result. For a custom type registry, use
+/// `pguana.spi.Row(Registry)`.
 pub const Row = spi.Row(custom.Empty);
+/// Bind a value with an explicit PostgreSQL type.
 pub const param = spi.param;
+/// An explicitly typed bind parameter built by `pguana.param`.
 pub const Param = spi.Param;
+/// PostgreSQL type tags accepted by `pguana.param`.
 pub const ParamKind = spi.ParamKind;
 
 // Triggers.
@@ -338,9 +391,13 @@ pub const TriggerResult = @import("trigger.zig").TriggerResult;
 pub const TriggerTuple = @import("trigger.zig").TriggerTuple;
 
 // Tests.
+/// Expected error for `pguana.case`.
 pub const ExpectError = tests_mod.ExpectError;
+/// Options for `pguana.case`.
 pub const TestOptions = tests_mod.TestOptions;
+/// Declare an in-backend test case.
 pub const case = tests_mod.testCase;
+/// Declare the extension's in-backend tests and benchmarks.
 pub const tests = tests_mod.tests;
 pub const benchmark = tests_mod.benchmark;
 pub const Bench = tests_mod.Bench;

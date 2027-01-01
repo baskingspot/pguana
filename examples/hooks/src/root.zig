@@ -40,7 +40,7 @@ fn fail(message: []const u8) noreturn {
     pguana.fail(.raise_exception, message, .{});
 }
 
-fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
+fn processUtilityHook(args: *const pguana.ProcessUtilityArgs) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         fail("only superusers can truncate");
     }
@@ -58,12 +58,12 @@ fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
 var watch_forward = false;
 var cleaned_up = false;
 
-fn forward(args: *const pguana.hooks.process_utility.Args) !void {
+fn forward(args: *const pguana.ProcessUtilityArgs) !void {
     defer cleaned_up = true;
     try args.nextGuarded();
 }
 
-fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
+fn postParseAnalyzeHook(args: *const pguana.PostParseAnalyzeArgs) void {
     if (probe) |visitor| {
         if (args.analyzedQuery()) |query| {
             visitor.callbacks += 1;
@@ -107,7 +107,7 @@ var watch_executor = false;
 var executor_forward = false;
 var executor_cleaned_up = false;
 
-fn executorRunHook(args: *const pguana.hooks.executor_run.Args) void {
+fn executorRunHook(args: *const pguana.ExecutorRunArgs) void {
     if (executor_forward) {
         forwardExecutor(args) catch |e| pguana.rethrow(e);
         return;
@@ -116,14 +116,14 @@ fn executorRunHook(args: *const pguana.hooks.executor_run.Args) void {
     args.next();
 }
 
-fn recordExecutor(args: *const pguana.hooks.executor_run.Args) void {
+fn recordExecutor(args: *const pguana.ExecutorRunArgs) void {
     executor_events.appendBounded(.{
         .has_plan = args.plannedStatement() != null,
         .count = args.count,
     }) catch return;
 }
 
-fn forwardExecutor(args: *const pguana.hooks.executor_run.Args) !void {
+fn forwardExecutor(args: *const pguana.ExecutorRunArgs) !void {
     defer executor_cleaned_up = true;
     try args.nextGuarded();
 }
@@ -149,7 +149,7 @@ var object_access_records: std.ArrayList(ObjectAccessRecord) = .initBuffer(&obje
 var watch_object_access = false;
 var deny_namespace: pguana.Oid = .invalid;
 
-fn objectAccessHook(args: *const pguana.hooks.object_access.Args) void {
+fn objectAccessHook(args: *const pguana.ObjectAccessArgs) void {
     if (deny_namespace.isValid() and args.event == .namespace_search and
         args.object_id.value == deny_namespace.value)
     {
@@ -159,7 +159,7 @@ fn objectAccessHook(args: *const pguana.hooks.object_access.Args) void {
     args.next();
 }
 
-fn recordObjectAccess(args: *const pguana.hooks.object_access.Args) void {
+fn recordObjectAccess(args: *const pguana.ObjectAccessArgs) void {
     const address = args.address();
     var record: ObjectAccessRecord = .{
         .event = args.event,
@@ -984,7 +984,7 @@ fn testFmgrRemove() !void {
 var rewrite_create = false;
 var original_unchanged = false;
 
-fn routeCreate(args: *const pguana.hooks.process_utility.Args) pguana.Error!void {
+fn routeCreate(args: *const pguana.ProcessUtilityArgs) pguana.Error!void {
     const copy = try args.copyForRewrite();
     const create = copy.statement().?.cast(pguana.CreateStmt).?;
     var target = try create.relation();

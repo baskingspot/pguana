@@ -1,5 +1,12 @@
 //! Errors: raising PostgreSQL errors from Zig, and the pending-error slot
 //! that carries SQLSTATE, message, detail, and hint across a Zig error return.
+//!
+//! The documented entry points are the root aliases (`pguana.raise`,
+//! `pguana.raiseFmt`, `pguana.fail`, `pguana.failFmt`, `pguana.rethrow`,
+//! `pguana.recordError`, `pguana.currentError`, `pguana.consumeError`,
+//! `pguana.clearError`, `pguana.Error`, `pguana.ErrorReport`, and
+//! `pguana.RaiseOptions`). The `pguana.err` namespace keeps the same
+//! operations available for compatibility.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -40,6 +47,7 @@ pub fn raise(code: SqlState, message: []const u8, options: RaiseOptions) Error {
     return error.PgError;
 }
 
+/// Format a message into the pending error slot and return `error.PgError`.
 pub fn raiseFmt(code: SqlState, comptime fmt: []const u8, args: anytype) Error {
     var buf: [shim.slot_len]u8 = undefined;
     const message = mem.print(&buf, fmt, args) catch "error message too long";
@@ -94,11 +102,16 @@ pub fn rethrow(e: anyerror) noreturn {
     shim.pguana_raise_slot();
 }
 
+/// The last caught PostgreSQL error report. Message, detail, and hint borrow
+/// the pending error slot and expire when the report changes or is cleared.
 pub const Report = struct {
     /// Null when no report is pending. Unnamed codes retain their five bytes.
     sqlstate: ?SqlState,
+    /// Message text, or empty when no report is pending. Borrows the slot.
     message: []const u8,
+    /// Optional detail text, or empty. Borrows the slot.
     detail: []const u8,
+    /// Optional hint text, or empty. Borrows the slot.
     hint: []const u8,
 };
 

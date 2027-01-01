@@ -117,7 +117,8 @@ pub const PlannedStatement = struct {
         return .{ .raw = ptr };
     }
 
-    /// The main plan tree, or null for a utility statement.
+    /// The main plan tree, or null for a utility statement. Borrows the
+    /// planned statement.
     pub fn plan(self: PlannedStatement) ?Plan {
         const ptr = optional(c.Plan, self.raw.planTree) orelse return null;
         return .{ .raw = ptr };
@@ -125,7 +126,7 @@ pub const PlannedStatement = struct {
 
     /// The planned statement's range table entries, checked as
     /// `RangeTblEntry` nodes. Scan nodes index this list by 1-based
-    /// `scanrelid`.
+    /// `scanrelid`. Borrows the planned statement.
     pub fn rangeTable(self: PlannedStatement) err.Error!List(executor.RangeTableEntry) {
         return List(executor.RangeTableEntry).init(listPointer(self.raw.rtable));
     }
@@ -139,6 +140,7 @@ pub const PlannedStatement = struct {
 
     /// Resolve a `SubPlan.plan_id` (a 1-based index into `subplans`). Returns
     /// null for a non-positive index, an out-of-range index, or a null slot.
+    /// The returned plan borrows this statement.
     pub fn subplan(self: PlannedStatement, plan_id: i32) err.Error!?Plan {
         if (plan_id <= 0) return null;
         const subplans_list = try self.subplans();
@@ -232,30 +234,30 @@ pub const Plan = struct {
         return @intCast(self.raw.plan_node_id);
     }
 
-    /// The outer (left) input plan, or null.
+    /// The outer (left) input plan, or null. Borrows the plan tree.
     pub fn left(self: Plan) ?Plan {
         const ptr = optional(c.Plan, self.raw.lefttree) orelse return null;
         return .{ .raw = ptr };
     }
 
-    /// The inner (right) input plan, or null.
+    /// The inner (right) input plan, or null. Borrows the plan tree.
     pub fn right(self: Plan) ?Plan {
         const ptr = optional(c.Plan, self.raw.righttree) orelse return null;
         return .{ .raw = ptr };
     }
 
     /// The node's init plans as `SubPlan` expressions. Resolve each plan tree
-    /// with `SubPlan.plan(planned_statement)`.
+    /// with `SubPlan.plan(planned_statement)`. Borrows the plan tree.
     pub fn initPlans(self: Plan) err.Error!List(SubPlan) {
         return List(SubPlan).init(listPointer(self.raw.initPlan));
     }
 
-    /// The node's target list of `TargetEntry` nodes.
+    /// The node's target list of `TargetEntry` nodes. Borrows the plan tree.
     pub fn targetList(self: Plan) err.Error!List(TargetEntry) {
         return List(TargetEntry).init(listPointer(self.raw.targetlist));
     }
 
-    /// The node's implicitly-ANDed qual expressions.
+    /// The node's implicitly-ANDed qual expressions. Borrows the plan tree.
     pub fn qual(self: Plan) err.Error!ExpressionList {
         return ExpressionList.init(listPointer(self.raw.qual));
     }
@@ -269,7 +271,7 @@ pub const Plan = struct {
     }
 
     /// Check the plan tag and return the typed view, or null for another node
-    /// kind.
+    /// kind. The view borrows the plan tree.
     pub fn cast(self: Plan, comptime T: type) ?T {
         if (!@hasDecl(T, "node_tag")) {
             @compileError("pguana: plan view type must declare node_tag");
@@ -440,6 +442,7 @@ pub const PlanList = struct {
         list: PlanList,
         index: usize,
 
+        /// Return the next borrowed plan, or null at the end.
         pub fn next(self: *Iterator) ?Plan {
             while (self.index < self.list.len()) {
                 const index = self.index;
@@ -496,6 +499,7 @@ pub const ExpressionList = struct {
     pub const Iterator = struct {
         list: List(Node).Iterator,
 
+        /// Return the next borrowed expression, or null at the end.
         pub fn next(self: *Iterator) ?Expression {
             const node = self.list.next() orelse return null;
             return .{ .raw = node.raw };
@@ -509,13 +513,14 @@ pub const TargetEntry = struct {
     pub const node_tag: NodeTag = .target_entry;
 
     /// The entry's expression, or null when PostgreSQL left it empty.
+    /// Borrows the plan tree.
     pub fn expression(self: TargetEntry) ?Expression {
         const expr = self.raw.expr;
         if (expr == null) return null;
         return .{ .raw = @ptrCast(@alignCast(expr)) };
     }
 
-    /// The output column name, or null when unnamed.
+    /// The output column name, or null when unnamed. Borrows the plan tree.
     pub fn name(self: TargetEntry) ?[]const u8 {
         return spanText(self.raw.resname);
     }
@@ -536,7 +541,7 @@ pub const RangeTblFunction = struct {
     raw: *c.RangeTblFunction,
     pub const node_tag: NodeTag = .range_tbl_function;
 
-    /// The analyzed function-call expression, or null.
+    /// The analyzed function-call expression, or null. Borrows the plan tree.
     pub fn expression(self: RangeTblFunction) ?Expression {
         const expr = self.raw.funcexpr;
         if (expr == null) return null;
@@ -560,26 +565,29 @@ pub const SubPlan = struct {
         return @intCast(self.raw.plan_id);
     }
 
-    /// The planner-assigned name for EXPLAIN and debugging, or null.
+    /// The planner-assigned name for EXPLAIN and debugging, or null. Borrows
+    /// the plan tree.
     pub fn name(self: SubPlan) ?[]const u8 {
         return spanText(self.raw.plan_name);
     }
 
     /// The combining expression, or null. `Expression.walk` also visits its
-    /// children.
+    /// children. Borrows the plan tree.
     pub fn testExpression(self: SubPlan) ?Expression {
         const expr = self.raw.testexpr;
         if (expr == null) return null;
         return .{ .raw = @ptrCast(expr) };
     }
 
-    /// The expressions passed to the subplan's parameters.
+    /// The expressions passed to the subplan's parameters. Borrows the plan
+    /// tree.
     pub fn arguments(self: SubPlan) err.Error!ExpressionList {
         return ExpressionList.init(listPointer(self.raw.args));
     }
 
     /// Resolve this `SubPlan`'s plan tree through its owning statement.
-    /// Returns null when the id is out of range or the slot is null.
+    /// Returns null when the id is out of range or the slot is null. Borrows
+    /// the statement's plan tree.
     pub fn plan(self: SubPlan, statement: PlannedStatement) err.Error!?Plan {
         return statement.subplan(self.planId());
     }
@@ -629,7 +637,7 @@ pub const FunctionScan = struct {
         return @intCast(self.raw.scan.scanrelid);
     }
 
-    /// The range table functions in source order.
+    /// The range table functions in source order. Borrows the plan tree.
     pub fn functions(self: FunctionScan) err.Error!List(RangeTblFunction) {
         return List(RangeTblFunction).init(listPointer(self.raw.functions));
     }
