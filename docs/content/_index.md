@@ -32,6 +32,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
 - [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
+- [Roles](#roles): read-only current, session, and authenticated identities, role lookup, membership, and SET ROLE state.
 - [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
@@ -665,6 +666,30 @@ try scope.set([]const u8, "search_path", "pg_catalog");
 Use a scope inside a transaction. End nested scopes in reverse order. Each scope restores **all** settings changed at its Postgres nest level, even changes from SQL. A subtransaction rollback leaves overrides from the outer scope intact.
 
 Postgres checks privileges as it does for `SET`. It accepts unknown dotted names as custom placeholders. See [examples/gucs](https://github.com/baskingspot/pguana/tree/main/examples/gucs) for nested scopes and rollback.
+
+# Roles
+
+Postgres checks privileges against `current_user`. Inside a `SECURITY DEFINER` function, that is the function owner. To check whether the session user can switch to a role, use the session identity:
+
+```zig
+fn canReport() !bool {
+    const role = pguana.role;
+    const target = try role.findByName("reporting") orelse return false;
+    return role.canSetRole(role.sessionUserId(), target);
+}
+```
+
+| Identity       | Name                  | OID                     |
+| -------------- | --------------------- | ----------------------- |
+| Effective user | `currentUser()`       | `currentUserId()`       |
+| Session user   | `sessionUser()`       | `sessionUserId()`       |
+| Original login | `authenticatedUser()` | `authenticatedUserId()` |
+
+`SET ROLE` changes the effective user. `SET SESSION AUTHORIZATION` also changes the session user. Neither changes the original login. `setRoleId()` returns the active `SET ROLE` target or null. SQL `current_role` means `current_user`, not that target.
+
+For an absent role, `findByName` and `findByOid` return null. Use `oidFromName` or `nameFromOid` for SQLSTATE `42704` instead. Name slices expire at the next reset of the current memory context.
+
+`hasRole(member, role, privilege)` checks the same privileges as `pg_has_role`. The [roles example](https://github.com/baskingspot/pguana/tree/main/examples/roles) compares those results against SQL.
 
 # WAL inspection
 

@@ -1,0 +1,12 @@
+SELECT role_current_user(), role_session_user(), role_authenticated_user();
+SELECT role_oid('postgres') = 'postgres'::regrole::oid AS oid_matches;
+SELECT role_name(role_oid('postgres'));
+SELECT role_superuser();
+SELECT role_set_role();
+SELECT role_can_set('pg_monitor');
+SET ROLE pg_monitor;
+SELECT role_current_user(), role_session_user(), role_authenticated_user(), role_set_role();
+SELECT role_superuser();
+RESET ROLE;
+SELECT role_current_user(), role_set_role();
+SELECT role_oid('pguana_roles_missing');

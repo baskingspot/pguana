@@ -74,6 +74,7 @@ pub const palloc = @import("palloc.zig");
 pub const allocator = palloc.allocator;
 pub const MemoryContext = palloc.MemoryContext;
 pub const panic = @import("panic.zig").panic;
+pub const role = @import("role.zig");
 pub const txn = @import("txn.zig");
 
 pub const logical = @import("logical.zig");
@@ -114,4 +115,5 @@ test {
     _ = @import("guc.zig");
     _ = @import("nodes.zig");
     _ = @import("parse.zig");
+    _ = @import("role.zig");
 }

@@ -1,0 +1,58 @@
+SELECT role_current_user(), role_session_user(), role_authenticated_user();
+ role_current_user | role_session_user | role_authenticated_user 
+-------------------+-------------------+-------------------------
+ postgres          | postgres          | postgres
+(1 row)
+
+SELECT role_oid('postgres') = 'postgres'::regrole::oid AS oid_matches;
+ oid_matches 
+-------------
+ t
+(1 row)
+
+SELECT role_name(role_oid('postgres'));
+ role_name 
+-----------
+ postgres
+(1 row)
+
+SELECT role_superuser();
+ role_superuser 
+----------------
+ t
+(1 row)
+
+SELECT role_set_role();
+ role_set_role 
+---------------
+ 
+(1 row)
+
+SELECT role_can_set('pg_monitor');
+ role_can_set 
+--------------
+ t
+(1 row)
+
+SET ROLE pg_monitor;
+SELECT role_current_user(), role_session_user(), role_authenticated_user(), role_set_role();
+ role_current_user | role_session_user | role_authenticated_user | role_set_role 
+-------------------+-------------------+-------------------------+---------------
+ pg_monitor        | postgres          | postgres                | pg_monitor
+(1 row)
+
+SELECT role_superuser();
+ role_superuser 
+----------------
+ f
+(1 row)
+
+RESET ROLE;
+SELECT role_current_user(), role_set_role();
+ role_current_user | role_set_role 
+-------------------+---------------
+ postgres          | 
+(1 row)
+
+SELECT role_oid('pguana_roles_missing');
+psql:sql/roles.sql:12: ERROR:  role "pguana_roles_missing" does not exist
