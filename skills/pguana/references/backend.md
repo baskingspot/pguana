@@ -52,6 +52,8 @@ For `EXECUTE`, `try stmt.resolve(index)` analyzes a copy of an argument. Analysi
 
 For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` even if `needs` selects one function. Use `args.getOrInit(T, initial)` on `.start` and `args.state(T)` on `.end` or `.abort`. Never raise or allocate on `.abort`.
 
+For a rewrite, use `const copy = try args.copyForRewrite();`. Edit only nodes from `copy.statement()`. Forward the copy instead of the original.
+
 To forward a statement, call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
 
 For relation privilege checks, `pguana.hooks.executor_check_perms.set(handler)` observes `ExecutorCheckPerms_hook`. Read required operations and typed relation and role OIDs from `args.permissionInfos()` or `args.events()`, not from `args.rangeTable()`. Return `.allow` or call `args.deny("message", .{})`; when `args.ereport_on_violation` is false, `args.deny` returns `.deny` and the wrapper returns false without raising.

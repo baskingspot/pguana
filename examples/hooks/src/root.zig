@@ -42,6 +42,10 @@ fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         fail("only superusers can truncate");
     }
+    if (rewrite_create and args.utilityTag() == .create) {
+        routeCreate(args) catch |e| pguana.rethrow(e);
+        return;
+    }
     if (watch_forward) {
         forward(args) catch |e| pguana.rethrow(e);
         return;
@@ -180,6 +184,7 @@ pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("reads resolved expression IDs and constants", testExpressions, .{}),
         pguana.case("walks procedure inputs only after analysis", testCall, .{}),
+        pguana.case("utility rewrite preserves original and explicit schema", testRewrite, .{}),
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
         pguana.case("walks nested queries and stops at a function", testWalk, .{}),
         pguana.case("propagates visitor errors", testWalkError, .{
@@ -638,4 +643,36 @@ fn testFmgrRemove() !void {
     const after = (try conn.queryOne(i32, "SELECT fmgr_counted(2)", .{})).?;
     try testing.expectEqual(@as(i32, 4), after);
     try testing.expectEqual(@as(usize, 0), recorded.items.len);
+}
+
+var rewrite_create = false;
+var original_unchanged = false;
+
+fn routeCreate(args: *const pguana.hooks.process_utility.Args) pguana.Error!void {
+    const copy = try args.copyForRewrite();
+    const create = copy.statement().?.cast(pguana.CreateStmt).?;
+    var target = try create.relation();
+    if (try target.qualify("archive")) {
+        const original = args.statement().?.cast(pguana.CreateStmt).?;
+        original_unchanged = (try original.relation()).schemaName() == null;
+    }
+    try copy.nextGuarded();
+}
+
+fn testRewrite() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE SCHEMA archive", .{});
+    original_unchanged = false;
+    rewrite_create = true;
+    defer rewrite_create = false;
+    _ = try conn.exec("CREATE TABLE notes (id integer)", .{});
+    try testing.expect(original_unchanged);
+    _ = try conn.exec("CREATE TABLE public.notes (id integer)", .{});
+    const distinct = try conn.execRowsOne(
+        bool,
+        "SELECT 'archive.notes'::regclass <> 'public.notes'::regclass",
+        .{},
+    );
+    try testing.expect(distinct.?);
 }

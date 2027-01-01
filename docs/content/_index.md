@@ -1042,6 +1042,8 @@ fn firstCall(args: *const pguana.hooks.post_parse_analyze.Args) !?pguana.Oid {
 
 Use `args.statement()` in a utility hook or `query.utility()` after analysis. Both return a borrowed `?pguana.Node`. For `EXPLAIN`, `CREATE TABLE AS` and `DECLARE CURSOR`, `node.innerStatement()` returns the enclosed statement. Check its tag before you treat it as an analyzed query.
 
+Never edit a cached utility statement. Call `const copy = try args.copyForRewrite();` before a change. Obtain the target from `copy.statement()`. `try target.qualify("archive")` sets the schema only if none is present. Forward the copy once with `try copy.nextGuarded()`. The plan copy belongs to the current context. The other arguments expire when the hook returns.
+
 For `COPY FROM`, `try stmt.resolveWhere()` analyzes a copy of the predicate against the target columns. Without a `WHERE` clause it returns null. Otherwise Postgres takes a row-exclusive lock until transaction end. Analysis does not copy rows or check all permissions. Use a subtransaction for recovery.
 
 For `EXECUTE`, `stmt.parameters()` returns a list of raw argument nodes. `try stmt.resolve(0)` analyzes a copy of the first argument before coercion to the prepared parameter type. The result is a `?pguana.Expression`. Use `try expr.typeOid()` for its type or `try expr.walk(&visitor)` for its tree. Analysis can invoke type input functions and raise errors. It is not a sandbox.

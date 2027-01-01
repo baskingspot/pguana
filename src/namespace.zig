@@ -113,6 +113,18 @@ pub const RangeVar = struct {
         return .{ .unqualified = self.relationName() };
     }
 
+    /// Set the schema on an unqualified, writable node. Return false if it
+    /// already names a schema. The new name lives in the current context.
+    /// Never call this on a borrowed plan. Use Args.copyForRewrite first.
+    pub fn qualify(self: *RangeVar, schema: []const u8) err.Error!bool {
+        if (self.schemaName() != null) return false;
+        if (schema.len == 0 or schema.len >= types.name_data_len) {
+            return err.raise(.invalid_name, "invalid schema name length", .{});
+        }
+        self.raw.schemaname = (try nameZ(schema, "schema name")).ptr;
+        return true;
+    }
+
     /// Resolve this relation without taking a relation lock. Returns null when
     /// it does not exist and leaves no pending error.
     pub fn find(self: RangeVar) err.Error!?Oid {

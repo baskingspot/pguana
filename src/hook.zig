@@ -97,7 +97,20 @@ pub const process_utility = struct {
             }
         }
 
-        /// The utility statement borrows the plan. Do not modify it.
+        /// Deep-copy the plan before a rewrite, even when the input is writable.
+        /// As in standard_ProcessUtility, mark the new tree writable. All other
+        /// arguments still borrow the current hook call. Forward once.
+        pub fn copyForRewrite(self: *const Args) err.Error!Args {
+            const plan: *c.PlannedStmt = self.pstmt orelse
+                return err.raise(.internal_error, "utility hook has no plan", .{});
+            const copy = try guard.call(c.copyObjectImpl, .{plan});
+            var result = self.*;
+            result.pstmt = @ptrCast(@alignCast(copy));
+            result.read_only_tree = false;
+            return result;
+        }
+
+        /// The statement borrows the plan. Modify only a copy from copyForRewrite.
         pub fn statement(self: *const Args) ?nodes.Node {
             const plan: *c.PlannedStmt = self.pstmt orelse return null;
             return .{ .raw = plan.utilityStmt orelse return null };

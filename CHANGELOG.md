@@ -10,6 +10,7 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Use `args.copyForRewrite()` to change a utility statement without edits to the original plan. `RangeVar.qualify(schema)` preserves explicit schema names.
 
 - Inspect `CREATE EXTENSION`, `ALTER EXTENSION`, `ALTER EXTENSION ADD/DROP`, `ALTER OWNER` and `ALTER SET SCHEMA` parse trees with typed statement wrappers and a shared `pguana.ObjectRef` (`pguana.ObjectType`, `pguana.ObjectWithArgs`, `pguana.RoleSpec`, `pguana.ExtensionAction`, and single-name `pguana.NameParts`) without resolving catalog OIDs.
 - Inspect table DDL with typed raw parse views: `CreateStmt.relation()`, `tableElements()`, `inhRelations()`, `partitionSpec()`, and `partitionBound()`; `ColumnDef`, `Constraint`, `TableLikeClause`, `PartitionSpec`, `PartitionElem`, `PartitionBoundSpec`, `PartitionCmd`, `AlterTableStmt`, `AlterTableCmd`, `AlterTableAction`, and `RawConstant` expose names, raw defaults, LIKE options, inheritance, partition bounds, and ALTER TABLE subcommands including ATTACH PARTITION and ALTER COLUMN TYPE USING. `IndexStmt`, `CreateTrigStmt`, `CreatePolicyStmt`, and `AlterPolicyStmt` join `CreateStmt` and `AlterTableStmt` with a consistent `relation()` target.
