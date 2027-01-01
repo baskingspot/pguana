@@ -23,6 +23,7 @@
       imports = with inputs.baskingspot.flakeModules; [
         base
         docs
+        shell
         shed
         (zig.fromBuildZon {
           file = ./build.zig.zon;
@@ -36,6 +37,7 @@
           shellInputs = [
             config.devShells.base
             config.devShells.docs
+            config.devShells.shell
             config.devShells.shed
             config.devShells.zig
           ];

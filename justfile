@@ -35,6 +35,11 @@ regress:
         fi
     done
 
+[doc("Install the hello package tarball into an isolated PostgreSQL installation and test its upgrade")]
+[group("test")]
+package-test:
+    examples/hello/tests/package.sh
+
 [doc("Run the in-backend benchmarks in examples/bench; args pass to the command: just bench --count=5 --filter=SpiExec")]
 [group("bench")]
 bench *ARGS:
@@ -67,6 +72,8 @@ doc-deploy: doc
 [doc("Lint Zig (ziglint and baskingspot-lint), Nix, Markdown, the workflows, and this justfile")]
 [group("lint")]
 lint:
+    shellcheck examples/hello/tests/package.sh
+    shfmt -d -i 4 examples/hello/tests/package.sh
     ziglint
     baskingspot-lint src examples starter tests
     ziglint fmt --check src build.zig examples starter tests
@@ -83,6 +90,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
+    shfmt -w -i 4 examples/hello/tests/package.sh
     ziglint fmt src build.zig examples starter tests
     clang-format -i src/shim.c src/shim.h include/pguana.h
     nix fmt
@@ -91,4 +99,4 @@ fmt:
 
 [doc("Everything CI runs")]
 [group("ci")]
-ci: test example regress lint bench-smoke doc
+ci: test example regress package-test lint bench-smoke doc

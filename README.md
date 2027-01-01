@@ -98,7 +98,7 @@ npx skills add baskingspot/pguana
 
 ## Work on it
 
-Direnv loads the dev shell. `just ci` runs what CI runs: the library and CLI tests, every example's host and in-backend tests, every regression suite, lint, the benchmark smoke run, and the docs build.
+Direnv loads the dev shell. `just ci` runs what CI runs: the library and CLI tests, every example's host and in-backend tests, every regression suite, the hello package install and upgrade test, lint, the benchmark smoke run, and the docs build.
 
 ## License
 
