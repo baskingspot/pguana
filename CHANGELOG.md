@@ -10,6 +10,7 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Inspect transaction and extension script state with `pguana.inTransaction()` and `pguana.currentExtensionOid()`. Advance the command counter with `pguana.advanceCommandCounter()`.
 - Use `args.copyForRewrite()` to change a utility statement without edits to the original plan. `RangeVar.qualify(schema)` preserves explicit schema names.
 
 - Inspect `CREATE PUBLICATION` and `ALTER PUBLICATION` parse trees with `pguana.CreatePublicationStmt`, `pguana.AlterPublicationStmt`, `pguana.PublicationObjSpec`, `pguana.PublicationTable`, `pguana.PublicationColumn`, `pguana.PublicationAction`, and `pguana.PublicationObjectKind`. Accessors expose publication names, `ADD`/`DROP`/`SET` actions, `WITH`/`SET` options, `FOR ALL TABLES` and PostgreSQL 19 `ALL SEQUENCES` flags, table targets with column lists and raw `WHERE` filters, schema and `CURRENT_SCHEMA` targets, and PostgreSQL 19 `EXCEPT` targets without resolving names or modifying the parse tree.

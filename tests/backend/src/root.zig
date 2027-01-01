@@ -7,12 +7,17 @@ const testing = std.testing;
 const pguana = @import("pguana");
 
 pub const extension = pguana.extension(.{
-    .functions = .{},
+    .functions = .{ .installing_extension = pguana.function(installingExtension, .{}) },
+    .sql = .{pguana.sql(
+        "CREATE TABLE install_record AS SELECT installing_extension() AS installed;",
+        .{ .name = "install_record" },
+    )},
 });
 
 pub const tests = pguana.tests(.{
     .setup_sql = "CREATE TABLE pguana_lock_target (id integer);",
     .cases = .{
+        pguana.case("identifies the active installation script", testInstallation, .{}),
         pguana.case("function hooks preserve the previous slot", testHookChain, .{}),
         pguana.case("memory contexts match PostgreSQL ownership", testMemoryContext, .{}),
         pguana.case("node lists reject the wrong node tag", testListTag, .{
@@ -439,4 +444,26 @@ fn testCatalogTupleIndexing() !void {
         if (seen == 5) break;
     }
     try testing.expect(seen > 0);
+}
+
+fn installingExtension() ?pguana.Oid {
+    return pguana.currentExtensionOid();
+}
+
+fn testInstallation() !void {
+    try testing.expect(pguana.inTransaction());
+    try testing.expect(pguana.currentExtensionOid() == null);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const matches = try conn.queryOne(
+        bool,
+        "SELECT installed = oid FROM install_record, pg_catalog.pg_extension " ++
+            "WHERE extname = 'pguana_backend'",
+        .{},
+    );
+    try testing.expect(matches.?);
+    // Mark the command ID as used so the counter must advance.
+    const before = pguana.c.GetCurrentCommandId(true);
+    try pguana.advanceCommandCounter();
+    try testing.expectEqual(before + 1, pguana.c.GetCurrentCommandId(false));
 }

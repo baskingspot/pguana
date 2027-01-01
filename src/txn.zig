@@ -11,6 +11,7 @@ const guard = @import("guard.zig");
 const palloc = @import("palloc.zig");
 const debug_allocator = @import("pg_alloc.zig").debug_allocator;
 const shim = @import("shim.zig");
+const Oid = @import("types.zig").Oid;
 
 const runtime_safety = @import("builtin").mode.runtimeSafety();
 
@@ -263,4 +264,23 @@ fn CallResult(comptime F: type) type {
         @compileError("pguana: a transaction callback must return an error union");
     }
     return err.Error!@typeInfo(ret).error_union.payload;
+}
+
+/// True while PostgreSQL has a transaction in progress, including an
+/// implicit transaction. This does not test for an explicit BEGIN block.
+pub fn inTransaction() bool {
+    return c.IsTransactionState();
+}
+
+/// The extension whose installation or update script is active, otherwise
+/// null. This identifies the script, not the library that owns the caller.
+pub fn currentExtensionOid() ?Oid {
+    if (!c.creating_extension) return null;
+    return .{ .value = c.CurrentExtensionObject };
+}
+
+/// End the current command for visibility within this transaction. This
+/// does not replace an existing snapshot or commit the transaction.
+pub fn advanceCommandCounter() err.Error!void {
+    try guard.call(c.CommandCounterIncrement, .{});
 }

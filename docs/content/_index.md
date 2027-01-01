@@ -576,6 +576,10 @@ pguana.subtransaction(Insert{ .title = title }) catch |e| {
 
 To inspect a report without clearing it, compare `pguana.currentError().sqlstate == .unique_violation`. The field is a `?pguana.SqlState`. It is null when no report is pending. The SQLSTATE is a copy. The message, detail and hint expire when the report changes.
 
+`pguana.inTransaction()` includes implicit transactions. `pguana.currentExtensionOid()` returns the OID of the extension whose install or update script runs now. It returns null outside a script. The result identifies the script, not the library that contains your function.
+
+`try pguana.advanceCommandCounter()` calls `CommandCounterIncrement` for code that changes catalogs directly. Ordinary SPI commands manage the counter themselves. This call does not commit the transaction or replace an active snapshot.
+
 `pguana.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
 
 ```zig
