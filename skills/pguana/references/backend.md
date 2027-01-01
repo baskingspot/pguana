@@ -28,7 +28,7 @@ Use `pguana.currentExtensionOid()` to identify an active install or update scrip
 
 ## Allocation lifetime
 
-For scalar state across rows, use `try call.fnExtra(T, initial)` on an injected `pguana.FnCall`. Use one type per call site. Check the arguments on each call. Copy retained bytes with `try call.allocator()`. Never share the slot with another handler.
+For scalar state across rows, use `try call.fnExtra(T, initial)` on an injected `pguana.FnCall`. Use one type per call site. Check the arguments on each call. Copy retained bytes with `try call.allocator()`. Never share the slot with another handler. The slot lives in `fn_mcxt`; after that context resets or is deleted, initialize a new `FmgrInfo` instead of reusing `fn_extra`.
 
 Use `pguana.allocator` for backend allocations. Never use `std.heap.c_allocator` or a separate heap in extension code. Pass the allocator to Zig helpers. Use `std.testing.allocator` only in host tests. Zig allocators can use Postgres storage. Give an arena `pguana.allocator` or a fixed buffer allocator a slice from it. Across context switches, pin the backing allocator with `ctx.allocator()`. Finish cleanup before the context resets.
 

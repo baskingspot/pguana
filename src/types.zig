@@ -480,7 +480,11 @@ pub const FnCall = struct {
     ///
     /// The slot is expected to contain a value written by a previous
     /// `fnExtra` call for this call site; another owner writing it is a
-    /// programming error outside the contract.
+    /// programming error outside the contract. The slot and its value live in
+    /// `fn_mcxt`: when that context resets or is deleted, create or
+    /// reinitialize a fresh `FmgrInfo` with `fn_extra = null` before calling
+    /// `fnExtra` again. PostgreSQL does not clear `fn_extra` when a context
+    /// resets.
     pub fn fnExtra(self: FnCall, comptime T: type, initial: T) err.Error!*T {
         const info = try self.flinfo();
         if (info.fn_extra) |raw| {

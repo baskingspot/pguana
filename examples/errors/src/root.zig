@@ -172,6 +172,14 @@ pub const tests = pguana.tests(.{
                 .message_contains = "original survives nested recovery",
             },
         }),
+        pguana.case("same SQLSTATE preserves outer report", testOuterReportSameState, .{
+            .expect_error = .{
+                .sqlstate = .syntax_error,
+                .message_contains = "outer syntax error",
+            },
+        }),
+        pguana.case("nested guard cleanup keeps the original error", testNestedGuardCleanup, .{}),
+        pguana.case("consumeError rejects query_canceled", testConsumeCancelCode, .{}),
         pguana.case("original survives a nested panic", testNestedPanic, .{
             .expect_error = .{
                 .sqlstate = .raise_exception,
@@ -287,6 +295,52 @@ fn testNestedRecover() !void {
 fn testNestedPanic() !void {
     defer nestedPanicCleanup();
     return pguana.raise(.raise_exception, "original survives nested panic", .{});
+}
+
+fn testOuterReportSameState() !void {
+    defer nestedRecoverCleanup();
+    return pguana.raise(.syntax_error, "outer syntax error", .{});
+}
+
+fn nestedGuardCleanup() void {
+    var conn = pguana.spi.connect() catch return;
+    defer conn.finish();
+    _ = conn.exec("SELECT invalid_cleanup_column", .{}) catch 0;
+}
+
+const GuardFailure = struct {
+    pub fn call(_: GuardFailure) !void {
+        defer nestedGuardCleanup();
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        _ = try conn.exec("SELECT 1/0", .{});
+    }
+};
+
+fn testNestedGuardCleanup() !void {
+    try testing.expectError(error.PgError, pguana.subtransaction(GuardFailure{}));
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    try testing.expectEqualStrings("division by zero", report.message);
+    try testing.expect(!pguana.consumeError(error.PgError, .unique_violation));
+    try testing.expect(pguana.consumeError(error.PgError, .division_by_zero));
+    try testing.expect(pguana.currentError().sqlstate == null);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    try testing.expectEqual(@as(i32, 1), (try conn.queryOne(i32, "SELECT 1", .{})).?);
+}
+
+fn testConsumeCancelCode() !void {
+    const e = pguana.raise(.query_canceled, "cancelled by code", .{});
+    try testing.expect(!pguana.consumeError(e, .query_canceled));
+    try testing.expect(pguana.currentError().sqlstate == .query_canceled);
+    try testing.expectEqualStrings("cancelled by code", pguana.currentError().message);
+    pguana.clearError();
+    try testing.expect(pguana.currentError().sqlstate == null);
+    try testing.expect(!pguana.consumeError(e, .query_canceled));
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    try testing.expectEqual(@as(i32, 1), (try conn.queryOne(i32, "SELECT 1", .{})).?);
 }
 
 fn testWrapCurrentDetail() !void {

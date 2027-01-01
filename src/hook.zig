@@ -167,14 +167,15 @@ pub const process_utility = struct {
             .dest = dest,
             .completion_tag = completion_tag,
         };
+        const handler = active_hook orelse return args.next();
         var boundary = err.beginBoundary();
-        if (active_hook) |hook| {
-            hook(&args);
-            boundary.check();
-        } else {
-            args.next();
-            boundary.check();
-        }
+        // A direct next() or rethrow can longjmp past the handler.
+        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
+        boundary.check();
+    }
+
+    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
+        handler(args);
     }
 };
 
@@ -253,14 +254,15 @@ pub const post_parse_analyze = struct {
             .query = query,
             .jstate = jstate,
         };
+        const handler = active_hook orelse return args.next();
         var boundary = err.beginBoundary();
-        if (active_hook) |hook| {
-            hook(&args);
-            boundary.check();
-        } else {
-            args.next();
-            boundary.check();
-        }
+        // A direct next() or rethrow can longjmp past the handler.
+        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
+        boundary.check();
+    }
+
+    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
+        handler(args);
     }
 };
 

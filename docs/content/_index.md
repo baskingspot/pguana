@@ -527,7 +527,7 @@ fn countCalls(call: pguana.FnCall) !i64 {
 
 Two expressions in one `SELECT` can have separate counters. A rescan can reuse a counter. The arguments can change on every row. If you cache a result, check the inputs before reuse.
 
-`fnExtra` initializes the slot on first use. Use one type per slot. Never share it with a value-per-call set-returning function or another owner of `fn_extra`. Direct calls without a call site return `feature_not_supported`.
+`fnExtra` initializes the slot on first use. Use one type per slot. Never share it with a value-per-call set-returning function or another owner of `fn_extra`. Direct calls without a call site return `feature_not_supported`. The slot lives in `fn_mcxt`; if that context resets or is deleted, reinitialize a fresh `FmgrInfo` with `fn_extra = null` before calling again. PostgreSQL does not clear `fn_extra` on a context reset.
 
 `try call.context()` borrows the call site's memory context. Use `try call.allocator()` to copy any input bytes that the state needs after the call. A stored slice alone does not extend the input lifetime.
 

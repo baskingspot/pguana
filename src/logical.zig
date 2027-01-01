@@ -764,7 +764,13 @@ fn callCallback(
     var boundary = err.beginBoundary();
     scratch.reset();
     const previous = scratch.switchTo();
-    const result = @call(.auto, f, args);
+    // A callback can rethrow rather than return an error union. Restore the
+    // decoding context before the error leaves this callback boundary.
+    const result = guard.call(f, args) catch |e| {
+        _ = previous.switchTo();
+        scratch.reset();
+        boundary.fail(e);
+    };
     _ = previous.switchTo();
     scratch.reset();
     if (@typeInfo(@TypeOf(result)) == .error_union) {

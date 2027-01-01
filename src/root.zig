@@ -187,7 +187,7 @@ pub const log = @import("log.zig");
 pub const palloc = @import("palloc.zig");
 pub const allocator = palloc.allocator;
 pub const MemoryContext = palloc.MemoryContext;
-/// Panic handler that reports `panic: <message>` as a PostgreSQL error when
+/// Panic handler that reports the message as a PostgreSQL error when
 /// called inside a backend, or writes to stderr and aborts otherwise.
 pub const panic = @import("panic.zig").panic;
 pub const role = @import("role.zig");

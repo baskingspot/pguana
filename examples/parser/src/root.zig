@@ -735,6 +735,7 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects ALTER SET SCHEMA targets", testAlterObjectSchema, .{}),
         pguana.case("returns DDL events through SQL", testDdlEventSql, .{}),
         pguana.case("recovers an option type error", testOptionErrorRecovered, .{}),
+        pguana.case("recovers a large object OID overflow", testLargeObjectRangeRecovered, .{}),
         pguana.case("rejects a COPY option without a parameter", testCopyMissingParameter, .{
             .expect_error = .{
                 .sqlstate = .syntax_error,
@@ -1518,6 +1519,20 @@ fn testOptionErrorRecovered() !void {
     try testing.expect(pguana.consumeError(error.PgError, .syntax_error));
     try testing.expect(!pguana.guard.isPoisoned());
     try testing.expect(try (try options.find("header")).?.boolean());
+}
+
+fn testLargeObjectRangeRecovered() !void {
+    const node = try statement("ALTER LARGE OBJECT 4294967296 OWNER TO CURRENT_USER");
+    const alter = node.cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    try testing.expectError(error.PgError, alter.object());
+    const report = pguana.currentError();
+    const state = report.sqlstate orelse return error.MissingSqlState;
+    try testing.expect(state != .query_canceled);
+    try testing.expect(pguana.consumeError(error.PgError, state));
+    try testing.expect(!pguana.guard.isPoisoned());
+    const next = try statement("ALTER LARGE OBJECT 12345 OWNER TO CURRENT_USER");
+    const next_alter = next.cast(pguana.AlterOwnerStmt) orelse return error.ExpectedAlterOwner;
+    try testing.expectEqual(@as(u32, 12345), (try next_alter.object()).target.large_object.value);
 }
 
 fn testCopyMissingParameter() !void {

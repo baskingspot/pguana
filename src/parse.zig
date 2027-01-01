@@ -20,6 +20,10 @@ pub const Statements = nodes.List(nodes.RawStmt);
 /// not poison the transaction; call `pguana.clearError()` to continue. Query
 /// cancellation is never recovered: it leaves the transaction poisoned and
 /// propagates to the boundary.
+///
+/// Recovery argument: `pg_parse_query` runs only the raw parser, before name
+/// resolution, rewriting, planning, or execution, so its errors cannot change
+/// transaction state and do not need a subtransaction.
 pub fn raw(sql: []const u8) err.Error!Statements {
     if (std.mem.findScalar(u8, sql, 0) != null) {
         return err.raise(

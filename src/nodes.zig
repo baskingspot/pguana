@@ -629,6 +629,8 @@ pub const DefElem = struct {
     /// a parameter raises `syntax_error`. The result borrows the parse tree or
     /// the current memory context.
     pub fn string(self: DefElem) err.Error![]const u8 {
+        // Recovery: defGetString only reads and formats a parse-tree node.
+        // Its syntax errors occur before any catalog or executor work.
         const ptr = try guard.callRecoverable(c.defGetString, .{self.raw});
         if (ptr == null) {
             return err.raise(.internal_error, "PostgreSQL returned no option string", .{});
@@ -641,6 +643,8 @@ pub const DefElem = struct {
     /// option is true, 0/1 and true/false/on/off (case-insensitive) are
     /// accepted, and anything else raises `syntax_error`.
     pub fn boolean(self: DefElem) err.Error!bool {
+        // Recovery: defGetBoolean parses a parse-tree value and only raises a
+        // syntax error; it changes no backend state.
         return guard.callRecoverable(c.defGetBoolean, .{self.raw});
     }
 
@@ -648,6 +652,8 @@ pub const DefElem = struct {
     /// string is accepted for backwards compatibility; other node kinds raise
     /// `syntax_error`.
     pub fn typeName(self: DefElem) err.Error!TypeName {
+        // Recovery: defGetTypeName returns or rejects a parse-tree node and
+        // cannot leave transaction state dirty.
         const raw = try guard.callRecoverable(c.defGetTypeName, .{self.raw});
         if (raw == null) {
             return err.raise(.internal_error, "PostgreSQL returned no type name", .{});
@@ -661,6 +667,8 @@ pub const DefElem = struct {
     /// `syntax_error`. The result borrows the parse tree or the current memory
     /// context.
     pub fn qualifiedName(self: DefElem) err.Error!NameParts {
+        // Recovery: defGetQualifiedName walks parse-tree name nodes and only
+        // raises syntax errors; no catalog lookup or execution state changes.
         const raw = try guard.callRecoverable(c.defGetQualifiedName, .{self.raw});
         return NameParts.init(@ptrCast(raw));
     }
@@ -1011,9 +1019,14 @@ pub const ObjectRef = struct {
             .type_name => .{ .type_name = try requireNode(TypeName, node) },
             .object_with_args => .{ .routine = try requireNode(ObjectWithArgs, node) },
             .range_var => .{ .relation = try requireNode(RangeVar, node) },
-            .integer, .float => .{ .large_object = .{
-                .value = try guard.callRecoverable(c.oidparse, .{node.raw}),
-            } },
+            .integer, .float => .{
+                .large_object = .{
+                    // Recovery: oidparse converts a numeric literal without
+                    // touching catalogs or transaction state; errors are bad
+                    // input syntax or an out-of-range OID.
+                    .value = try guard.callRecoverable(c.oidparse, .{node.raw}),
+                },
+            },
             .list => return decodeList(kind, node),
             else => return err.raise(.internal_error, "unsupported object reference node", .{}),
         };

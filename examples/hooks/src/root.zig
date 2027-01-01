@@ -376,11 +376,18 @@ fn testForwardError() !void {
     cleaned_up = false;
     watch_forward = true;
     defer watch_forward = false;
+    var duplicate = false;
     pguana.subtransaction(Duplicate{}) catch |e| {
         if (!pguana.consumeError(e, .duplicate_table)) return e;
-        return testing.expect(cleaned_up);
+        duplicate = true;
     };
-    return error.ExpectedDuplicateTable;
+    if (!duplicate) return error.ExpectedDuplicateTable;
+    try testing.expect(cleaned_up);
+    watch_forward = false;
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const alive = (try conn.queryOne(i32, "SELECT 1", .{})).?;
+    try testing.expectEqual(@as(i32, 1), alive);
 }
 
 fn testExecutorPlans() !void {
@@ -409,6 +416,11 @@ fn testExecutorError() !void {
     try testing.expect(report.sqlstate == .division_by_zero);
     pguana.clearError();
     try testing.expect(executor_cleaned_up);
+    executor_forward = false;
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const alive = (try conn.queryOne(i32, "SELECT 1", .{})).?;
+    try testing.expectEqual(@as(i32, 1), alive);
 }
 
 fn testObjectAccessTable() !void {

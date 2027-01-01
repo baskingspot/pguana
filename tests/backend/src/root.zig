@@ -112,6 +112,26 @@ pub const tests = pguana.tests(.{
         }),
         pguana.case("function call extra checks types before casting", testFnExtraTagChecks, .{}),
         pguana.case("function call extra reports missing call context", testFnExtraNoCallSite, .{}),
+        pguana.case(
+            "function call extra starts fresh after its context resets",
+            testFnExtraContextReset,
+            .{},
+        ),
+        pguana.case(
+            "WAL description restores the caller context on error",
+            testWalDescriptionError,
+            .{},
+        ),
+        pguana.case(
+            "SPI rows survive a released subtransaction",
+            testRowsAcrossSubtransaction,
+            .{},
+        ),
+        pguana.case(
+            "SPI rows survive a rolled-back subtransaction",
+            testRowsAfterRollback,
+            .{},
+        ),
     },
 });
 
@@ -1285,4 +1305,163 @@ fn testObjectAccessRemoveLater() !void {
     c.object_access_hook = installed_object_access_hook;
     pguana.hooks.object_access.remove();
     try testing.expectEqual(ObjectAccessPrevious.hook, c.object_access_hook);
+}
+
+fn testFnExtraContextReset() !void {
+    const ExtraState = struct {
+        marker: u32 = 0,
+    };
+    const c = pguana.c;
+    const context: pguana.MemoryContext = try .init("fn extra reset", .{});
+    defer context.deinit();
+
+    {
+        var fcinfo: c.FunctionCallInfoBaseData = mem.zeroes(c.FunctionCallInfoBaseData);
+        var flinfo: c.FmgrInfo = mem.zeroes(c.FmgrInfo);
+        flinfo.fn_mcxt = context.raw;
+        fcinfo.flinfo = &flinfo;
+        const call: pguana.FnCall = .{ .raw = &fcinfo };
+        const first = try call.fnExtra(ExtraState, .{ .marker = 5 });
+        first.marker = 9;
+    }
+    context.reset();
+
+    // A context reset invalidates the old FmgrInfo and its fn_extra slot.
+    var fcinfo: c.FunctionCallInfoBaseData = mem.zeroes(c.FunctionCallInfoBaseData);
+    var flinfo: c.FmgrInfo = mem.zeroes(c.FmgrInfo);
+    flinfo.fn_mcxt = context.raw;
+    fcinfo.flinfo = &flinfo;
+    const fresh: pguana.FnCall = .{ .raw = &fcinfo };
+    const second = try fresh.fnExtra(ExtraState, .{ .marker = 1 });
+    try testing.expectEqual(@as(u32, 1), second.marker);
+    const slot = flinfo.fn_extra orelse return error.MissingExtraSlot;
+    try testing.expect(c.GetMemoryChunkContext(slot) == context.raw);
+    second.marker = 7;
+    const third = try fresh.fnExtra(ExtraState, .{ .marker = 1 });
+    try testing.expectEqual(second, third);
+    try testing.expectEqual(@as(u32, 7), third.marker);
+}
+
+var wal_desc_restored = false;
+var wal_desc_context_ok = false;
+
+fn failingRmgrDesc(_: *pguana.c.StringInfoData, _: *pguana.c.XLogReaderState) callconv(.c) void {
+    // Raise a real PostgreSQL ERROR from inside the WAL describer.
+    _ = pguana.parse.raw("not sql") catch |e| pguana.rethrow(e);
+}
+
+const WalDescriptionFailure = struct {
+    record: pguana.wal.Record,
+
+    pub fn call(self: WalDescriptionFailure) pguana.Error!void {
+        const caller: pguana.MemoryContext = .current();
+        _ = self.record.description() catch |e| {
+            wal_desc_restored = pguana.MemoryContext.current().raw == caller.raw;
+            if (wal_desc_restored) {
+                const bytes = try pguana.allocator.alloc(u8, 8);
+                defer pguana.allocator.free(bytes);
+                wal_desc_context_ok = pguana.c.GetMemoryChunkContext(bytes.ptr) == caller.raw;
+            }
+            return e;
+        };
+        return pguana.raise(.internal_error, "WAL description unexpectedly succeeded", .{});
+    }
+};
+
+fn testWalDescriptionError() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const start = pguana.wal.currentLsn();
+    _ = try conn.exec("INSERT INTO pguana_lock_target VALUES (1)", .{});
+    _ = try conn.queryOne(pguana.Lsn, "SELECT pg_switch_wal()", .{});
+
+    var reader: pguana.wal.Reader = try .init(.{ .start_lsn = start });
+    defer reader.deinit();
+    var target: ?pguana.wal.Record = null;
+    while (try reader.next()) |record| {
+        if (record.rmgrName()) |name| {
+            if (mem.eql(u8, name, "Heap")) {
+                if (record.recordType()) |kind| {
+                    if (mem.startsWith(u8, kind, "INSERT")) {
+                        target = record;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    const record = target orelse return error.MissingWalInsert;
+
+    const index: usize = record.rmid;
+    const original = pguana.c.RmgrTable[index].rm_desc;
+    // RmgrTable is mutable per-backend state; restore the describer on every path.
+    pguana.c.RmgrTable[index].rm_desc = @ptrCast(&failingRmgrDesc);
+    defer pguana.c.RmgrTable[index].rm_desc = original;
+
+    wal_desc_restored = false;
+    wal_desc_context_ok = false;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(WalDescriptionFailure{ .record = record }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .syntax_error);
+    try testing.expect(mem.find(u8, report.message, "syntax error") != null);
+    try testing.expect(pguana.consumeError(error.PgError, .syntax_error));
+    try testing.expect(wal_desc_restored);
+    try testing.expect(wal_desc_context_ok);
+
+    pguana.c.RmgrTable[index].rm_desc = original;
+    const before: pguana.MemoryContext = .current();
+    const description = try record.description();
+    try testing.expect(description.len > 0);
+    const description_ptr: *anyopaque = @ptrCast(@constCast(description.ptr));
+    try testing.expect(pguana.c.GetMemoryChunkContext(description_ptr) == before.raw);
+    const alive = (try conn.execRowsOne(i32, "SELECT 1", .{})) orelse 0;
+    try testing.expectEqual(@as(i32, 1), alive);
+}
+
+const NoopSubtransaction = struct {
+    pub fn call(_: NoopSubtransaction) !void {}
+};
+
+fn testRowsAcrossSubtransaction() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT 'one'::text UNION ALL SELECT 'two'::text",
+        .{},
+    );
+    try testing.expect(rows.next());
+    const borrowed = try rows.row().borrow([]const u8, 0);
+    const copied = try rows.row().get([]const u8, 0);
+    try pguana.subtransaction(NoopSubtransaction{});
+    try testing.expect(rows.next());
+    try testing.expectEqualStrings("two", try rows.row().get([]const u8, 0));
+    try testing.expectEqualStrings("one", borrowed);
+    try testing.expectEqualStrings("one", copied);
+    try testing.expect(!rows.next());
+}
+
+const FailingRollback = struct {
+    pub fn call(_: FailingRollback) pguana.Error!void {
+        return pguana.raise(.raise_exception, "rows rollback", .{});
+    }
+};
+
+fn testRowsAfterRollback() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT 'one'::text UNION ALL SELECT 'two'::text",
+        .{},
+    );
+    try testing.expect(rows.next());
+    const first = try rows.row().get([]const u8, 0);
+    try testing.expectError(error.PgError, pguana.subtransaction(FailingRollback{}));
+    try testing.expect(pguana.consumeError(error.PgError, .raise_exception));
+    try testing.expect(rows.next());
+    try testing.expectEqualStrings("two", try rows.row().get([]const u8, 0));
+    try testing.expectEqualStrings("one", first);
+    try testing.expect(!rows.next());
 }
