@@ -1041,6 +1041,7 @@ pub const ExecuteStmt = struct {
 
 const ExpressionContext = union(enum) {
     execute_parameter,
+    partition_bound,
     copy_where: *c.RangeVar,
     alter_using: AlterTableStmt,
 };
@@ -1054,6 +1055,9 @@ fn resolveExpression(node: Node, context: ExpressionContext) err.Error!Expressio
     const result = switch (context) {
         .execute_parameter => try guard.call(c.transformExpr, .{
             state, raw, c.EXPR_KIND_EXECUTE_PARAMETER,
+        }),
+        .partition_bound => try guard.call(c.transformExpr, .{
+            state, raw, c.EXPR_KIND_PARTITION_BOUND,
         }),
         .alter_using => |stmt| blk: {
             // transformAlterTableStmt registers an already locked relation
@@ -1677,6 +1681,46 @@ pub const PartitionBoundSpec = struct {
     pub fn remainder(self: PartitionBoundSpec) ?i32 {
         if (self.strategy() != .hash) return null;
         return @intCast(self.raw.remainder);
+    }
+
+    pub const Source = enum { list, lower, upper };
+
+    pub const Value = union(enum) {
+        minvalue,
+        maxvalue,
+        expression: Expression,
+    };
+
+    /// Resolve one raw datum before coercion to the partition key type.
+    /// No parent lookup, constant folding or bound validation. Null means
+    /// the selected list has no datum at that zero-based index.
+    pub fn resolve(self: PartitionBoundSpec, source: Source, index: usize) err.Error!?Value {
+        const datums = switch (source) {
+            .list => try self.listDatums(),
+            .lower => try self.lowerDatums(),
+            .upper => try self.upperDatums(),
+        };
+        const node = datums.get(index) orelse return null;
+        // transformPartitionRangeBounds recognizes only bare, single-field
+        // ColumnRefs as infinities. Let transformExpr diagnose other names.
+        if (source != .list) {
+            if (try infinity(node)) |value| return value;
+        }
+        const expr = try resolveExpression(node, .partition_bound);
+        return .{ .expression = expr };
+    }
+
+    fn infinity(node: Node) err.Error!?Value {
+        if (node.tag() != .column_ref) return null;
+        const ref: *c.ColumnRef = @ptrCast(@alignCast(node.raw));
+        const fields: List(Node) = try .init(@ptrCast(ref.fields));
+        if (fields.len() != 1) return null;
+        const field = fields.get(0) orelse return null;
+        if (field.tag() != .string) return null;
+        const name = try stringText(field);
+        if (std.mem.eql(u8, name, "minvalue")) return .minvalue;
+        if (std.mem.eql(u8, name, "maxvalue")) return .maxvalue;
+        return null;
     }
 
     /// The raw LIST partition expressions; empty for other strategies.

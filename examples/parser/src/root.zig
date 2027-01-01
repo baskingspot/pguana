@@ -759,6 +759,7 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects CREATE TABLE columns and defaults", testCreateTable, .{}),
         pguana.case("inspects LIKE, inheritance and partition keys", testTableRelations, .{}),
         pguana.case("inspects partition bounds", testPartitionBounds, .{}),
+        pguana.case("resolves partition expressions before evaluation", testBoundValues, .{}),
         pguana.case("inspects ALTER TABLE subcommands", testAlterTable, .{}),
         pguana.case("resolves USING before type coercion", testAlterUsing, .{}),
         pguana.case("finds relation targets across table DDL", testDdlTargets, .{}),
@@ -1683,6 +1684,29 @@ fn testTableRelations() !void {
     const opclass = try collated_key.opclass();
     try testing.expectEqual(@as(usize, 1), opclass.len());
     try testing.expectEqualStrings("text_ops", opclass.get(0).?);
+}
+
+fn testBoundValues() !void {
+    const node = try statement(
+        "CREATE TABLE part PARTITION OF parent FOR VALUES FROM (MINVALUE) TO (MAXVALUE)",
+    );
+    const range = node.cast(pguana.CreateStmt).?.partitionBound().?;
+    try testing.expect((try range.resolve(.lower, 0)).? == .minvalue);
+    try testing.expect((try range.resolve(.upper, 0)).? == .maxvalue);
+    try testing.expect(try range.resolve(.list, 0) == null);
+    const attach = try statement(
+        "ALTER TABLE parent ATTACH PARTITION part FOR VALUES IN (abs(-2), 1 / 0)",
+    );
+    const cmd = (try attach.cast(pguana.AlterTableStmt).?.commands()).get(0).?;
+    const list = cmd.partition().?.bound().?;
+    for (0..2) |i| {
+        const expr = (try list.resolve(.list, i)).?.expression;
+        try testing.expect(try expr.typeOid() == .int4);
+        var count: Count = .{};
+        try testing.expect(!try expr.walk(&count));
+        try testing.expectEqual(1, count.calls);
+    }
+    try testing.expect(try list.resolve(.list, 2) == null);
 }
 
 fn testPartitionBounds() !void {
