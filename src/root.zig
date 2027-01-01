@@ -52,6 +52,7 @@ pub const Lsn = types.Lsn;
 pub const Name = types.Name;
 pub const Numeric = types.Numeric;
 pub const Oid = types.Oid;
+pub const TypeOid = types.TypeOid;
 pub const SetOf = types.SetOf;
 pub const Table = types.Table;
 pub const Text = types.Text;
@@ -116,4 +117,5 @@ test {
     _ = @import("nodes.zig");
     _ = @import("parse.zig");
     _ = @import("role.zig");
+    _ = @import("oid.zig");
 }
