@@ -1,6 +1,7 @@
 //! PostgreSQL OIDs: a general reference wrapper and built-in type names.
 
 const std = @import("std");
+const testing = std.testing;
 
 const c = @import("pguana_c");
 
@@ -226,7 +227,6 @@ pub const TypeOid = enum(c.Oid) {
 };
 
 test "Oid and TypeOid round-trip" {
-    const testing = std.testing;
     try testing.expectEqual(
         @as(u32, @intCast(c.EVENT_TRIGGEROID)),
         TypeOid.event_trigger.toOid().value,

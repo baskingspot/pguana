@@ -15,9 +15,7 @@ pub fn print(buf: []u8, text: []const u8) error{NoSpaceLeft}![:0]u8 {
 
 /// Compare a NUL-terminated C string against a byte slice in a single pass.
 pub fn eql(z: [*:0]const u8, s: []const u8) bool {
-    for (s, 0..) |b, i| {
-        if (b == 0 or z[i] != b) return false;
-    }
+    for (s, 0..) |b, i| if (b == 0 or z[i] != b) return false;
     return z[s.len] == 0;
 }
 

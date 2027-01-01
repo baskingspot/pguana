@@ -450,14 +450,16 @@ pub const Scope = struct {
         if (self.level == 0) {
             return err.raise(.object_not_in_prerequisite_state, "GUC scope has ended", .{});
         }
-        if (T == bool) return setRaw(name, if (value) "on" else "off");
-        if (T == i32) return setIntValue(name, value);
-        if (T == f64) return setRealValue(name, value);
-        if (T == []const u8) return setRaw(name, value);
-        @compileError(
-            "pguana.GucScope.set supports bool, i32, f64, or []const u8, got " ++
-                @typeName(T),
-        );
+        return switch (T) {
+            bool => setRaw(name, if (value) "on" else "off"),
+            i32 => setIntValue(name, value),
+            f64 => setRealValue(name, value),
+            []const u8 => setRaw(name, value),
+            else => @compileError(
+                "pguana.GucScope.set supports bool, i32, f64, or []const u8, got " ++
+                    @typeName(T),
+            ),
+        };
     }
 };
 
