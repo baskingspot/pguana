@@ -156,6 +156,7 @@ fn functionSupport(sql: []const u8) !?[]const u8 {
 
 pub const tests = pguana.tests(.{
     .cases = .{
+        pguana.case("resolves COPY WHERE against its target", testCopyWhere, .{}),
         pguana.case("parses valid SQL", testParseValid, .{}),
         pguana.case("inspects COPY and EXPLAIN without execution", testUtility, .{}),
         pguana.case("resolves EXECUTE arguments without evaluation", testExecute, .{}),
@@ -229,6 +230,38 @@ const Count = struct {
         return .descend;
     }
 };
+
+fn testCopyWhere() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE samples (label text)", .{});
+    const node = try statement("COPY samples FROM STDIN WHERE lower(label) = 'x'");
+    const copy = node.cast(pguana.CopyStmt).?;
+    for (0..2) |_| {
+        const where = (try copy.resolveWhere()).?;
+        try testing.expect(try where.typeOid() == .bool);
+        var count: Count = .{};
+        try testing.expect(!try where.walk(&count));
+        try testing.expectEqual(2, count.calls);
+    }
+    const plain = try statement("COPY missing FROM STDIN");
+    try testing.expect(try plain.cast(pguana.CopyStmt).?.resolveWhere() == null);
+    const InvalidColumn = struct {
+        const Self = @This();
+        stmt: pguana.CopyStmt,
+
+        pub fn call(self: Self) pguana.Error!void {
+            _ = try self.stmt.resolveWhere();
+        }
+    };
+    const bad = try statement("COPY samples FROM STDIN WHERE unknown_label IS NULL");
+    pguana.subtransaction(InvalidColumn{ .stmt = bad.cast(pguana.CopyStmt).? }) catch |e| {
+        if (!pguana.consumeError(e, .undefined_column)) return e;
+        try testing.expect(try copy.resolveWhere() != null);
+        return;
+    };
+    return error.ExpectedMissingColumn;
+}
 
 fn testExecute() !void {
     const node = try statement("EXECUTE demo(lower(upper('a')), 1 / 0)");

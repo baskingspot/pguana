@@ -631,22 +631,49 @@ pub const ExecuteStmt = struct {
     /// belongs to the current context. A missing position returns null.
     pub fn resolve(self: ExecuteStmt, index: usize) err.Error!?Expression {
         const param = (try self.parameters()).get(index) orelse return null;
-        // transformExpr may modify its input. As in Postgres EvaluateParams,
-        // preserve the original parse tree for the executor.
-        const copy = try guard.call(c.copyObjectImpl, .{param.raw});
-        const state = try guard.call(c.make_parsestate, .{null});
-        const result = try guard.call(c.transformExpr, .{
-            state, @ptrCast(@alignCast(copy)), c.EXPR_KIND_EXECUTE_PARAMETER,
-        });
-        // free_parsestate can raise ERROR. On failure the transaction owns cleanup.
-        try guard.call(c.free_parsestate, .{state});
-        return .{ .raw = result orelse return err.raise(
-            .internal_error,
-            "Postgres returned no expression",
-            .{},
-        ) };
+        const expr = try resolveExpression(param, .execute_parameter);
+        return expr;
     }
 };
+
+const ExpressionContext = union(enum) {
+    execute_parameter,
+    copy_where: *c.RangeVar,
+};
+
+fn resolveExpression(node: Node, context: ExpressionContext) err.Error!Expression {
+    // transformExpr may modify its input. As in Postgres EvaluateParams,
+    // preserve the original parse tree for the executor.
+    const copy = try guard.call(c.copyObjectImpl, .{node.raw});
+    const state = try guard.call(c.make_parsestate, .{null});
+    const raw: *c.Node = @ptrCast(@alignCast(copy));
+    const result = switch (context) {
+        .execute_parameter => try guard.call(c.transformExpr, .{
+            state, raw, c.EXPR_KIND_EXECUTE_PARAMETER,
+        }),
+        .copy_where => |target| blk: {
+            // Follow DoCopy through collation assignment, before planning
+            // or constant folding. Keep the relation lock until xact end.
+            const rel = try guard.call(c.table_openrv, .{ target, c.RowExclusiveLock });
+            const item = try guard.call(c.addRangeTableEntryForRelation, .{
+                state, rel, c.RowExclusiveLock, null, false, false,
+            });
+            try guard.call(c.addNSItemToQuery, .{ state, item, false, true, true });
+            const expr = try guard.call(c.transformExpr, .{ state, raw, c.EXPR_KIND_COPY_WHERE });
+            const predicate = try guard.call(c.coerce_to_boolean, .{ state, expr, "WHERE" });
+            try guard.call(c.assign_expr_collations, .{ state, predicate });
+            try guard.call(c.table_close, .{ rel, c.NoLock });
+            break :blk predicate;
+        },
+    };
+    // free_parsestate can raise ERROR. On failure the transaction owns cleanup.
+    try guard.call(c.free_parsestate, .{state});
+    return .{ .raw = result orelse return err.raise(
+        .internal_error,
+        "Postgres returned no expression",
+        .{},
+    ) };
+}
 
 /// A COPY statement. A null filename denotes the client connection.
 pub const CopyStmt = struct {
@@ -666,6 +693,19 @@ pub const CopyStmt = struct {
 
     pub fn whereClause(self: CopyStmt) ?Node {
         return Node.fromC(self.raw.whereClause);
+    }
+
+    /// Analyze a copy of the WHERE predicate against the COPY FROM target.
+    /// Hold RowExclusiveLock until transaction end. Does not execute COPY.
+    pub fn resolveWhere(self: CopyStmt) err.Error!?Expression {
+        const filter = self.whereClause() orelse return null;
+        const target = self.raw.relation orelse return err.raise(
+            .invalid_parameter_value,
+            "COPY WHERE requires a target table",
+            .{},
+        );
+        const expr = try resolveExpression(filter, .{ .copy_where = target });
+        return expr;
     }
 
     /// The COPY option list, checked to contain DefElem nodes.
