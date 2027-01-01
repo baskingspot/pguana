@@ -5,14 +5,31 @@
   </picture>
 </h1>
 
-A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
+Write PostgreSQL extensions in Zig.
 
-Postgres extensions are mostly calls into Postgres C APIs behind a thin boundary, and Zig calls those APIs directly: the headers that compile the extension define the bindings, and comptime stands in for the macro layer pgrx builds on Rust. You write ordinary Zig functions, declare them in one comptime manifest, and `zig build` produces the shared library, the control file, and the SQL. Tests run inside a real PostgreSQL backend.
+Postgres already has a memory allocator. In Zig, you can hand it to the standard library. That's one reason we like Zig for extensions that spend most of their time in the Postgres C API.
 
-pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
+```zig
+const pguana = @import("pguana");
+
+pub const extension = pguana.extension(.{
+    .functions = .{
+        .greet = pguana.function(greet, .{ .args = .{"name"} }),
+    },
+});
+
+fn greet(name: []const u8) ![]const u8 {
+    return pguana.allocator.print("Hello, {s}!", .{name});
+}
+```
+
+`SELECT greet('Zig')` returns `Hello, Zig!`. Zig formats the string and Postgres frees the memory when it resets the current context. pguana generates the `CREATE FUNCTION` statement and the C entry point from the same declaration.
+
+pguana is incubating. [Try the extension](#install) or [compare the same parser call in Rust and Zig](https://baskingspot.dev/pguana/#beyond-the-wrappers).
 
 ## What is in it
 
+- [Why Zig](https://baskingspot.dev/pguana/#why-zig): how a pgrx extension and its Zig port use `pg_parse_query`.
 - [The manifest](https://baskingspot.dev/pguana/#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](https://baskingspot.dev/pguana/#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
 - [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, `pguana.log`, and the exception guard.
@@ -25,6 +42,7 @@ pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 - [Background workers](https://baskingspot.dev/pguana/#background-workers): preload checks, latch waits, and top-level transactions.
 - [Tests and benchmarks](https://baskingspot.dev/pguana/#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
 - [Packaging and install](https://baskingspot.dev/pguana/#packaging-and-install): `zig build package`, `install-pg`, and upgrade scripts.
+- [Performance](https://baskingspot.dev/pguana/#performance): the Zig port of `pg_strict` validated SQL in 451 ns versus 523 ns for upstream Rust, with no clear difference for the full `UPDATE`.
 
 Not implemented:
 
@@ -32,33 +50,22 @@ Not implemented:
 
 ## Install
 
-Create the project files shown in the [guide's getting started](https://baskingspot.dev/pguana/#getting-started). Zig requires a top-level `.fingerprint` derived from the package name: start without it, run `zig build schema` once, and add the suggested value. Then run:
+Install Zig 0.17.1 and PostgreSQL 18 or 19 with the server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
+
+Use `curl` and `tar` to unpack the starter in an empty directory:
 
 ```sh
+curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
 zig fetch --save git+https://github.com/baskingspot/pguana
+zig build run -- -c "SELECT greet('Zig')"
 ```
 
-`zig fetch` writes `.dependencies.pguana.url` (with the pinned commit in the `#...` fragment) and `.dependencies.pguana.hash` into `build.zig.zon`. A relative path dependency works for a local checkout. The dependency is the pguana package; its `build.zig` provides the build helper.
+Expect `Hello, Zig!`. The development server loads the extension from `zig-out` and keeps its data in `.pguana`. It needs no write access to the Postgres installation.
 
-```zig
-const std = @import("std");
-const pguana = @import("pguana");
-
-pub fn build(b: *std.Build) !void {
-    const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{});
-    try pguana.extension(b, .{
-        .name = "greeting",
-        .version = "0.1.0",
-        .comment = "A friendly greeting.",
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-}
+```sh
+zig build test   # run the starter test in a fresh Postgres cluster
+zig build stop   # stop the development server
 ```
-
-pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install with `pg_config` on `PATH`, in `PG_CONFIG`, or passed as `-Dpg-config=PATH`. Choose the major by choosing `pg_config`; the build, tests, and dev cluster use that install. Nix is not required; this repo's default dev shell provides Zig and PostgreSQL 18 through Nix (`direnv allow`), and `nix develop .#pg19` provides PostgreSQL 19.
 
 ## Documentation
 

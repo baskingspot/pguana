@@ -2,12 +2,29 @@
 title = "pguana"
 +++
 
-A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics.
+Write PostgreSQL extensions in Zig.
 
-Postgres extensions are mostly calls into Postgres C APIs behind a thin boundary, and Zig calls those APIs directly: the headers that compile the extension define the bindings, and comptime stands in for the macro layer pgrx builds on Rust. You write ordinary Zig functions, declare them in one comptime manifest, and `zig build` produces the shared library, the control file, and the SQL. Tests run inside a real PostgreSQL backend.
+Postgres already has a memory allocator. In Zig, you can hand it to the standard library. That's one reason we like Zig for extensions that spend most of their time in the Postgres C API.
 
-pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
+```zig
+const pguana = @import("pguana");
 
+pub const extension = pguana.extension(.{
+    .functions = .{
+        .greet = pguana.function(greet, .{ .args = .{"name"} }),
+    },
+});
+
+fn greet(name: []const u8) ![]const u8 {
+    return pguana.allocator.print("Hello, {s}!", .{name});
+}
+```
+
+`SELECT greet('Zig')` returns `Hello, Zig!`. Zig formats the string and Postgres frees the memory when it resets the current context. pguana generates the `CREATE FUNCTION` statement and the C entry point from the same declaration.
+
+pguana is incubating. [Try the extension](#install) or [compare the same parser call in Rust and Zig](#beyond-the-wrappers).
+
+- [Why Zig](#why-zig): how a pgrx extension and its Zig port use `pg_parse_query`.
 - [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
 - [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
@@ -20,6 +37,7 @@ pguana is incubating. It builds PostgreSQL 18 and 19 extensions with Zig 0.17.1.
 - [Background workers](#background-workers): preload checks, latch waits, and top-level transactions.
 - [Tests and benchmarks](#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
 - [Packaging and install](#packaging-and-install): `zig build package`, `install-pg`, and upgrade scripts.
+- [Performance](#performance): the Zig port of `pg_strict` validated SQL in 451 ns versus 523 ns for upstream Rust, with no clear difference for the full `UPDATE`.
 - [Limits](#limits): what pguana does not cover yet.
 
 The [API reference](api/) documents every symbol.
@@ -28,27 +46,34 @@ The [API reference](api/) documents every symbol.
 
 ## Install
 
-pguana needs Zig 0.17.1 and a PostgreSQL 18 or 19 server install. `pg_config` is found on `PATH`, from the `PG_CONFIG` environment variable, or from `-Dpg-config=PATH`. Choose the major by choosing `pg_config`; the build, tests, and dev cluster use that install. One source tree builds for both, but each major needs its own build: SQL and the control file are the same, the shared library is major-specific.
+Install Zig 0.17.1 and PostgreSQL 18 or 19 with the server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
 
-A new extension project has three files, shown under [Import it](#import-it): `build.zig`, `build.zig.zon`, and `src/root.zig`. Create them with `build.zig.zon` missing `.fingerprint`, and run `zig build schema` once. Zig stops with `missing top-level 'fingerprint' field; suggested value: 0x...`. Add `.fingerprint = 0x...,` to `build.zig.zon`, then add pguana:
+Use `curl` and `tar` to unpack the starter in an empty directory:
 
 ```sh
+curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
 zig fetch --save git+https://github.com/baskingspot/pguana
+zig build run -- -c "SELECT greet('Zig')"
 ```
 
-`zig fetch` writes `.dependencies.pguana.url` (with the pinned commit in the `#...` fragment) and `.dependencies.pguana.hash` into `build.zig.zon`. pguana is not tagged yet; the git form is the install form until the first release. For a local checkout, use a relative path instead:
+Expect `Hello, Zig!`. The development server loads the extension from `zig-out` and keeps its data in `.pguana`. It needs no write access to the Postgres installation.
 
-```zig
-.dependencies = .{
-    .pguana = .{ .path = "../pguana" },
-},
+```sh
+zig build test   # run the starter test in a fresh Postgres cluster
+zig build stop   # stop the development server
 ```
-
-The path is relative to the extension project's `build.zig.zon`.
 
 ## Import it
 
-Add the build helper to `build.zig`:
+The starter includes the project files. To set up a project by hand instead, run these commands in an empty directory named `greeting`:
+
+```sh
+zig init -m
+zig fetch --save git+https://github.com/baskingspot/pguana
+mkdir -p src
+```
+
+`zig init -m` creates `build.zig.zon` with a fingerprint for the package name. `zig fetch` records the pguana commit and hash. Copy the `greet` example at the top of this page into `src/root.zig`. Replace `build.zig` with this file:
 
 ```zig
 const std = @import("std");
@@ -68,60 +93,88 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
-`build.zig.zon` is a normal Zig package manifest. Zig requires a `.fingerprint` derived from the package name. Start with the manifest missing that field:
+To select a different server, pass `-Dpg-config=PATH` to each build step. Build a separate shared library for each Postgres major. The SQL and control file work with both versions.
+
+Inspect the generated declaration with `zig build schema`:
+
+```sql
+CREATE FUNCTION "greet"("name" text) RETURNS text
+LANGUAGE C VOLATILE PARALLEL UNSAFE STRICT
+AS 'MODULE_PATHNAME', 'greet';
+```
+
+Postgres calls the compiled function through its C interface. That is why the declaration says `LANGUAGE C`.
+
+## Let Postgres pass a null
+
+`STRICT` tells Postgres to return `NULL` for a null argument without a call to Zig. To let `greet` choose a default instead, replace the function in `src/root.zig`:
 
 ```zig
-.{
-    .name = .greeting,
-    .version = "0.1.0",
-    .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", "src" },
+fn greet(name: ?[]const u8) ![]const u8 {
+    return pguana.allocator.print("Hello, {s}!", .{name orelse "world"});
 }
 ```
 
-Zig reports the required `.fingerprint` value on the first `zig build schema` run; add it by hand, then run `zig fetch` to add `.dependencies.pguana` as described under [Install](#install). Declare the extension in `src/root.zig`:
-
-```zig
-const pguana = @import("pguana");
-
-pub const extension = pguana.extension(.{
-    .functions = .{
-        .greet = pguana.function(greet, .{
-            .args = .{"name"},
-            .volatility = .immutable,
-            .parallel = .safe,
-        }),
-    },
-});
-
-fn greet(name: []const u8) ![]const u8 {
-    return pguana.allocator.print("Hello, {s}!", .{name});
-}
-```
-
-The build helper wires the useful steps:
+The `?` makes the argument optional. `orelse` supplies the value for a missing name. The registration stays the same.
 
 ```sh
-zig build schema   # print the generated SQL
-zig build test     # host tests and in-backend tests in a fresh PostgreSQL cluster
-zig build run      # dev cluster in .pguana, refresh the extension, open psql
-zig build package  # stage dist/<name>-<version>/ and a tarball
+zig build schema
+zig build run -- -c "SELECT greet(NULL)"
 ```
 
-`zig build test` runs ordinary Zig `test` blocks and in-backend cases. `zig build run` starts a dev cluster on port 55432 with its socket under `.pguana/socket`, creates the `<name>_dev` database, and drops and recreates the extension unless `-Dkeep=true` is passed (`zig build run -Dkeep=true -- -c "SELECT greet('Zig')"`). `-Dkeep=true` keeps existing state and creates the extension if it is missing. To add server settings to the dev cluster, put them in `postgresql.conf` at the project root; pguana appends those lines to the cluster's configuration on each start (stop and start the cluster after changing them). For example, `shared_preload_libraries = 'myext'` preloads an extension that registers a background worker or hook. The cluster stays running after psql exits; connect with
+The generated SQL says `CALLED ON NULL INPUT`. The query returns `Hello, world!`.
 
-```sh
-psql -h "$PWD/.pguana/socket" -p 55432 -U postgres -d <name>_dev
-```
+## Run the development server
 
-libpq treats `-h` as a Unix socket path only when it starts with `/`; `zig build run` and `zig build start` print the absolute path. Stop the cluster with `zig build stop`. `zig build run -- -c "SELECT greet('Zig')"` runs one statement without an interactive session. `zig build start` starts the cluster, creates `<name>_dev` if needed, and prints its connection command; it does not reload the extension. `zig build status` exits non-zero when the cluster is stopped, and `zig build stop` is a no-op when it is already stopped. Expected non-zero exits still print Zig's build summary lines after the pguana message, including an internal `configure command exited with code 1` line; the `pguana:` line is the diagnostic to read.
+`zig build run` opens `psql` in the `<name>_dev` database. By default it drops and recreates the extension. To keep the installed version and its state, use `zig build run -Dkeep=true`. If the extension is absent, either command creates it.
+
+The server stays up after `psql` exits. `zig build start` prints the connection command without a reload. The socket lives under `.pguana/socket` on port 55432. For a direct `psql` connection, use an absolute socket path.
+
+To change server settings, edit `postgresql.conf` in the project root. For example, `shared_preload_libraries = 'myext'` preloads a worker or hook. Run `zig build stop` and then `zig build start` to apply changes.
+
+`zig build status` exits nonzero if the cluster is down. Read the `pguana:` line above the Zig build summary for the reason. `zig build stop` also succeeds if the cluster is already down.
 
 ## Read the examples
 
 [`examples/hello`](https://github.com/baskingspot/pguana/tree/main/examples/hello) is the reference extension: scalar functions, SPI, errors, and tests. The other examples isolate one area each: `strings`, `arrays`, `srf`, `errors`, `custom_types`, `operators`, `spi`, `triggers`, `hooks`, `bgworker`, `audit`, `bench`, `walinspect`, and `logical`.
 
 `pguana.extension` also accepts `.relocatable` (default `true`), `.superuser` (default `true`), `.trusted` (default `false`), `.schema`, `.requires`, and `.extra_headers`. The first five become fields in the generated control file; `.extra_headers` adds PostgreSQL headers to the translated `pguana.c` module.
+
+# Why Zig
+
+[pgrx](https://github.com/pgcentralfoundation/pgrx) set our expectations for an extension toolkit. Declare a function once, get the SQL for free, and test it inside Postgres. We wanted to keep that experience when we went past the last function the toolkit wraps.
+
+## At the C boundary
+
+Consider an extension that rejects an `UPDATE` without a `WHERE` clause. Postgres already knows how to parse SQL. A hook can inspect the tree before the statement runs.
+
+In [pg_strict's Rust hook](https://github.com/spa5k/pg_strict/blob/190145cc8d3c06a6b57fd625ae452eb1861cffc4/src/hooks.rs#L23-L43), Postgres hands the extension a pointer to a `Query`. The hook checks `commandType`, follows `jointree`, then checks `quals`. Each raw pointer dereference needs `unsafe`. Rust can check the rest of the function, but it can't prove that Postgres kept the tree alive.
+
+In pguana, the hook calls `args.commandType()` and `args.hasWhereClause()`. [Those two methods](https://github.com/baskingspot/pguana/blob/main/src/hook.zig#L295-L305) read the same fields. That's a convenience we wrote. A Rust library can offer it too.
+
+## Beyond the wrappers
+
+What if the input is SQL text and there's no `Query` yet? Both implementations call `pg_parse_query`.
+
+[The Rust implementation](https://github.com/spa5k/pg_strict/blob/190145cc8d3c06a6b57fd625ae452eb1861cffc4/src/analyzer.rs#L35-L52) builds a `CString` and calls the parser inside `PgTryBuilder`. An `unsafe` block covers the call and the first walk over the list. The analyzer collects the results in a Rust vector.
+
+The [Zig port](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/pguana/src/root.zig) puts a zero-terminated copy of the SQL in the current Postgres memory context. Here `c` is `pguana.c`, the bindings from your server headers:
+
+```zig
+const raw = pguana.guard.callRecoverable(c.pg_parse_query, .{sql_z.ptr}) catch |e| switch (e) {
+    error.PgError => {
+        pguana.err.clear();
+        return null;
+    },
+    else => return e,
+};
+```
+
+The port walks the list in place. Postgres owns the nodes. The extension must check each node's tag before it casts the pointer, and must finish before Postgres resets the context. Zig won't catch a stale pointer here.
+
+We prefer Zig when most of the extension works on data that Postgres owns. We can use the server's types directly and pass its allocator to ordinary Zig code. If most of your extension runs on Rust data behind one small C interface, we'd keep that code in Rust.
+
+Use `callRecoverable` only for read-only calls like this parser that leave transaction state intact on error. For SQL that can change state, use a [subtransaction](#spi-and-transactions).
 
 # The manifest
 
@@ -632,6 +685,32 @@ zig build install-pg -- --destdir /tmp/greeting-install
 ```
 
 `--destdir` prepends that directory to the full `pg_config` paths, so the library lands under `DIR` + `pg_config --pkglibdir` and the extension files under `DIR` + `pg_config --sharedir` + `/extension`. `--destdir` may be absolute or relative to the current directory. When the destination cannot be created or written, the command names the paths it tried and suggests `--destdir` or a writable `PG_CONFIG`.
+
+# Performance
+
+We ported [pg_strict 1.1.0](https://github.com/spa5k/pg_strict/tree/190145cc8d3c06a6b57fd625ae452eb1861cffc4) to Zig and wrote a C baseline. How much time does the extension add to an `UPDATE`?
+
+## Function calls
+
+When we passed the text `UPDATE t SET a = 1 WHERE id = 1` to `pg_strict_validate_update`, the Zig port took 451 ns. That's 72 ns less than upstream Rust with pgrx and 9 ns more than C.
+
+| Median CPU time per call                   |       C | Rust with pgrx | Zig with pguana |
+| ------------------------------------------ | ------: | -------------: | --------------: |
+| `pg_strict_version()`                      | 5.82 ns |       17.76 ns |         6.48 ns |
+| `pg_strict_validate_update(text)`          |  442 ns |         523 ns |          451 ns |
+| `pg_strict_check_where_clause(text, text)` |  446 ns |         543 ns |          459 ns |
+
+The driver calls each function directly inside Postgres. The version function returns a short string. The other two call the Postgres parser. Rust's `unsafe` keyword adds no runtime check. These measurements include the different [allocation and traversal choices](#beyond-the-wrappers) in the two ports. They don't isolate the cost of pgrx itself.
+
+## Whole statements
+
+The hook gets a tree that Postgres already parsed. With the check enabled, an `UPDATE` that matched no rows took **6.89 µs with pguana, 6.87 µs with pgrx and 6.85 µs with C**. Without an extension it took 6.85 µs. The differences were smaller than the variation between rounds. For this workload, we'd choose on the strength of the API.
+
+These are medians from ten interleaved rounds on PostgreSQL 18.7 on an Arm Neoverse V3. The statement test runs through SPI inside the server. The [driver, source and samples](https://github.com/baskingspot/pguana/tree/main/docs/research/pg-strict) include the release settings for pgrx 0.20.1 and pguana at `7f305ca`.
+
+## Compiled size
+
+The stripped extension library was 62 kB for Zig, 68 kB for C and 2.23 MB for Rust. C had the smallest `.text` section at 7 kB, against 28 kB for Zig and 1.40 MB for Rust. The [build record](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/results/environment-2026-12-31.txt) gives the byte counts and compiler flags.
 
 # Limits
 

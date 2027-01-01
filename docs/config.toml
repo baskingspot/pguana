@@ -2,7 +2,7 @@
 base_url = "https://baskingspot.dev/pguana"
 theme = "baskingspot"
 title = "pguana"
-description = "A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics."
+description = "Write PostgreSQL extensions in Zig."
 
 generate_feeds = false
 build_search_index = false
