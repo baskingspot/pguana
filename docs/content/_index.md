@@ -135,6 +135,8 @@ pub fn build(b: *std.Build) !void {
 }
 ```
 
+In `build.zig`, `pguana.extension(b, options)` configures the build. The control file takes `.relocatable` (default `true`), `.superuser` (default `true`), `.trusted` (default `false`), `.schema` and `.requires`. Use `.extra_headers` to add PostgreSQL headers to `pguana.c`.
+
 To select a different server, pass `-Dpg-config=PATH` to each build step. Build a separate shared library for each Postgres major. The SQL and control file work with both versions.
 
 Inspect the generated declaration with `zig build schema`:
@@ -185,8 +187,6 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
-
-`pguana.extension` also accepts `.relocatable` (default `true`), `.superuser` (default `true`), `.trusted` (default `false`), `.schema`, `.requires`, and `.extra_headers`. The first five become fields in the generated control file; `.extra_headers` adds PostgreSQL headers to the translated `pguana.c` module.
 
 # Why Zig
 
@@ -333,11 +333,11 @@ This comparison covers the reload only. For example, `pg_pinecone` also uses the
 
 # The manifest
 
-`pguana.extension` takes a comptime struct whose fields declare the extension:
+In `src/root.zig`, `pguana.extension(manifest)` declares what Postgres loads. This is separate from the build helper in `build.zig`.
 
 - `.functions` maps a C symbol name to `pguana.function(impl, options)`.
 - `.types` maps SQL type names to `pguana.enumType`, `pguana.composite`, `pguana.base`, or `pguana.alias`.
-- `.sql` is a list of `pguana.sql(text, options)` blocks.
+- `.sql` is a list of `pguana.sql(text, options)` blocks. End each SQL statement with `;`.
 - `.gucs` maps names to `pguana.guc.boolean`, `integer`, `real`, `string`, or `enumType` declarations; the generated `_PG_init` registers them before `.init` runs.
 - `.output_plugin` declares a logical decoding output plugin with `pguana.logical.outputPlugin`; it exports `_PG_output_plugin_init` and emits no SQL of its own.
 - `.init` names the function exported as `_PG_init`; `.fini` names the function exported as `_PG_fini`.
@@ -389,12 +389,12 @@ Function parameters and results use ordinary Zig types:
 `pguana.Table(Row)` returns a table with columns from the row struct; nullable fields become nullable columns:
 
 ```zig
-const NoteRow = struct { id: i64, note: ?[]const u8 };
+const NoteRow = struct { id: i64, body: ?[]const u8 };
 
 fn notes() !pguana.Table(NoteRow) {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    const rows = try conn.queryAs(NoteRow, "SELECT id, note FROM notes ORDER BY id", .{});
+    const rows = try conn.queryAs(NoteRow, "SELECT id, body FROM notes ORDER BY id", .{});
     return .fromSlice(rows);
 }
 ```
@@ -431,7 +431,9 @@ _ = try conn.exec(
 
 # Memory contexts
 
-`pguana.allocator` uses the Postgres context that is current at each allocation. For most SQL functions, that is all you need. For temporary work, create a child context and give its allocator to the code that needs space.
+Postgres keeps a tree of memory contexts and one pointer to the current context in each backend process. `pguana.allocator` follows that pointer at each allocation. `pguana.MemoryContext.current()` reads it once and returns a handle to that particular context.
+
+For most SQL functions, use `pguana.allocator`. For temporary work, create a child context and pass its allocator to the code that needs space:
 
 ```zig
 const scratch: pguana.MemoryContext = try .init("scratch", .{});
@@ -469,6 +471,8 @@ Pass `scratch.allocator()` when a function accepts an allocator. For a Postgres 
 const previous = scratch.switchTo();
 defer _ = previous.switchTo();
 ```
+
+A switch changes the backend pointer, not the tree. If you create two children of the same parent, they stay siblings even if you switch from one to the other. Postgres does not push the old context onto a stack. The `defer` above restores it when Zig leaves the scope.
 
 `current()` and `switchTo()` return borrowed handles. Do not call `deinit()` on them. Restore the previous context before you delete `scratch`.
 
@@ -552,7 +556,7 @@ Functions that only read through SPI should usually set `.volatility = .stable`;
 
 A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
 
-`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. It is also the only place a caught PostgreSQL error can be cleared; an error caught with `guard.call` outside a subtransaction aborts the function at its boundary:
+`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. An error caught with `guard.call` outside a subtransaction aborts the function at its boundary. For the narrow exception for read-only calls, see [Catch a parser error](#catch-a-parser-error). Handle a failed write after rollback:
 
 ```zig
 pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
@@ -580,7 +584,9 @@ const count = try conn.execRowsOne(i64, "SELECT count(*) FROM t", .{});
 Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper injects it; the SQL return type is `trigger` when the function returns `pguana.TriggerResult`. Set `.strict = .not_strict` on the function options and omit `.args` (it is empty because the trigger parameter is injected):
 
 ```zig
-.before_insert = pguana.function(beforeInsert, .{ .strict = .not_strict }),
+.functions = .{
+    .before_insert = pguana.function(beforeInsert, .{ .strict = .not_strict }),
+},
 .sql = .{
     pguana.sql(
         "CREATE TRIGGER notes_before_insert BEFORE INSERT ON notes " ++
@@ -592,10 +598,10 @@ Declare a trigger function by adding a `pguana.Trigger` parameter. The wrapper i
 fn beforeInsert(trigger: pguana.Trigger) !pguana.TriggerResult {
     if (trigger.operation() != .insert) return .returnNull();
     var tuple = trigger.new() orelse return .returnNull();
-    const title = try tuple.getByName(?[]const u8, "title");
-    if (title) |value| {
+    const body = try tuple.getByName(?[]const u8, "body");
+    if (body) |value| {
         if (std.mem.eql(u8, value, "Fox")) {
-            tuple = try tuple.setByName([]const u8, "title", "Bear");
+            tuple = try tuple.setByName([]const u8, "body", "Bear");
         }
     }
     return .returnTuple(tuple);
@@ -672,7 +678,6 @@ pub const extension = pguana.extension(.{
         .begin = onBegin,
         .change = onChange,
         .commit = onCommit,
-        .message = onMessage,
     }),
 });
 
@@ -700,6 +705,16 @@ fn onBegin(state: *State, ctx: *pguana.logical.Context, txn: pguana.logical.Tran
     }
 }
 
+fn onChange(
+    _: *State,
+    ctx: *pguana.logical.Context,
+    _: pguana.logical.Transaction,
+    rel: pguana.logical.Relation,
+    change: pguana.logical.Change,
+) !void {
+    try ctx.emitFmt("{s} {s}", .{ @tagName(try change.kind()), rel.name() });
+}
+
 fn onCommit(
     state: *State,
     ctx: *pguana.logical.Context,
@@ -717,7 +732,7 @@ fn onCommit(
 
 `OutputOptions` sets `output_type` (`.binary` by default, or `.textual`) and `receive_rewrites`. `Context` exposes `options()`, `slotName()`, `memoryContext()`, `allocator()` (pinned to the decoding context), and output methods: `prepareWrite(last_write)`, `append(bytes)`, `appendByte`, `appendFmt`, `write(last_write)`, and the single-write `emit(bytes)` and `emitFmt(fmt, args)`. Only call write methods from writable callbacks (`begin`, `change`, `truncate`, `commit`, `message`); one `write` becomes one output row in `pg_logical_slot_get_changes` or one `pg_recvlogical` frame.
 
-`pguana.allocator` inside a callback is a per-callback context that is reset after the callback; use `ctx.allocator()` for data that must outlive it. `Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Repeated names use the last value.
+During change callbacks, `pguana.allocator` uses a scratch context that pguana resets after each callback. Use `ctx.allocator()` for data that must outlive it. `Options` reads the slot options: `get(name)`, `getString`, `getBool` (booleans use PostgreSQL's `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; a bare option means true), `getInt`, `rejectUnknown(allowed)`, and `iterator()`. Repeated names use the last value.
 
 - `Transaction`: `xid()`, `topLevelXid()`, `gid()`, `firstLsn()`, `finalLsn()`, `endLsn()`, `originId()`, `originLsn()`, `xactTime()`, `private()`/`setPrivate()`.
 - `Relation`: `oid()`, `relNumber()`, `name()`, `namespaceOid()`, `schemaName()`, `columnCount()`, `columnName(col)`, `columnType(col)`, `isRewrite()`.
@@ -726,16 +741,18 @@ fn onCommit(
 - `Message`: `lsn`, `transactional`, `prefix`, `payload` (length-delimited bytes), and `txn`.
 - `TruncateInfo`: `cascade()`, `restartSequences()`.
 
-To run a plugin, the server needs `wal_level = logical`, and PostgreSQL 18 and 19 require the plugin name in `output_plugin_libraries` (the default is `'pgoutput, test_decoding'`). Put those lines in `.postgresql_conf` for in-backend tests, in `tests/regress/postgresql.conf` for regression tests, and in the project-root `postgresql.conf` for the dev cluster. Use PostgreSQL's slot functions or `pg_recvlogical`:
+To run a plugin, the server needs `wal_level = logical`, and PostgreSQL 18 and 19 require the plugin name in `output_plugin_libraries` (the default is `'pgoutput, test_decoding'`). Put those lines in `.postgresql_conf` for in-backend tests, in `tests/regress/postgresql.conf` for regression tests, and in the project-root `postgresql.conf` for the dev cluster. For a library named `logical`, set `output_plugin_libraries = 'logical'` in the test cluster. To see a change, insert a row after you create the slot:
 
 ```sql
+CREATE TABLE notes_for_slot (body text);
 SELECT pg_create_logical_replication_slot('notes_slot', 'logical');
+INSERT INTO notes_for_slot VALUES ('hello');
 SELECT lsn, xid, data FROM pg_logical_slot_get_changes('notes_slot', NULL, NULL, 'include-xids', '0');
-SELECT data FROM pg_logical_slot_get_binary_changes('notes_slot', NULL, NULL, 'format', 'binary');
-SELECT pg_drop_replication_slot('notes_slot') IS NOT NULL;
+SELECT pg_drop_replication_slot('notes_slot');
+DROP TABLE notes_for_slot;
 ```
 
-`pg_logical_slot_peek_changes` does not consume changes. A thin SQL wrapper over a slot function should revoke EXECUTE from PUBLIC in a `.sql` block when only a role should read changes. The [logical example](https://github.com/baskingspot/pguana/tree/main/examples/logical) declares a plugin with `.sql` bootstrap tables, in-backend tests, and a regression suite.
+The plugin above emits text and accepts only `include-xids`. The [full example](https://github.com/baskingspot/pguana/tree/main/examples/logical) also accepts `format=binary` with `pg_logical_slot_get_binary_changes`. `pg_logical_slot_peek_changes` does not consume changes. A thin SQL wrapper over a slot function should revoke EXECUTE from PUBLIC in a `.sql` block when only a role should read changes.
 
 # C API and hooks
 
@@ -771,14 +788,14 @@ fn init() void {
 
 fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
-        // raise an error or handle the statement
+        pguana.err.fail(.raise_exception, "only superusers can truncate", .{});
     }
     args.next();
 }
 
 fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
     if (args.commandType() == .delete and !args.hasWhereClause()) {
-        // raise an error or handle the query
+        pguana.err.fail(.raise_exception, "DELETE requires a WHERE clause", .{});
     }
     args.next();
 }
@@ -838,26 +855,33 @@ In-backend cases live in `pguana.tests` in `src/root.zig`. Each case runs in its
 ```zig
 pub const tests = pguana.tests(.{
     .setup = setupOnce,
-    .postgresql_conf = &.{"shared_preload_libraries = 'myext'"},
     .cases = .{
         pguana.case("greets", testGreet, .{}),
-        pguana.case("rejects empty", testEmpty, .{
+        pguana.case("rejects division by zero", testDivideByZero, .{
             .expect_error = .{
-                .sqlstate = .invalid_parameter_value,
-                .message_contains = "empty",
+                .sqlstate = .division_by_zero,
+                .message_contains = "division by zero",
             },
         }),
     },
 });
 ```
 
-A case is a function returning `!void`. The runner starts an ephemeral PostgreSQL cluster for the test run using the binaries from the selected `pg_config` (`PG_CONFIG` or `-Dpg-config`; 18 or 19), creates the extension, calls `.setup` once when present, and runs each case in its own transaction that is rolled back at the end. The ephemeral cluster lives in a temporary directory with its own port and socket; its log is captured and shown in failure output, and `.postgresql_conf` lines are written into that cluster's configuration. Cases do not see each other's writes; `.setup` runs in its own autocommit statement, so its writes persist for every case. A case calls the extension through SQL with SPI:
+`zig build test` starts a temporary cluster with the selected `pg_config` and installs the extension. The cluster has its own port and socket. For custom server settings, add `.postgresql_conf` to `pguana.tests`, as in [Background workers](#background-workers).
+
+Each case returns `!void`. The runner commits `.setup` once, then rolls back each case. All cases see the setup data but not each other's writes. This example uses the `notes` table from [The manifest](#the-manifest) and the starter's `greet` function:
 
 ```zig
 fn setupOnce() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     _ = try conn.exec("INSERT INTO notes (body) VALUES ($1)", .{"seeded"});
+}
+
+fn testDivideByZero() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.queryOne(i32, "SELECT 1 / 0", .{});
 }
 
 fn testGreet() !void {
@@ -890,13 +914,31 @@ const id = (try conn.execRowsOne(i64, "INSERT INTO notes (body) VALUES ($1) RETU
 const body = (try conn.execRowsOne([]const u8, "SELECT body FROM notes WHERE id = $1", .{id})).?;
 ```
 
-`.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; Zig prints the host test summary first, then the in-backend cases print the `pguana:` summary.
+`.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; check both the Zig test summary and the `pguana:` backend summary.
 
-Regression tests are SQL files in `tests/regress/sql/<name>.sql`, compared against `tests/regress/expected/<name>.out` using `psql` output. The runner creates the extension before it runs each SQL file, so do not put `CREATE EXTENSION` in the file. To add server settings for the regression cluster (for example `shared_preload_libraries = 'myext'`), create `tests/regress/postgresql.conf`; pguana appends its lines to the ephemeral cluster's configuration. `psql` runs with `ON_ERROR_STOP=1`, so an error ends the file: put expected errors last or in their own file. `zig build regress` runs them, `zig build regress -- --add <name>` writes expected output for a new file, `zig build regress -- --auto` refreshes expected output for failing tests and exits 0, and `--filter SUB` selects tests by name. `--add` captures the exact psql output, including any `ERROR:` lines; inspect the file it writes. Error output records the relative `sql/<name>.sql` path and line number from psql, so moving or renaming an error test requires refreshing its expected file. Expected files use psql's default verbosity, which omits the SQLSTATE; add `\set VERBOSITY verbose` at the top of a SQL file if you want SQLSTATE codes in the captured output. With no SQL files under `tests/regress/sql`, `zig build regress` prints a message and exits 0.
+## Regression tests
+
+`zig build regress` compares `psql` output from `tests/regress/sql/<name>.sql` against `tests/regress/expected/<name>.out`. With no SQL files, it prints a message and exits successfully.
+
+```sh
+zig build regress -- --add notes      # record output for a new test
+zig build regress -- --filter notes   # run tests whose names contain notes
+zig build regress -- --auto           # replace expected output for failed tests
+```
+
+Review the output after `--add` or `--auto`. Both can record errors as expected output. The runner creates the extension for you. Put custom server settings in `tests/regress/postgresql.conf`.
+
+`psql` stops at the first error because the runner sets `ON_ERROR_STOP=1`. Put expected errors last or in separate files. The output includes the relative SQL path and line number. For SQLSTATE codes, add `\set VERBOSITY verbose` at the top of the SQL file.
+
+## Benchmarks
 
 Benchmark rows are declared in `.benchmarks` with `pguana.benchmark(name, fn)` and run inside a real backend:
 
 ```zig
+fn add(a: i32, b: i32) i32 {
+    return a + b;
+}
+
 fn benchAdd(b: *pguana.Bench) void {
     var sink: i64 = 0;
     defer b.keepAlive(sink);
@@ -913,7 +955,7 @@ pub const tests = pguana.tests(.{
 });
 ```
 
-`zig build bench` (or `just bench` in this repo) runs the rows and prints Go benchmark lines for `benchstat`; `--filter`, `--count`, and `--benchtime` control the run. A row's loop body runs `b.n` times inside one backend call and `b.keepAlive` keeps the result from being optimized away.
+`zig build bench` prints Go benchmark lines for `benchstat`. For example, `zig build bench -- --filter=AddCall --count=5` runs the row five times. Use `--benchtime` to set the duration. A row's loop body runs `b.n` times inside one backend call and `b.keepAlive` keeps the result from being optimized away.
 
 # Packaging and install
 
