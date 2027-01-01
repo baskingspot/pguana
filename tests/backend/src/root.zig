@@ -12,6 +12,7 @@ pub const extension = pguana.extension(.{
 
 pub const tests = pguana.tests(.{
     .cases = .{
+        pguana.case("function hooks preserve the previous slot", testHookChain, .{}),
         pguana.case("memory contexts match PostgreSQL ownership", testMemoryContext, .{}),
         pguana.case("node lists reject the wrong node tag", testListTag, .{
             .expect_error = .{
@@ -54,5 +55,64 @@ fn testMemoryContext() !void {
 
 fn testListTag() !void {
     const statements = try pguana.parse.raw("SELECT 1");
-    _ = try pguana.List(pguana.nodes.UpdateStmt).init(statements.raw);
+    _ = try pguana.List(pguana.UpdateStmt).init(statements.raw);
+}
+
+const Chain = struct {
+    const c = pguana.c;
+    const params = @typeInfo(pguana.hookFn(c.fmgr_hook_type)).@"fn".param_types;
+    var starts: usize = 0;
+    var ends: usize = 0;
+    var previous_ends: usize = 0;
+
+    fn previous(event: params[0].?, _: params[1].?, slot: params[2].?) callconv(.c) void {
+        if (event == c.FHET_START) slot[0] = 123;
+        if (event == c.FHET_END and slot[0] == 123) previous_ends += 1;
+    }
+
+    fn needs(_: pguana.Oid) bool {
+        return true;
+    }
+
+    fn observe(args: *const pguana.FunctionHookArgs) void {
+        switch (args.event) {
+            .start => {
+                const counter = args.getOrInit(usize, 0) catch |e| pguana.rethrow(e);
+                counter.* += 1;
+                starts += 1;
+            },
+            .end => if (args.state(usize)) |count| {
+                ends += count.*;
+            },
+            else => {},
+        }
+    }
+};
+
+fn testHookChain() !void {
+    const c = pguana.c;
+    const old = c.fmgr_hook;
+    defer c.fmgr_hook = old;
+    c.fmgr_hook = Chain.previous;
+    Chain.starts = 0;
+    Chain.ends = 0;
+    Chain.previous_ends = 0;
+    pguana.hooks.fmgr.set(.{ .needs = Chain.needs, .hook = Chain.observe });
+    defer pguana.hooks.fmgr.remove();
+    const context: pguana.MemoryContext = try .init("hook chain", .{});
+    defer context.deinit();
+    var info = std.mem.zeroes(c.FmgrInfo);
+    info.fn_mcxt = context.raw;
+    var private: c.Datum = 0;
+    for (0..2) |_| {
+        for (0..2) |_| {
+            c.fmgr_hook.?(c.FHET_START, &info, &private);
+            c.fmgr_hook.?(c.FHET_END, &info, &private);
+        }
+        context.reset();
+    }
+    try testing.expectEqual(4, Chain.starts);
+    try testing.expectEqual(4, Chain.previous_ends);
+    // Each context lifetime sees counters 1 then 2, at the same slot address.
+    try testing.expectEqual(6, Chain.ends);
 }

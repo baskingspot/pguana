@@ -7,6 +7,8 @@ const err = @import("err.zig");
 const guard = @import("guard.zig");
 const nodes = @import("nodes.zig");
 
+/// Function-manager hooks for function call instrumentation.
+pub const fmgr = @import("fmgr.zig");
 /// A statement node tag from PostgreSQL's `NodeTag`, for utility hooks.
 /// Non-exhaustive: tags added by a future server still decode.
 pub const UtilityTag = @import("nodes.zig").NodeTag;

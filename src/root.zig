@@ -31,6 +31,8 @@ pub const symbol = ext.symbol;
 pub const hookFn = @import("hook.zig").hookFn;
 pub const hooks = @import("hook.zig");
 pub const Command = hooks.Command;
+pub const FunctionEvent = hooks.fmgr.Event;
+pub const FunctionHookArgs = hooks.fmgr.Args;
 pub const print = @import("cstr.zig").print;
 pub const Security = ext.Security;
 pub const Strict = ext.Strict;
@@ -157,8 +159,11 @@ test {
     _ = @import("wal.zig");
     _ = @import("logical.zig");
     _ = @import("guc.zig");
+
     _ = @import("nodes.zig");
     _ = @import("parse.zig");
     _ = @import("role.zig");
     _ = @import("oid.zig");
+
+    _ = @import("fmgr.zig");
 }

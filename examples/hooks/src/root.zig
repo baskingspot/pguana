@@ -4,12 +4,16 @@ const std = @import("std");
 const testing = std.testing;
 
 const pguana = @import("pguana");
+const fmgr = pguana.hooks.fmgr;
 
 pub const extension = pguana.extension(.{
     .functions = .{
         .hooks_loaded = pguana.function(hooksLoaded, .{
             .volatility = .@"volatile",
         }),
+        .fmgr_counted = pguana.function(fmgrCounted, .{ .args = .{"n"} }),
+        .fmgr_nested = pguana.function(fmgrNested, .{ .args = .{"n"} }),
+        .fmgr_boom = pguana.function(fmgrBoom, .{}),
     },
     .sql = .{
         pguana.sql(
@@ -25,6 +29,7 @@ fn hooksLoaded() bool {
 }
 
 fn init() void {
+    fmgr.set(.{ .needs = fmgrNeeds, .hook = fmgrHook });
     pguana.hooks.process_utility.set(processUtilityHook);
     pguana.hooks.post_parse_analyze.set(postParseAnalyzeHook);
 }
@@ -68,6 +73,103 @@ fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void 
     args.next();
 }
 
+// --- function-manager hook example --------------------------------------
+
+const max_watched = 8;
+const max_events = 64;
+
+const Recorded = struct {
+    event: pguana.FunctionEvent,
+    oid: u32,
+    calls: u64,
+};
+
+const SiteState = struct {
+    calls: u64 = 0,
+};
+
+var watch_buffer: [max_watched]u32 = undefined;
+var watched: std.ArrayList(u32) = .initBuffer(&watch_buffer);
+var event_buffer: [max_events]Recorded = undefined;
+var recorded: std.ArrayList(Recorded) = .initBuffer(&event_buffer);
+var reject_start_oid: u32 = 0;
+var reject_end_oid: u32 = 0;
+var fmgr_target_calls: u64 = 0;
+
+fn fmgrCounted(n: i32) i32 {
+    fmgr_target_calls += 1;
+    return n * 2;
+}
+
+fn fmgrNested(n: i32) !i32 {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const inner = (try conn.execRowsOne(i32, "SELECT fmgr_counted($1)", .{n})) orelse 0;
+    return inner + 1;
+}
+
+fn fmgrBoom() !i32 {
+    return pguana.raise(.division_by_zero, "fmgr target failed", .{
+        .detail = "the target raised before returning",
+    });
+}
+
+fn isWatched(oid: u32) bool {
+    return std.mem.findScalar(u32, watched.items, oid) != null;
+}
+
+fn fmgrNeeds(oid: pguana.Oid) bool {
+    return isWatched(oid.value);
+}
+
+fn recordEvent(event: pguana.FunctionEvent, oid: u32, calls: u64) void {
+    recorded.appendBounded(.{ .event = event, .oid = oid, .calls = calls }) catch return;
+}
+
+fn fmgrHook(args: *const pguana.FunctionHookArgs) void {
+    if (!isWatched(args.oid.value)) return;
+    if (args.event == .start) {
+        const state = args.getOrInit(SiteState, .{}) catch |e| pguana.rethrow(e);
+        state.calls += 1;
+        recordEvent(args.event, args.oid.value, state.calls);
+        if (args.oid.value == reject_start_oid) {
+            reject_start_oid = 0;
+            pguana.fail(.raise_exception, "fmgr start rejected", .{
+                .detail = "the start callback rejected this call",
+            });
+        }
+        return;
+    }
+    const calls = if (args.state(SiteState)) |state| state.calls else 0;
+    recordEvent(args.event, args.oid.value, calls);
+    if (args.event == .end and args.oid.value == reject_end_oid) {
+        reject_end_oid = 0;
+        pguana.fail(.raise_exception, "fmgr end rejected", .{
+            .detail = "the end callback rejected this call",
+        });
+    }
+}
+
+fn watchFunction(conn: *pguana.Conn, signature: []const u8) !pguana.Oid {
+    const oid = try conn.queryOne(
+        pguana.Oid,
+        "SELECT to_regprocedure($1)::oid",
+        .{signature},
+    ) orelse return pguana.raiseFmt(.undefined_function, "no function named {s}", .{signature});
+    if (!isWatched(oid.value)) try watched.appendBounded(oid.value);
+    return oid;
+}
+
+const RunSql = struct {
+    sql: []const u8,
+
+    pub fn call(self: RunSql) !void {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        _ = try conn.queryOne(i32, self.sql, .{});
+    }
+};
+
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
@@ -99,6 +201,14 @@ pub const tests = pguana.tests(.{
                 .message_contains = "final error",
             },
         }),
+        pguana.case("fmgr hook sees start and end", testFmgrStartEnd, .{}),
+        pguana.case("fmgr hook keeps one slot per callsite", testFmgrSlots, .{}),
+        pguana.case("fmgr hook sees nested calls", testFmgrNested, .{}),
+        pguana.case("fmgr hook filters by needs", testFmgrNeedsFilters, .{}),
+        pguana.case("fmgr abort keeps the target error", testFmgrAbortPreservesError, .{}),
+        pguana.case("fmgr start error propagates", testFmgrStartError, .{}),
+        pguana.case("fmgr end error propagates", testFmgrEndError, .{}),
+        pguana.case("fmgr remove stops events", testFmgrRemove, .{}),
     },
 });
 
@@ -240,4 +350,200 @@ fn testTruncate() !void {
     _ = try conn.exec("TRUNCATE hooks_items", .{});
     const remaining = (try conn.execRowsOne(i64, "SELECT count(*) FROM hooks_items", .{})).?;
     try testing.expectEqual(@as(i64, 0), remaining);
+}
+
+fn testFmgrStartEnd() !void {
+    recorded.clearRetainingCapacity();
+    fmgr_target_calls = 0;
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const counted = try watchFunction(&conn, "fmgr_counted(integer)");
+    const value = (try conn.queryOne(i32, "SELECT fmgr_counted(21)", .{})).?;
+    try testing.expectEqual(@as(i32, 42), value);
+    try testing.expectEqual(@as(u64, 1), fmgr_target_calls);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[0].event);
+    try testing.expectEqual(counted.value, recorded.items[0].oid);
+    try testing.expectEqual(@as(u64, 1), recorded.items[0].calls);
+    try testing.expectEqual(pguana.FunctionEvent.end, recorded.items[1].event);
+    try testing.expectEqual(counted.value, recorded.items[1].oid);
+    try testing.expectEqual(@as(u64, 1), recorded.items[1].calls);
+}
+
+fn testFmgrSlots() !void {
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try watchFunction(&conn, "fmgr_counted(integer)");
+    const sum = (try conn.queryOne(
+        i64,
+        "SELECT sum(fmgr_counted(g)) FROM generate_series(1, 3) AS g",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(i64, 12), sum);
+    try testing.expectEqual(@as(usize, 6), recorded.items.len);
+    var index: u32 = 0;
+    while (index < 3) : (index += 1) {
+        const start = recorded.items[index * 2];
+        const end = recorded.items[index * 2 + 1];
+        const expected: u64 = @as(u64, @intCast(index)) + 1;
+        try testing.expectEqual(pguana.FunctionEvent.start, start.event);
+        try testing.expectEqual(pguana.FunctionEvent.end, end.event);
+        try testing.expectEqual(expected, start.calls);
+        try testing.expectEqual(expected, end.calls);
+    }
+
+    recorded.clearRetainingCapacity();
+    const pair = (try conn.queryOne(i32, "SELECT fmgr_counted(1) + fmgr_counted(2)", .{})).?;
+    try testing.expectEqual(@as(i32, 6), pair);
+    try testing.expectEqual(@as(usize, 4), recorded.items.len);
+    try testing.expectEqual(@as(u64, 1), recorded.items[0].calls);
+    try testing.expectEqual(@as(u64, 1), recorded.items[2].calls);
+}
+
+fn testFmgrNested() !void {
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const nested = try watchFunction(&conn, "fmgr_nested(integer)");
+    const counted = try watchFunction(&conn, "fmgr_counted(integer)");
+    const value = (try conn.queryOne(i32, "SELECT fmgr_nested(5)", .{})).?;
+    try testing.expectEqual(@as(i32, 11), value);
+    try testing.expectEqual(@as(usize, 4), recorded.items.len);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[0].event);
+    try testing.expectEqual(nested.value, recorded.items[0].oid);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[1].event);
+    try testing.expectEqual(counted.value, recorded.items[1].oid);
+    try testing.expectEqual(pguana.FunctionEvent.end, recorded.items[2].event);
+    try testing.expectEqual(counted.value, recorded.items[2].oid);
+    try testing.expectEqual(pguana.FunctionEvent.end, recorded.items[3].event);
+    try testing.expectEqual(nested.value, recorded.items[3].oid);
+}
+
+fn testFmgrNeedsFilters() !void {
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const counted = try watchFunction(&conn, "fmgr_counted(integer)");
+    const value = (try conn.queryOne(i32, "SELECT fmgr_nested(4)", .{})).?;
+    try testing.expectEqual(@as(i32, 9), value);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+    try testing.expectEqual(counted.value, recorded.items[0].oid);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[0].event);
+    try testing.expectEqual(pguana.FunctionEvent.end, recorded.items[1].event);
+}
+
+fn testFmgrAbortPreservesError() !void {
+    recorded.clearRetainingCapacity();
+    var boom: pguana.Oid = undefined;
+    {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        boom = try watchFunction(&conn, "fmgr_boom()");
+    }
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(RunSql{ .sql = "SELECT fmgr_boom()" }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    try testing.expectEqualStrings("fmgr target failed", report.message);
+    try testing.expectEqualStrings("the target raised before returning", report.detail);
+    pguana.clearError();
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[0].event);
+    try testing.expectEqual(boom.value, recorded.items[0].oid);
+    try testing.expectEqual(@as(u64, 1), recorded.items[0].calls);
+    try testing.expectEqual(pguana.FunctionEvent.abort, recorded.items[1].event);
+    try testing.expectEqual(boom.value, recorded.items[1].oid);
+    try testing.expectEqual(@as(u64, 1), recorded.items[1].calls);
+
+    // The aborted statement's context reset must clear its bookkeeping.
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try watchFunction(&conn, "fmgr_counted(integer)");
+    const value = (try conn.queryOne(i32, "SELECT fmgr_counted(10)", .{})).?;
+    try testing.expectEqual(@as(i32, 20), value);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+}
+
+fn testFmgrStartError() !void {
+    recorded.clearRetainingCapacity();
+    fmgr_target_calls = 0;
+    var counted: pguana.Oid = undefined;
+    {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        counted = try watchFunction(&conn, "fmgr_counted(integer)");
+    }
+    reject_start_oid = counted.value;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(RunSql{ .sql = "SELECT fmgr_counted(3)" }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .raise_exception);
+    try testing.expectEqualStrings("fmgr start rejected", report.message);
+    try testing.expectEqualStrings("the start callback rejected this call", report.detail);
+    pguana.clearError();
+    try testing.expectEqual(@as(u64, 0), fmgr_target_calls);
+    try testing.expectEqual(@as(usize, 1), recorded.items.len);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[0].event);
+
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const value = (try conn.queryOne(i32, "SELECT fmgr_counted(4)", .{})).?;
+    try testing.expectEqual(@as(i32, 8), value);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+}
+
+fn testFmgrEndError() !void {
+    recorded.clearRetainingCapacity();
+    fmgr_target_calls = 0;
+    var counted: pguana.Oid = undefined;
+    {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        counted = try watchFunction(&conn, "fmgr_counted(integer)");
+    }
+    reject_end_oid = counted.value;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(RunSql{ .sql = "SELECT fmgr_counted(5)" }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .raise_exception);
+    try testing.expectEqualStrings("fmgr end rejected", report.message);
+    try testing.expectEqualStrings("the end callback rejected this call", report.detail);
+    pguana.clearError();
+    try testing.expectEqual(@as(u64, 1), fmgr_target_calls);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+    try testing.expectEqual(pguana.FunctionEvent.start, recorded.items[0].event);
+    try testing.expectEqual(pguana.FunctionEvent.end, recorded.items[1].event);
+
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const value = (try conn.queryOne(i32, "SELECT fmgr_counted(6)", .{})).?;
+    try testing.expectEqual(@as(i32, 12), value);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+}
+
+fn testFmgrRemove() !void {
+    recorded.clearRetainingCapacity();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try watchFunction(&conn, "fmgr_counted(integer)");
+    const before = (try conn.queryOne(i32, "SELECT fmgr_counted(1)", .{})).?;
+    try testing.expectEqual(@as(i32, 2), before);
+    try testing.expectEqual(@as(usize, 2), recorded.items.len);
+
+    fmgr.remove();
+    defer fmgr.set(.{ .needs = fmgrNeeds, .hook = fmgrHook });
+    recorded.clearRetainingCapacity();
+    const after = (try conn.queryOne(i32, "SELECT fmgr_counted(2)", .{})).?;
+    try testing.expectEqual(@as(i32, 4), after);
+    try testing.expectEqual(@as(usize, 0), recorded.items.len);
 }

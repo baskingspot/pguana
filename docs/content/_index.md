@@ -890,6 +890,36 @@ The walk visits the query before its children. It includes subqueries and range 
 
 For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.fail(.raise_exception, "message", .{})` (or `pguana.rethrow(pguana.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.
 
+## Instrument function calls
+
+Postgres calls a function manager hook before and after a function runs. Install the hook from `_PG_init`. This example counts calls at each call site:
+
+```zig
+var tracked: pguana.Oid = .invalid;
+
+fn init() void {
+    pguana.hooks.fmgr.set(.{ .needs = needsHook, .hook = countCall });
+}
+
+fn needsHook(oid: pguana.Oid) bool {
+    return tracked.isValid() and oid.value == tracked.value;
+}
+
+fn countCall(args: *const pguana.FunctionHookArgs) void {
+    if (args.event != .start or !needsHook(args.oid)) return;
+    const calls = args.getOrInit(u64, 0) catch |e| pguana.rethrow(e);
+    calls.* +|= 1;
+}
+```
+
+Set `tracked` to a function OID before Postgres prepares the call. Postgres checks `needs` when it builds call information. Built-in functions bypass the hook. A `SECURITY DEFINER` function or a function with a `SET` clause can reach the hook even when `needs` returns false.
+
+`getOrInit` allocates once in the call site's context. Use the same type with `args.state(T)` on later events. Each call site has separate storage. The previous hook keeps its own private slot.
+
+On success, Postgres sends `.end`. On error, it sends `.abort` while the original error is still active. Do not allocate, panic or raise errors in the abort callback. A second error can replace the first.
+
+Install, replace or remove handlers only between calls. `pguana.hooks.fmgr.remove()` disables the handler. It restores the previous hook if no later hook wraps it.
+
 # Background workers
 
 A background worker registers from `_PG_init`, loaded through `shared_preload_libraries`:
@@ -1087,3 +1117,4 @@ The stripped extension library was 62 kB for Zig, 68 kB for C and 2.23 MB for Ru
 Not implemented:
 
 - Windows support: pguana targets Unix-like systems.
+- Function-manager hooks do not see PostgreSQL's built-in functions, and they also see `SECURITY DEFINER` and `proconfig` calls whose `needs` returned false; filter by `args.oid`. Removing `pguana.hooks.fmgr` while a newer hook is installed over it leaves a pass-through in the chain until the newer hook is removed and `remove` runs again.
