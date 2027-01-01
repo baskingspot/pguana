@@ -19,6 +19,7 @@ const palloc = @import("palloc.zig");
 const types = @import("types.zig");
 
 pub const Oid = types.Oid;
+pub const TypeOid = types.TypeOid;
 
 /// A relation name. `unqualified` resolves through the search path; `qualified`
 /// names an explicit schema. Use `quoted()` to render SQL text.
@@ -266,6 +267,82 @@ pub fn findRelation(name: QualifiedName) err.Error!?Oid {
 pub fn relationOid(name: QualifiedName) err.Error!Oid {
     const range: RangeVar = try .fromName(name);
     return range.oid();
+}
+
+/// Find a function by exact input argument types through PostgreSQL's
+/// `LookupFuncName`. An unqualified name uses the search path; a qualified
+/// name resolves in that explicit schema. Procedures are ignored, and argument
+/// defaults and variadics are not expanded. Returns null when the function or
+/// explicit schema does not exist without setting a pending error. A NUL byte
+/// raises `invalid_text_representation`, an inaccessible explicit schema
+/// raises `insufficient_privilege`, and more than `FUNC_MAX_ARGS` argument
+/// types raises `too_many_arguments`. Temporary name nodes are allocated in
+/// the current memory context.
+pub fn findFunction(name: QualifiedName, arg_types: []const TypeOid) err.Error!?Oid {
+    const raw = try lookupFunction(name, arg_types, true);
+    return oidFromRaw(raw);
+}
+
+/// Resolve a function by exact input argument types through PostgreSQL's
+/// `LookupFuncName`. An unqualified name uses the search path; a qualified
+/// name resolves in that explicit schema. Raises `undefined_function` when the
+/// function does not exist, or `invalid_schema_name` for a missing explicit
+/// schema. A NUL byte raises `invalid_text_representation`, and more than
+/// `FUNC_MAX_ARGS` argument types raises `too_many_arguments`. Temporary name
+/// nodes are allocated in the current memory context.
+pub fn functionOid(name: QualifiedName, arg_types: []const TypeOid) err.Error!Oid {
+    const raw = try lookupFunction(name, arg_types, false);
+    return .{ .value = @intCast(raw) };
+}
+
+fn lookupFunction(
+    name: QualifiedName,
+    arg_types: []const TypeOid,
+    missing_ok: bool,
+) err.Error!c.Oid {
+    if (arg_types.len > c.FUNC_MAX_ARGS) {
+        return err.raiseFmt(
+            .too_many_arguments,
+            "function signature has {d} argument types; PostgreSQL allows at most {d}",
+            .{ arg_types.len, c.FUNC_MAX_ARGS },
+        );
+    }
+    var oids: [c.FUNC_MAX_ARGS]c.Oid = undefined;
+    for (arg_types, 0..) |arg_type, index| oids[index] = @backingInt(arg_type);
+    const names = try nameList(name);
+    const args: ?[*]const c.Oid = if (arg_types.len == 0) null else &oids;
+    return guard.call(c.LookupFuncName, .{
+        names,
+        @intCast(arg_types.len),
+        args,
+        missing_ok,
+    });
+}
+
+fn nameList(name: QualifiedName) err.Error!*c.List {
+    var list: ?*c.List = null;
+    switch (name) {
+        .unqualified => |value| try appendNamePart(&list, value, "function name"),
+        .qualified => |value| {
+            try appendNamePart(&list, value.schema, "schema name");
+            try appendNamePart(&list, value.name, "function name");
+        },
+    }
+    if (list == null) {
+        return err.raise(.internal_error, "PostgreSQL returned no function name list", .{});
+    }
+    return list.?;
+}
+
+fn appendNamePart(list: *?*c.List, part: []const u8, what: []const u8) err.Error!void {
+    const text = try nameZ(part, what);
+    const node = try guard.call(c.makeString, .{text.ptr}) orelse return err.raise(
+        .internal_error,
+        "PostgreSQL returned no String node",
+        .{},
+    );
+    const raw: *anyopaque = @ptrCast(node);
+    list.* = try guard.call(c.lappend, .{ list.*, raw });
 }
 
 fn quoteQualified(qualifier: ?[]const u8, name: []const u8) err.Error![]const u8 {

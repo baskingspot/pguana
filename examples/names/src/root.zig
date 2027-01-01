@@ -107,6 +107,16 @@ fn namesRangeVarOid(sql: []const u8) !?pguana.Oid {
     return range.find();
 }
 
+fn parsedTypeName(sql: []const u8) !pguana.TypeName {
+    const statements = try pguana.parse.raw(sql);
+    const raw_stmt = statements.get(0) orelse return error.MissingStatement;
+    const stmt = raw_stmt.stmt() orelse return error.MissingStatement;
+    const create = stmt.cast(pguana.CreateStmt) orelse return error.ExpectedCreate;
+    const element = (try create.tableElements()).get(0) orelse return error.MissingTypeName;
+    const column = element.cast(pguana.ColumnDef) orelse return error.ExpectedColumn;
+    return column.typeName() orelse return error.MissingTypeName;
+}
+
 fn setup() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
@@ -116,6 +126,16 @@ fn setup() !void {
         "CREATE TABLE names_alpha.events (id integer)",
         "CREATE TABLE names_beta.events (id integer)",
         "CREATE TABLE names_alpha.\"Case Sensitive\" (id integer)",
+        "CREATE SCHEMA \"Names Case\"",
+        "CREATE FUNCTION names_alpha.pick(integer) RETURNS integer " ++
+            "LANGUAGE sql IMMUTABLE AS 'SELECT $1'",
+        "CREATE FUNCTION names_alpha.pick(text) RETURNS text " ++
+            "LANGUAGE sql IMMUTABLE AS 'SELECT $1'",
+        "CREATE FUNCTION names_beta.pick(integer) RETURNS integer " ++
+            "LANGUAGE sql IMMUTABLE AS 'SELECT $1'",
+        "CREATE FUNCTION \"Names Case\".\"Pick Value\"(integer) RETURNS integer " ++
+            "LANGUAGE sql IMMUTABLE AS 'SELECT $1'",
+        "CREATE DOMAIN \"Names Case\".\"Quoted Type\" AS integer",
     };
     for (statements) |statement| _ = try conn.exec(statement, .{});
 }
@@ -162,6 +182,20 @@ pub const tests = pguana.tests(.{
             .expect_error = .{
                 .sqlstate = .invalid_text_representation,
                 .message_contains = "NUL",
+            },
+        }),
+        pguana.case("resolves function overloads and schemas", testFunctionResolution, .{}),
+        pguana.case("resolves parsed type names and quoted names", testTypeResolution, .{}),
+        pguana.case("rejects an unknown function", testMissingFunctionOid, .{
+            .expect_error = .{
+                .sqlstate = .undefined_function,
+                .message_contains = "does not exist",
+            },
+        }),
+        pguana.case("rejects an unknown type", testMissingTypeOid, .{
+            .expect_error = .{
+                .sqlstate = .undefined_object,
+                .message_contains = "does not exist",
             },
         }),
     },
@@ -408,6 +442,93 @@ fn testQuoting() !void {
         .{},
     )).?;
     try testing.expectEqualStrings("\"MixedCase\"", quoted_ident);
+}
+
+fn testFunctionResolution() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("SET LOCAL search_path = names_beta, names_alpha, public", .{});
+    const alpha_int = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'names_alpha.pick(integer)'::regprocedure::oid",
+        .{},
+    )).?;
+    const alpha_text = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'names_alpha.pick(text)'::regprocedure::oid",
+        .{},
+    )).?;
+    const beta_int = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'names_beta.pick(integer)'::regprocedure::oid",
+        .{},
+    )).?;
+    const quoted_oid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT '\"Names Case\".\"Pick Value\"(integer)'::regprocedure::oid",
+        .{},
+    )).?;
+    const unqualified: pguana.QualifiedName = .{ .unqualified = "pick" };
+    const alpha: pguana.QualifiedName = .{
+        .qualified = .{ .schema = "names_alpha", .name = "pick" },
+    };
+    const beta: pguana.QualifiedName = .{
+        .qualified = .{ .schema = "names_beta", .name = "pick" },
+    };
+    const quoted: pguana.QualifiedName = .{
+        .qualified = .{ .schema = "Names Case", .name = "Pick Value" },
+    };
+    const found = try pguana.findFunction(unqualified, &.{.int4});
+    try testing.expectEqual(beta_int.value, found.?.value);
+    try testing.expectEqual(beta_int.value, (try pguana.functionOid(beta, &.{.int4})).value);
+    try testing.expectEqual(alpha_int.value, (try pguana.functionOid(alpha, &.{.int4})).value);
+    try testing.expectEqual(alpha_text.value, (try pguana.functionOid(alpha, &.{.text})).value);
+    try testing.expectEqual(quoted_oid.value, (try pguana.functionOid(quoted, &.{.int4})).value);
+    try testing.expect((try pguana.findFunction(alpha, &.{.int8})) == null);
+    try testing.expect((try pguana.findFunction(unqualified, &.{})) == null);
+    const absent = try pguana.findFunction(
+        .{ .unqualified = "names_missing_function" },
+        &.{},
+    );
+    try testing.expect(absent == null);
+    try testing.expect((try pguana.findFunction(.{
+        .qualified = .{ .schema = "names_missing", .name = "pick" },
+    }, &.{.int4})) == null);
+    try testing.expect(pguana.currentError().sqlstate == null);
+    try testing.expect(!pguana.guard.isPoisoned());
+    const zero = try pguana.findFunction(.{ .unqualified = "current_database" }, &.{});
+    try testing.expect(zero.?.isValid());
+}
+
+fn testTypeResolution() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const quoted_oid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT '\"Names Case\".\"Quoted Type\"'::regtype::oid",
+        .{},
+    )).?;
+    const quoted = try parsedTypeName(
+        "CREATE TABLE names_probe (value \"Names Case\".\"Quoted Type\")",
+    );
+    try testing.expectEqual(quoted_oid.value, (try quoted.typeOid()).toOid().value);
+    const system = try parsedTypeName("CREATE TABLE names_probe (value pg_catalog.int4)");
+    try testing.expectEqual(pguana.TypeOid.int4, try system.typeOid());
+    const plain = try parsedTypeName("CREATE TABLE names_probe (value text)");
+    try testing.expectEqual(pguana.TypeOid.text, (try plain.findTypeOid()).?);
+    const missing = try parsedTypeName("CREATE TABLE names_probe (value names_missing_type)");
+    try testing.expect((try missing.findTypeOid()) == null);
+    try testing.expect(pguana.currentError().sqlstate == null);
+    try testing.expect(!pguana.guard.isPoisoned());
+}
+
+fn testMissingFunctionOid() !void {
+    _ = try pguana.functionOid(.{ .unqualified = "names_missing_function" }, &.{});
+}
+
+fn testMissingTypeOid() !void {
+    const missing = try parsedTypeName("CREATE TABLE names_probe (value names_missing_type)");
+    _ = try missing.typeOid();
 }
 
 fn testMissingNamespaceOid() !void {

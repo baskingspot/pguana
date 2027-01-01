@@ -33,7 +33,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
 - [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
 - [Roles](#roles): read-only current, session, and authenticated identities, role lookup, membership, and SET ROLE state.
-- [Names and relations](#names-and-relations): namespace and relation lookups, the search path, identifier quoting, and typed `RangeVar` views.
+- [Names and relations](#names-and-relations): namespace, relation, function and type lookups, the search path, identifier quoting, and typed `RangeVar` views.
 - [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
@@ -189,7 +189,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements, check `UPDATE`/`DELETE` `WHERE` clauses, and inspect table DDL without `pguana.c`.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
-- [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas and relations, read the search path, quote identifiers, and inspect `RangeVar` nodes.
+- [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas, relations, functions and types, read the search path, quote identifiers, and inspect `RangeVar` nodes.
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
@@ -749,6 +749,16 @@ fn relationOid(schema: ?[]const u8, name: []const u8) !?pguana.Oid {
 `quoteIdentifier` and `QualifiedName.quoted()` use PostgreSQL's own quoting rules and allocate their result in the current memory context. A NUL byte in a name raises `invalid_text_representation`.
 
 `RangeVar` views read raw parse nodes through `node.cast(pguana.RangeVar)` or create one with `RangeVar.fromName`. `find()` and `oid()` resolve without a relation lock; `resolve(lock, missing)` takes a `pguana.LockMode` such as `.access_share` and either raises or returns null for an absent relation. Names from `findNamespaceName`, `namespaceName`, `quoteIdentifier`, and `quoted()` expire when the current memory context resets. A `RangeVar` created by `fromName` and its copied strings live in that context too; a view from a parse node borrows the node.
+
+`findFunction(name, arg_types)` resolves an exact function signature from a `pguana.QualifiedName` and a slice of `pguana.TypeOid` values through PostgreSQL's `LookupFuncName`. `findFunction` returns null when no function matches, while `functionOid` raises `undefined_function`; a missing explicit schema raises `invalid_schema_name` from `functionOid` and returns null from `findFunction`. Argument types must match in order, with no default-argument or variadic expansion, and procedures are ignored. Temporary name nodes live in the current memory context.
+
+```zig
+const signature = [_]pguana.TypeOid{ .int4, .text };
+const target: pguana.QualifiedName = .{ .unqualified = "my_function" };
+const found = try pguana.findFunction(target, &signature);
+```
+
+`TypeName.typeOid()` resolves a parsed `pguana.TypeName` to a `pguana.TypeOid` through PostgreSQL's `LookupTypeNameOid`; `TypeName.findTypeOid()` returns null for an absent type or explicit schema instead of raising. `typeOid()` raises `undefined_object` for a missing type and `invalid_schema_name` for a missing explicit schema. A parsed type name borrows the parse tree that produced it, and, as with `LookupTypeNameOid`, a shell type resolves to its OID.
 
 # WAL inspection
 

@@ -686,7 +686,7 @@ pub const NameParts = struct {
     };
 };
 
-/// A borrowed `TypeName` from a `DefElem` argument.
+/// A borrowed `TypeName` from a parse tree.
 pub const TypeName = struct {
     raw: *c.TypeName,
     pub const node_tag: NodeTag = .type_name;
@@ -694,6 +694,29 @@ pub const TypeName = struct {
     /// The possibly schema-qualified name parts.
     pub fn qualifiedName(self: TypeName) err.Error!NameParts {
         return NameParts.init(@ptrCast(self.raw.names));
+    }
+
+    /// Resolve this parsed type name through PostgreSQL's `LookupTypeNameOid`.
+    /// Returns null when the type or an explicit schema does not exist without
+    /// setting a pending error. A malformed `%TYPE` reference
+    /// still raises. Borrows the parse tree; resolve while it lives.
+    pub fn findTypeOid(self: TypeName) err.Error!?types.TypeOid {
+        const raw = try guard.call(c.LookupTypeNameOid, .{ null, self.raw, true });
+        if (raw == c.InvalidOid) return null;
+        return .fromOid(.{ .value = @intCast(raw) });
+    }
+
+    /// Resolve this parsed type name through PostgreSQL's `LookupTypeNameOid`.
+    /// Raises `undefined_object` when the type does not exist, or
+    /// `invalid_schema_name` for a missing explicit schema. As with
+    /// `LookupTypeNameOid`, a shell type resolves to its OID. Borrows the parse
+    /// tree; resolve while it lives.
+    pub fn typeOid(self: TypeName) err.Error!types.TypeOid {
+        const raw = try guard.call(c.LookupTypeNameOid, .{ null, self.raw, false });
+        if (raw == c.InvalidOid) {
+            return err.raise(.internal_error, "PostgreSQL returned no type OID", .{});
+        }
+        return .fromOid(.{ .value = @intCast(raw) });
     }
 };
 
