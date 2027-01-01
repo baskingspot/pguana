@@ -32,6 +32,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](ht
 - [Why Zig](https://baskingspot.dev/pguana/#why-zig): what we prefer to C and unsafe Rust in a Postgres extension.
 - [The manifest](https://baskingspot.dev/pguana/#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](https://baskingspot.dev/pguana/#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
+- [Memory contexts](https://baskingspot.dev/pguana/#memory-contexts): choose where Zig allocates and when Postgres frees the memory.
 - [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, `pguana.log`, and the exception guard.
 - [SPI and transactions](https://baskingspot.dev/pguana/#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](https://baskingspot.dev/pguana/#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.

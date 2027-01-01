@@ -39,7 +39,7 @@ Types in signatures:
 
 Runtime:
 
-- `pguana.allocator`, `pguana.currentContext()`, `pguana.contextAllocator(ctx)`, `pguana.MemoryContext`
+- `pguana.allocator`, `pguana.MemoryContext.current()`, `ctx.allocator()`
 - `pguana.spi.connect()`, `pguana.spi.Error`, `pguana.param(code, value)`; a connection has `query`, `queryAs`, `exec`, `prepare`, `finish`; rows have `next`, `row`; a row has `get`, `getByName`, `borrow`, `borrowByName`
 - `pguana.err.raise()`, `pguana.err.raiseFmt()`, `pguana.err.current()`, `pguana.err.clear()`, `pguana.Error` (SQLSTATE codes are `pg.sqlstate.SqlState`)
 - `pguana.txn.subtransaction(fn)`
@@ -523,19 +523,15 @@ body without rolling back; catch at the subtransaction boundary.
 
 ```zig
 pub const allocator: std.mem.Allocator;                // CurrentMemoryContext, per call
-pub fn contextAllocator(ctx: pguana.MemoryContext) std.mem.Allocator;
+pub fn allocator(self: MemoryContext) std.mem.Allocator; // pinned
 ```
 
 Both are ordinary `std.mem.Allocator`s over palloc, so `std.ArrayList`,
-`allocator.print`, `std.HashMap` work and everything is freed at statement
-end like any palloc:
+`allocator.print`, `std.HashMap` work and Postgres frees the storage on context reset:
 
 ```zig
-var ctx = try pguana.MemoryContext.create("scratch", .{
-    .parent = pguana.currentContext(),
-    .min_size = 1024,
-});
-defer ctx.delete();
+const ctx: pguana.MemoryContext = try .init("scratch", .{});
+defer ctx.deinit();
 const a = ctx.allocator();
 ```
 
@@ -544,10 +540,8 @@ const a = ctx.allocator();
   `MAXIMUM_ALIGNOF`) and returns null, which becomes `error.OutOfMemory`. It
   rejects sizes over `MaxAllocSize` before calling Postgres, because `palloc`
   raises rather than returning null.
-- `free` calls `pfree`. `resize` returns false. `remap` uses
-  `repalloc_extended` with `NO_OOM`, or returns null so `std` copies and frees.
-- `MemoryContext` also has `reset`, `switchTo` (returns the previous context),
-  `setParent`, and `registerResetCallback`.
+- `free` calls `pfree`. `resize` returns false. `remap` returns null so `std` copies and frees.
+- `MemoryContext` also has `reset`, and `switchTo` (returns the previous context).
 
 Anything PostgreSQL will keep must live in a context that outlives the call.
 `CurrentMemoryContext` is the default for result datums.

@@ -157,22 +157,18 @@ pub const Reader = struct {
                 .{},
             );
         }
-        const context = palloc.createContext("pguana wal reader");
-        const previous = palloc.switchTo(context);
-        const allocated = guard.call(shim.pguana_wal_reader_alloc, .{
-            c.wal_segment_size,
-            options.mode == .wait,
-        }) catch |e| {
-            _ = palloc.switchTo(previous);
-            palloc.deleteContext(context);
-            return e;
+        const context: palloc.MemoryContext = try .init("pguana wal reader", .{});
+        const state, const desc_context = blk: {
+            errdefer context.deinit();
+            const previous = context.switchTo();
+            defer _ = previous.switchTo();
+            const desc: palloc.MemoryContext = try .init("pguana wal description", .{});
+            const reader_state = try guard.call(shim.pguana_wal_reader_alloc, .{
+                c.wal_segment_size,
+                options.mode == .wait,
+            }) orelse return err.raise(.out_of_memory, "cannot allocate a WAL reader", .{});
+            break :blk .{ reader_state, desc };
         };
-        _ = palloc.switchTo(previous);
-        const state = allocated orelse {
-            palloc.deleteContext(context);
-            return err.raise(.out_of_memory, "cannot allocate a WAL reader", .{});
-        };
-        const desc_context = palloc.createChildContext(context, "pguana wal description");
         var reader: Reader = .{
             .state = state,
             .context = context,
@@ -197,7 +193,7 @@ pub const Reader = struct {
         if (comptime runtime_safety) DebugState.removeReader(self.reader_id);
         // ziglint-ignore: Z026 -- cleanup drops XLogReaderFree status; it returns void
         _ = guard.call(shim.pguana_wal_reader_free, .{self.state}) catch {};
-        palloc.deleteContext(self.context);
+        self.context.deinit();
         self.* = undefined;
     }
 
@@ -357,25 +353,24 @@ pub const Record = struct {
     /// Returns an empty slice when the resource manager has no describer.
     pub fn description(self: *const Record, allocator: Allocator) err.Error![]const u8 {
         assertRecordLive(self.token);
-        const previous_context = palloc.currentContext();
         const scratch = self.desc_context;
-        palloc.resetContext(scratch);
-        defer palloc.resetContext(scratch);
-        _ = palloc.switchTo(scratch);
+        scratch.reset();
+        defer scratch.reset();
+        const previous_context = scratch.switchTo();
         var len: c_int = 0;
         const desc = guard.call(shim.pguana_rmgr_desc, .{
             self.state,
             @intCast(self.rmid),
             &len,
         }) catch |e| {
-            _ = palloc.switchTo(previous_context);
+            _ = previous_context.switchTo();
             return e;
         };
         const bytes: []const u8 = if (desc) |p|
             if (len > 0) p[0..@intCast(len)] else &.{}
         else
             &.{};
-        _ = palloc.switchTo(previous_context);
+        _ = previous_context.switchTo();
         return allocator.dupe(u8, bytes);
     }
 };

@@ -27,6 +27,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [Why Zig](#why-zig): what we prefer to C and unsafe Rust in a Postgres extension.
 - [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
+- [Memory contexts](#memory-contexts): choose where Zig allocates and when Postgres frees the memory.
 - [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
 - [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
@@ -398,22 +399,6 @@ fn notes() !pguana.Table(NoteRow) {
 }
 ```
 
-`pguana.allocator` is a `std.mem.Allocator` over the current PostgreSQL memory context, using the NO_OOM palloc paths. Allocations returned from SQL functions live until the context resets; the allocator also supports `free`.
-
-## Memory context checks
-
-Postgres can free a buffer without a call to Zig's `free`. In `Debug` and `ReleaseSafe`, pguana registers a callback with Postgres for each context that holds tracked allocations. When Postgres resets or deletes the context, the callback removes those allocations from the tracker.
-
-For example, suppose you allocate eight bytes in one context and free them through an allocator pinned to another. Postgres can find the original context from the pointer alone, so `pfree` does not need to know which allocator you used. The [pguana test](https://github.com/baskingspot/pguana/blob/main/examples/errors/src/root.zig#L333-L340) expects this error instead:
-
-```text
-pguana: palloc free from wrong memory context
-```
-
-On `free`, pguana also checks for unknown pointers, including double frees and stale pointers after a reset. It checks the length and alignment against the original allocation.
-
-These checks cover allocations and frees through pguana's allocators, not arbitrary C calls or reads through stale pointers. A context reset is normal cleanup, not a leak. The tracker does not report leaks. `ReleaseFast` and `ReleaseSmall` omit the tracker.
-
 ## Custom types
 
 Declare custom types in the manifest's `.types`:
@@ -443,6 +428,72 @@ _ = try conn.exec(
     .{ mood, "hi" },
 );
 ```
+
+# Memory contexts
+
+`pguana.allocator` uses the Postgres context that is current at each allocation. For most SQL functions, that is all you need. For temporary work, create a child context and give its allocator to the code that needs space.
+
+```zig
+const scratch: pguana.MemoryContext = try .init("scratch", .{});
+defer scratch.deinit();
+const gpa = scratch.allocator();
+
+const buf = try gpa.alloc(u8, 4096);
+@memset(buf, 0);
+```
+
+`init` creates a child of the current context. To choose a different parent, pass `.{ .parent = parent }`. Postgres retains the context name, so `init` takes a comptime string.
+
+`scratch.reset()` frees the allocations and deletes any child contexts. You can reuse `gpa` after the reset. `scratch.deinit()` deletes the context itself and invalidates `gpa` too. Delete the context once, before its parent resets or deletes it.
+
+## Pin an allocator
+
+Suppose you need a result to survive `conn.finish()`. Capture the caller's context before you connect to SPI:
+
+```zig
+const caller: pguana.MemoryContext = .current();
+const result = caller.allocator();
+var conn = try pguana.spi.connect();
+defer conn.finish();
+const count = (try conn.queryOne(i64, "SELECT count(*) FROM pg_class", .{})).?;
+return result.print("{d} relations", .{count});
+```
+
+While SPI has its own context active, `result` still allocates in the caller's context. `pguana.allocator` follows the switch to SPI. Both implement `std.mem.Allocator` and return `error.OutOfMemory` on allocation failure.
+
+## Switch contexts
+
+Pass `scratch.allocator()` when a function accepts an allocator. For a Postgres function that uses the current context implicitly, switch for the duration of the call:
+
+```zig
+const previous = scratch.switchTo();
+defer _ = previous.switchTo();
+```
+
+`current()` and `switchTo()` return borrowed handles. Do not call `deinit()` on them. Restore the previous context before you delete `scratch`.
+
+## Memory context checks
+
+Postgres can free a buffer without a call to Zig's `free`. In `Debug` and `ReleaseSafe`, pguana registers a callback with Postgres for each context that holds tracked allocations. When Postgres resets or deletes the context, the callback removes those allocations from the tracker.
+
+For example, suppose you allocate eight bytes in one context and free them through an allocator pinned to another. Postgres can find the original context from the pointer alone, so `pfree` does not need to know which allocator you used. The [backend test](https://github.com/baskingspot/pguana/blob/main/examples/errors/src/root.zig#L364-L370) deliberately mixes up the allocators:
+
+```zig
+const first: pguana.MemoryContext = try .init("pguana first", .{});
+const second: pguana.MemoryContext = try .init("pguana second", .{});
+const buf = try first.allocator().alloc(u8, 8);
+second.allocator().free(buf);
+```
+
+Postgres reports the error to the SQL caller:
+
+```text
+pguana: palloc free from wrong memory context
+```
+
+On `free`, pguana also checks for unknown pointers, including double frees and stale pointers after a reset. It checks the length and alignment against the original allocation.
+
+These checks cover allocations and frees through pguana's allocators, not arbitrary C calls or reads through stale pointers. A context reset is normal cleanup, not a leak. The tracker does not report leaks. `ReleaseFast` and `ReleaseSmall` omit the tracker.
 
 # Errors
 

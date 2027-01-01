@@ -96,11 +96,11 @@ pub const Context = struct {
     }
 
     pub fn memoryContext(self: *const Context) palloc.MemoryContext {
-        return self.raw.context;
+        return .{ .raw = self.raw.context };
     }
 
     pub fn allocator(self: *const Context) Allocator {
-        return palloc.contextAllocator(self.raw.context);
+        return self.memoryContext().allocator();
     }
 
     pub fn prepareWrite(self: *Context, last_write: bool) err.Error!void {
@@ -676,11 +676,11 @@ fn callCallback(
     args: anytype,
 ) R {
     var boundary = err.beginBoundary();
-    palloc.resetContext(scratch);
-    const previous = palloc.switchTo(scratch);
+    scratch.reset();
+    const previous = scratch.switchTo();
     const result = @call(.auto, f, args);
-    _ = palloc.switchTo(previous);
-    palloc.resetContext(scratch);
+    _ = previous.switchTo();
+    scratch.reset();
     if (@typeInfo(@TypeOf(result)) == .error_union) {
         const value = result catch |e| boundary.fail(e);
         boundary.check();
@@ -855,11 +855,13 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             };
             boundary.check();
             assert(!ctx.prepared);
-            const allocator = palloc.contextAllocator(raw.context);
+            const allocator = ctx.allocator();
             const pointer = allocator.create(PluginState) catch |e| err.rethrow(e);
             pointer.* = .{
                 .state = state,
-                .scratch = palloc.createChildContext(raw.context, "pguana logical scratch"),
+                .scratch = palloc.MemoryContext.init("pguana logical scratch", .{
+                    .parent = ctx.memoryContext(),
+                }) catch |e| err.rethrow(e),
             };
             raw.output_plugin_private = pointer;
             if (c_options != null) {

@@ -219,7 +219,7 @@ pub fn Conn(comptime Registry: type) type {
         const Self = @This();
 
         finished: bool,
-        caller_context: c.MemoryContext,
+        caller_context: palloc.MemoryContext,
         cursor_slots: std.ArrayList(*CursorSlot),
         conn_id: ConnToken,
 
@@ -323,7 +323,7 @@ pub fn Conn(comptime Registry: type) type {
             params: anytype,
         ) Error![]T {
             var rows = try self.query(sql, params);
-            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, self.caller_context.allocator());
         }
 
         /// Run a read-write query and copy its rows into a slice of `T`, matching
@@ -336,7 +336,7 @@ pub fn Conn(comptime Registry: type) type {
             params: anytype,
         ) Error![]T {
             var rows = try self.execRows(sql, params);
-            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, self.caller_context.allocator());
         }
 
         /// Open a read-only cursor over a query. Fetch rows in batches with
@@ -370,7 +370,7 @@ pub fn Conn(comptime Registry: type) type {
                 0,
             });
             if (portal == null) return spiStatusError("SPI_cursor_open_with_args", c.SPI_result);
-            const slot_gpa = palloc.contextAllocator(self.caller_context);
+            const slot_gpa = self.caller_context.allocator();
             const portal_opaque: *anyopaque = @ptrCast(portal);
             const raw_name = shim.pguana_portal_name(portal_opaque) orelse
                 return err.raise(.internal_error, "cursor has no portal name", .{});
@@ -427,7 +427,7 @@ pub fn Conn(comptime Registry: type) type {
                 if (n == 0) null else oids[0..].ptr,
             });
             if (plan == null) return spiStatusError("SPI_prepare", c.SPI_result);
-            const arg_oids = palloc.contextAllocator(self.caller_context).dupe(
+            const arg_oids = self.caller_context.allocator().dupe(
                 c.Oid,
                 oids[0..n],
             ) catch |e| {
@@ -455,7 +455,7 @@ pub fn Cursor(comptime Registry: type) type {
         slot: *CursorSlot,
         last_table: ?*c.SPITupleTable,
         closed: bool,
-        caller_context: c.MemoryContext,
+        caller_context: palloc.MemoryContext,
         conn_id: ConnToken,
 
         /// Fetch up to `count` rows forward. A `count` of 0 fetches all remaining
@@ -520,14 +520,14 @@ pub fn Stmt(comptime Registry: type) type {
         freed: bool,
         nargs: usize,
         arg_oids: []c.Oid,
-        caller_context: c.MemoryContext,
+        caller_context: palloc.MemoryContext,
         conn_id: ConnToken,
 
         pub fn free(self: *Self) void {
             if (self.freed) return;
             self.freed = true;
             if (guard.isPoisoned() or guard.cancelPending()) return;
-            palloc.contextAllocator(self.caller_context).free(self.arg_oids);
+            self.caller_context.allocator().free(self.arg_oids);
             if (self.plan == null) return;
             // ziglint-ignore: Z026 -- cleanup drops SPI_freeplan status
             _ = guard.call(c.SPI_freeplan, .{self.plan}) catch {};
@@ -586,14 +586,14 @@ pub fn Stmt(comptime Registry: type) type {
         /// matching struct fields to columns by name.
         pub fn queryAs(self: *const Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.query(params);
-            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, self.caller_context.allocator());
         }
 
         /// Execute the plan read-write and collect the rows into a slice of `T`,
         /// matching struct fields to columns by name.
         pub fn execRowsAs(self: *const Self, comptime T: type, params: anytype) Error![]T {
             var rows = try self.execRows(params);
-            return collectRows(Registry, T, &rows, palloc.contextAllocator(self.caller_context));
+            return collectRows(Registry, T, &rows, self.caller_context.allocator());
         }
 
         fn run(self: *const Self, params: anytype, read_only: bool) Error!c_int {
@@ -659,7 +659,7 @@ pub fn connect() Error!DefaultConn {
 /// and rows that decode custom types. Use `connect()` when only built-in types
 /// are involved.
 pub fn connectWith(comptime Registry: type) Error!Conn(Registry) {
-    const saved_context = c.CurrentMemoryContext;
+    const saved_context: palloc.MemoryContext = .current();
     const status = try guard.call(c.SPI_connect, .{});
     if (status != c.SPI_OK_CONNECT) return spiStatusError("SPI_connect", status);
     return .{
@@ -677,7 +677,7 @@ pub fn Rows(comptime Registry: type) type {
         table: ?*c.SPITupleTable,
         count: usize,
         index: usize,
-        caller_context: c.MemoryContext,
+        caller_context: palloc.MemoryContext,
         conn_id: ConnToken,
         batch: BatchToken,
         row_valid: if (runtime_safety) bool else void,
@@ -715,7 +715,7 @@ pub fn Row(comptime Registry: type) type {
 
         table: ?*c.SPITupleTable,
         index: usize,
-        caller_context: c.MemoryContext,
+        caller_context: palloc.MemoryContext,
         conn_id: ConnToken,
         batch: BatchToken,
 
@@ -830,7 +830,7 @@ fn decodeCopied(
     datum: c.Datum,
     isnull: bool,
     oid: c.Oid,
-    caller_context: c.MemoryContext,
+    caller_context: palloc.MemoryContext,
 ) Error!T {
     const info = @typeInfo(T);
     if (info == .optional) {
@@ -852,8 +852,8 @@ fn decodeCopied(
     if (comptime !needsDatumCopy(T) and T != []u8) {
         return types.decodeDatumWith(T, datum, oid, Registry);
     }
-    const prev = palloc.switchTo(caller_context);
-    defer _ = palloc.switchTo(prev);
+    const prev = caller_context.switchTo();
+    defer _ = prev.switchTo();
     const copied = if (comptime needsDatumCopy(T))
         try guard.call(shim.pguana_datum_copy, .{ datum, oid })
     else
@@ -875,7 +875,7 @@ fn makeRows(
     comptime Registry: type,
     comptime what: []const u8,
     status: c_int,
-    caller_context: c.MemoryContext,
+    caller_context: palloc.MemoryContext,
     conn_id: ConnToken,
     batch: BatchToken,
 ) Error!Rows(Registry) {

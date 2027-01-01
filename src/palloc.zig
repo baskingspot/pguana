@@ -10,26 +10,78 @@ const Allocator = std.mem.Allocator;
 
 const c = @import("pguana_c");
 
+const err = @import("err.zig");
+const guard = @import("guard.zig");
+
 const runtime_safety = @import("builtin").mode.runtimeSafety();
 
-pub const MemoryContext = c.MemoryContext;
+/// A handle to a Postgres memory context. Copies refer to the same context.
+/// Only the owner calls `deinit`, before the parent resets or deletes it.
+pub const MemoryContext = struct {
+    raw: c.MemoryContext,
+
+    pub const Options = struct {
+        /// Defaults to the current context at the time of `init`.
+        parent: ?MemoryContext = null,
+    };
+
+    /// Create an AllocSet child. Postgres retains the name, so it must be static.
+    pub fn init(comptime name: [:0]const u8, options: Options) err.Error!MemoryContext {
+        const parent = options.parent orelse current();
+        return .{ .raw = try guard.call(c.AllocSetContextCreateInternal, .{
+            parent.raw,
+            name.ptr,
+            c.ALLOCSET_DEFAULT_MINSIZE,
+            c.ALLOCSET_DEFAULT_INITSIZE,
+            c.ALLOCSET_DEFAULT_MAXSIZE,
+        }) };
+    }
+
+    /// Borrow the current context. Do not call `deinit` on this handle.
+    pub fn current() MemoryContext {
+        return .{ .raw = c.CurrentMemoryContext };
+    }
+
+    /// Pin allocations to this context even when the current context changes.
+    /// The allocator remains valid across resets, but its allocations do not.
+    pub fn allocator(self: MemoryContext) Allocator {
+        return .{ .ptr = @ptrCast(self.raw), .vtable = &pinned_vtable };
+    }
+
+    /// Free all allocations and delete child contexts. Keep this context for reuse.
+    pub fn reset(self: MemoryContext) void {
+        c.MemoryContextReset(self.raw);
+    }
+
+    /// Make this context current and return the previous, borrowed context.
+    pub fn switchTo(self: MemoryContext) MemoryContext {
+        return .{ .raw = c.MemoryContextSwitchTo(self.raw) };
+    }
+
+    /// Delete this context and its children. Restore the previous context first.
+    pub fn deinit(self: MemoryContext) void {
+        assert(self.raw != null);
+        assert(self.raw != c.CurrentMemoryContext);
+        c.MemoryContextDelete(self.raw);
+    }
+};
 
 const Tracker = if (runtime_safety) struct {
     const Entry = struct {
         len: usize,
         alignment: Alignment,
-        mc: MemoryContext,
+        mc: c.MemoryContext,
     };
 
     const ContextState = struct {
-        mc: MemoryContext,
+        mc: c.MemoryContext,
         cb: c.MemoryContextCallback,
     };
 
     var entries: std.AutoHashMapUnmanaged(usize, Entry) = .empty;
     var contexts: std.AutoHashMapUnmanaged(usize, *ContextState) = .empty;
 
-    fn ensureCallback(mc: MemoryContext) void {
+    fn ensureCallback(mc: c.MemoryContext) void {
         const key = @intFromPtr(mc);
         if (contexts.getPtr(key) != null) return;
         const state = c_allocator.create(ContextState) catch
@@ -49,7 +101,7 @@ const Tracker = if (runtime_safety) struct {
         c.MemoryContextRegisterResetCallback(mc, &state.cb);
     }
 
-    fn record(mc: MemoryContext, ptr: [*]u8, len: usize, alignment: Alignment) void {
+    fn record(mc: c.MemoryContext, ptr: [*]u8, len: usize, alignment: Alignment) void {
         const key = @intFromPtr(ptr);
         if (entries.getPtr(key) != null) @panic("pguana: palloc returned a live pointer");
         ensureCallback(mc);
@@ -61,7 +113,7 @@ const Tracker = if (runtime_safety) struct {
         if (len > 0) @memset(ptr[0..len], 0xaa);
     }
 
-    fn freeChecked(memory: []u8, alignment: Alignment, pinned_mc: ?MemoryContext) void {
+    fn freeChecked(memory: []u8, alignment: Alignment, pinned_mc: ?c.MemoryContext) void {
         if (memory.len == 0) return;
         const key = @intFromPtr(memory.ptr);
         const entry = entries.getPtr(key) orelse
@@ -108,10 +160,6 @@ comptime {
     if (!runtime_safety) assert(@sizeOf(Tracker) == 0);
 }
 
-pub fn currentContext() MemoryContext {
-    return c.CurrentMemoryContext;
-}
-
 /// The `std.mem.Allocator` over `CurrentMemoryContext`.
 ///
 /// Like `std.heap.c_allocator`, this is a singleton with no state of its own:
@@ -120,11 +168,6 @@ pub const allocator: Allocator = .{
     .ptr = undefined,
     .vtable = &current_vtable,
 };
-
-/// A `std.mem.Allocator` pinned to one memory context.
-pub fn contextAllocator(ctx: MemoryContext) Allocator {
-    return .{ .ptr = @ptrCast(ctx), .vtable = &pinned_vtable };
-}
 
 const current_vtable: Allocator.VTable = .{
     .alloc = currentAlloc,
@@ -158,11 +201,11 @@ fn pinnedAlloc(
     ret_addr: usize,
 ) ?[*]u8 {
     _ = ret_addr;
-    const mc: MemoryContext = @ptrCast(@alignCast(ctx));
+    const mc: c.MemoryContext = @ptrCast(@alignCast(ctx));
     return pallocAlloc(mc, len, alignment);
 }
 
-fn pallocAlloc(mc: MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
+fn pallocAlloc(mc: c.MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
     if (len > c.MaxAllocSize) return null;
     const size: usize = if (len == 0) 1 else len;
     const align_bytes = alignment.toByteUnits();
@@ -199,39 +242,9 @@ fn pinnedFree(
 ) void {
     _ = ret_addr;
     if (comptime runtime_safety) {
-        const mc: MemoryContext = @ptrCast(@alignCast(ctx));
+        const mc: c.MemoryContext = @ptrCast(@alignCast(ctx));
         Tracker.freeChecked(memory, alignment, mc);
     } else if (memory.len > 0) {
         c.pfree(@ptrCast(memory.ptr));
     }
-}
-
-/// A child memory context in CurrentMemoryContext's parent chain.
-pub fn createContext(name: [*:0]const u8) MemoryContext {
-    return createChildContext(c.CurrentMemoryContext, name);
-}
-
-/// A child memory context under `parent`.
-pub fn createChildContext(parent: MemoryContext, name: [*:0]const u8) MemoryContext {
-    return c.AllocSetContextCreateInternal(
-        parent,
-        name,
-        c.ALLOCSET_DEFAULT_MINSIZE,
-        c.ALLOCSET_DEFAULT_INITSIZE,
-        c.ALLOCSET_DEFAULT_MAXSIZE,
-    );
-}
-
-pub fn resetContext(ctx: MemoryContext) void {
-    c.MemoryContextReset(ctx);
-}
-
-pub fn deleteContext(ctx: MemoryContext) void {
-    assert(ctx != null);
-    assert(ctx != c.CurrentMemoryContext);
-    c.MemoryContextDelete(ctx);
-}
-
-pub fn switchTo(ctx: MemoryContext) MemoryContext {
-    return c.MemoryContextSwitchTo(ctx);
 }

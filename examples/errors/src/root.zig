@@ -185,6 +185,7 @@ pub const tests = pguana.tests(.{
                 .message_contains = "original survives nested subtransaction",
             },
         }),
+        pguana.case("memory context pins allocations across switches", testMemoryContext, .{}),
         pguana.case("debug rejects a double free", testPallocDoubleFree, .{
             .expect_error = if (runtime_safety) .{
                 .sqlstate = .internal_error,
@@ -306,6 +307,36 @@ fn testParseOk() !void {
     try testing.expectEqual(@as(i32, 1), value);
 }
 
+fn testMemoryContext() !void {
+    const Context = pguana.MemoryContext;
+    const caller: Context = .current();
+    const parent: Context = try .init("pguana parent", .{});
+    defer parent.deinit();
+    const child: Context = try .init("pguana child", .{ .parent = parent });
+    defer child.deinit();
+    // Ask Postgres directly so the test does not depend on the debug tracker.
+    const c = pguana.c;
+    try testing.expect(c.MemoryContextGetParent(parent.raw) == caller.raw);
+    try testing.expect(c.MemoryContextGetParent(child.raw) == parent.raw);
+    const pinned = parent.allocator();
+    const dynamic = pguana.allocator;
+    {
+        const previous = child.switchTo();
+        defer _ = previous.switchTo();
+        try testing.expect(previous.raw == caller.raw);
+        try testing.expect(Context.current().raw == child.raw);
+        const buf = try pinned.alloc(u8, 8);
+        defer pinned.free(buf);
+        const temp = try dynamic.alloc(u8, 8);
+        try testing.expect(c.GetMemoryChunkContext(buf.ptr) == parent.raw);
+        try testing.expect(c.GetMemoryChunkContext(temp.ptr) == child.raw);
+        child.reset();
+    }
+    try testing.expect(Context.current().raw == caller.raw);
+    const bytes = try child.allocator().alloc(u8, 8);
+    child.allocator().free(bytes);
+}
+
 fn testPallocDoubleFree() !void {
     if (comptime !runtime_safety) return;
     const gpa = pguana.allocator;
@@ -323,23 +354,23 @@ fn testPallocWrongLength() !void {
 
 fn testPallocAfterReset() !void {
     if (comptime !runtime_safety) return;
-    const ctx = pguana.palloc.createContext("pguana debug reset test");
-    const gpa = pguana.contextAllocator(ctx);
+    const ctx: pguana.MemoryContext = try .init("pguana debug reset test", .{});
+    const gpa = ctx.allocator();
     const buf = try gpa.alloc(u8, 8);
-    pguana.palloc.resetContext(ctx);
+    ctx.reset();
     gpa.free(buf);
 }
 
 fn testPallocWrongContext() !void {
     if (comptime !runtime_safety) return;
-    const ctx1 = pguana.palloc.createContext("pguana debug pinned test one");
-    const ctx2 = pguana.palloc.createContext("pguana debug pinned test two");
-    const gpa1 = pguana.contextAllocator(ctx1);
-    const buf = try gpa1.alloc(u8, 8);
-    pguana.contextAllocator(ctx2).free(buf);
+    const first: pguana.MemoryContext = try .init("pguana first", .{});
+    const second: pguana.MemoryContext = try .init("pguana second", .{});
+    const buf = try first.allocator().alloc(u8, 8);
+    second.allocator().free(buf);
 }
 
 fn testDeleteCurrentContext() !void {
     if (comptime !runtime_safety) return;
-    pguana.palloc.deleteContext(pguana.palloc.currentContext());
+    const ctx: pguana.MemoryContext = .current();
+    ctx.deinit();
 }

@@ -15,7 +15,7 @@ const shim = @import("shim.zig");
 const runtime_safety = @import("builtin").mode.runtimeSafety();
 
 const Saved = struct {
-    context: c.MemoryContext,
+    context: palloc.MemoryContext,
     owner: c.ResourceOwner,
 };
 
@@ -75,7 +75,7 @@ fn snapshotToken() SnapshotToken {
 /// `err.fail` or a panic do not run Zig defers inside `func`.
 pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
     const saved: Saved = .{
-        .context = c.CurrentMemoryContext,
+        .context = .current(),
         .owner = c.CurrentResourceOwner,
     };
     const was_poisoned = guard.isPoisoned();
@@ -118,7 +118,7 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
 /// `error.PgError`; clear the report with `pguana.err.clear` when it does not
 /// propagate.
 pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
-    const saved_context = c.CurrentMemoryContext;
+    const saved_context: palloc.MemoryContext = .current();
     c.SetCurrentStatementStartTimestamp();
     c.StartTransactionCommand();
     c.PushActiveSnapshot(c.GetTransactionSnapshot());
@@ -127,23 +127,23 @@ pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
             c.PopActiveSnapshot();
             c.AbortCurrentTransaction();
             shim.pguana_clear_all_flags();
-            _ = palloc.switchTo(saved_context);
+            _ = saved_context.switchTo();
             return error.PgError;
         }
         c.PopActiveSnapshot();
         guard.call(c.CommitTransactionCommand, .{}) catch |e| {
             c.AbortCurrentTransaction();
             shim.pguana_clear_all_flags();
-            _ = palloc.switchTo(saved_context);
+            _ = saved_context.switchTo();
             return e;
         };
-        _ = palloc.switchTo(saved_context);
+        _ = saved_context.switchTo();
         return value;
     } else |e| {
         c.PopActiveSnapshot();
         c.AbortCurrentTransaction();
         shim.pguana_clear_all_flags();
-        _ = palloc.switchTo(saved_context);
+        _ = saved_context.switchTo();
         return e;
     }
 }
@@ -226,7 +226,7 @@ fn rollback(saved: Saved) err.Error!void {
 }
 
 fn restore(saved: Saved) void {
-    _ = palloc.switchTo(saved.context);
+    _ = saved.context.switchTo();
     c.CurrentResourceOwner = saved.owner;
 }
 

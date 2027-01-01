@@ -1151,19 +1151,19 @@ fn encodeSrfWith(
         col_oids[i] = shim.pguana_srf_column_type(desc_p, @intCast(i));
     }
     const needs_scratch = comptime srfNeedsScratch(kind, row_type, expands_composite);
-    const previous = palloc.currentContext();
+    const previous: palloc.MemoryContext = .current();
     const scratch: ?palloc.MemoryContext = if (needs_scratch)
-        palloc.createContext("pguana srf row")
+        try palloc.MemoryContext.init("pguana srf row", .{})
     else
         null;
-    defer if (scratch) |ctx| palloc.deleteContext(ctx);
+    defer if (scratch) |ctx| ctx.deinit();
     var rows = value;
     defer rows.deinit();
     while (try rows.next()) |row| {
-        if (needs_scratch) _ = palloc.switchTo(scratch.?);
+        if (needs_scratch) _ = scratch.?.switchTo();
         defer if (needs_scratch) {
-            _ = palloc.switchTo(previous);
-            palloc.resetContext(scratch.?);
+            _ = previous.switchTo();
+            scratch.?.reset();
         };
         var datums: [ncols]c.Datum = undefined;
         var nulls: [ncols]bool = undefined;

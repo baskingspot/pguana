@@ -813,7 +813,7 @@ fn onStartup(
     if (!is_init) try options.rejectUnknown(&.{"include-xids"});
     return .{
         .include_xids = if (is_init) true else try options.getBool("include-xids", true),
-        .scratch = pguana.palloc.createContext("plugin scratch"),
+        .scratch = try .init("plugin scratch", .{ .parent = ctx.memoryContext() }),
     };
 }
 
@@ -833,10 +833,10 @@ fn onChange(
     change: logical.Change,
 ) !void {
     _ = txn;
-    const old = pguana.palloc.switchTo(state.scratch);
+    const old = state.scratch.switchTo();
     defer {
-        _ = pguana.palloc.switchTo(old);
-        pguana.palloc.resetContext(state.scratch);
+        _ = old.switchTo();
+        state.scratch.reset();
     }
     // Format one line into ctx with rel.name(), rel.schemaName(), change.newTuple().
     var out = std.Io.Writer.Allocating.init(pguana.allocator);
