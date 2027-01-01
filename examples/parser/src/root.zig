@@ -39,6 +39,10 @@ pub const extension = pguana.extension(.{
             .args = .{"sql"},
             .volatility = .stable,
         }),
+        .ddl_inventory = pguana.function(ddlInventory, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
         .ddl_target = pguana.function(ddlTarget, .{
             .args = .{"sql"},
             .volatility = .stable,
@@ -500,6 +504,7 @@ const DdlEvent = struct {
     action: ?[]const u8 = null,
     object_type: ?[]const u8 = null,
     target: ?[]const u8 = null,
+    options: ?[]const u8 = null,
     owner: ?[]const u8 = null,
     schema: ?[]const u8 = null,
     version: ?[]const u8 = null,
@@ -513,6 +518,19 @@ fn ddlEvent(sql: []const u8) !pguana.Table(DdlEvent) {
     const stmt = raw.stmt() orelse return .fromSlice(&.{});
     const row = try describeDdlEvent(stmt) orelse return .fromSlice(&.{});
     return .fromSlice(&.{row});
+}
+
+/// Every recognized DDL statement in `sql`, the general inventory view.
+fn ddlInventory(sql: []const u8) !pguana.Table(DdlEvent) {
+    const statements = try pguana.parse.raw(sql);
+    var rows: std.ArrayList(DdlEvent) = .empty;
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const row = try describeDdlEvent(stmt) orelse continue;
+        try rows.append(pguana.allocator, row);
+    }
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
 }
 
 fn describeDdlEvent(stmt: pguana.Node) !?DdlEvent {
@@ -563,12 +581,66 @@ fn describeDdlEvent(stmt: pguana.Node) !?DdlEvent {
             .missing_ok = schema.missingOk(),
         };
     }
+    if (stmt.cast(pguana.AlterFunctionStmt)) |alter| {
+        const object = try alter.object();
+        return .{
+            .statement = "alter_function",
+            .object_type = @tagName(object.kind),
+            .target = try objectText(object),
+            .options = try optionNames(try alter.actions()),
+        };
+    }
+    if (stmt.cast(pguana.DefineStmt)) |define| {
+        const object = try define.object();
+        return .{
+            .statement = defineStatementName(object.kind),
+            .object_type = @tagName(object.kind),
+            .target = try objectText(object),
+            .options = try optionNames(try define.definition()),
+            .if_not_exists = define.ifNotExists(),
+        };
+    }
+    if (stmt.cast(pguana.AlterTsDictionaryStmt)) |dictionary| {
+        const object = try dictionary.object();
+        return .{
+            .statement = "alter_ts_dictionary",
+            .object_type = @tagName(object.kind),
+            .target = try objectText(object),
+            .options = try optionNames(try dictionary.options()),
+        };
+    }
     return null;
 }
 
 fn optionString(options: pguana.StatementOptions, name: []const u8) !?[]const u8 {
     const option = try options.find(name) orelse return null;
     const value = try option.string();
+    return value;
+}
+
+fn defineStatementName(kind: pguana.ObjectType) []const u8 {
+    return switch (kind) {
+        .aggregate => "create_aggregate",
+        .operator => "create_operator",
+        .type => "create_type",
+        .collation => "create_collation",
+        .tsparser => "create_ts_parser",
+        .tsdictionary => "create_ts_dictionary",
+        .tstemplate => "create_ts_template",
+        .tsconfiguration => "create_ts_configuration",
+        else => "define",
+    };
+}
+
+fn optionNames(options: pguana.StatementOptions) !?[]const u8 {
+    if (options.isEmpty()) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var iterator = options.iterator();
+    while (iterator.next()) |option| {
+        if (out.items.len > 0) try out.append(pguana.allocator, ',');
+        try out.appendSlice(pguana.allocator, try option.name());
+    }
+    const value = try out.toOwnedSlice(pguana.allocator);
     return value;
 }
 
@@ -696,6 +768,10 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects CREATE EVENT TRIGGER", testCreateEventTrigger, .{}),
         pguana.case("inspects CREATE RULE", testCreateRule, .{}),
         pguana.case("inspects CREATE STATISTICS", testCreateStatistics, .{}),
+        pguana.case("inspects ALTER FUNCTION targets", testAlterFunctionTarget, .{}),
+        pguana.case("inspects CREATE definitions and kinds", testDefineTargets, .{}),
+        pguana.case("inspects ALTER TEXT SEARCH DICTIONARY", testAlterTsDictionary, .{}),
+        pguana.case("runs the general DDL inventory", testDdlInventory, .{}),
     },
 });
 
@@ -869,6 +945,175 @@ fn testFunctionOptions() !void {
     try testing.expectEqual(true, try functionFlag(window, "window"));
     try testing.expect((try functionOption("SELECT 1", "language")) == null);
     try testing.expect((try functionSupport("CREATE FUNCTION demo() RETURNS integer")) == null);
+}
+
+fn testAlterFunctionTarget() !void {
+    const node = try statement("ALTER FUNCTION public.demo_fn(int4, text) IMMUTABLE STRICT");
+    const alter = node.cast(pguana.AlterFunctionStmt) orelse return error.ExpectedAlterFunction;
+    try testing.expect(alter.objectType() == .function);
+    const object = try alter.object();
+    try testing.expect(object.kind == .function);
+    const routine = switch (object.target) {
+        .routine => |value| value,
+        else => return error.ExpectedRoutine,
+    };
+    try expectNameParts(try routine.name(), &.{ "public", "demo_fn" });
+    const arguments = try routine.arguments();
+    try testing.expectEqual(@as(usize, 2), arguments.len());
+    try expectTypeName(arguments.get(0).?, "int4");
+    try expectTypeName(arguments.get(1).?, "text");
+    try testing.expect(!routine.argumentsUnspecified());
+    const actions = try alter.actions();
+    try testing.expectEqualStrings("immutable", try (try actions.find("volatility")).?.string());
+    try testing.expect(try (try actions.find("strict")).?.boolean());
+
+    const procedure = (try statement("ALTER PROCEDURE public.demo_proc(int4) STABLE"))
+        .cast(pguana.AlterFunctionStmt) orelse return error.ExpectedAlterFunction;
+    try testing.expect(procedure.objectType() == .procedure);
+    const procedure_object = try procedure.object();
+    try testing.expect(procedure_object.kind == .procedure);
+    try expectNameParts(try procedure_object.target.routine.name(), &.{ "public", "demo_proc" });
+
+    const routine_stmt = (try statement("ALTER ROUTINE demo_fn IMMUTABLE"))
+        .cast(pguana.AlterFunctionStmt) orelse return error.ExpectedAlterFunction;
+    try testing.expect(routine_stmt.objectType() == .routine);
+    const routine_object = try routine_stmt.object();
+    try testing.expect(routine_object.kind == .routine);
+    try testing.expect(routine_object.target.routine.argumentsUnspecified());
+    try expectNameParts(try routine_object.target.routine.name(), &.{"demo_fn"});
+    try testing.expect((try routine_object.target.routine.arguments()).isEmpty());
+}
+
+fn testDefineTargets() !void {
+    const aggregate = (try statement(
+        "CREATE AGGREGATE public.demo_agg (BASETYPE = int4, STYPE = int4, SFUNC = int4pl)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(aggregate.objectType() == .aggregate);
+    try expectNameParts(try aggregate.name(), &.{ "public", "demo_agg" });
+    const aggregate_object = try aggregate.object();
+    try testing.expect(aggregate_object.kind == .aggregate);
+    try expectNameParts(aggregate_object.target.name, &.{ "public", "demo_agg" });
+    try testing.expect(aggregate.oldStyle());
+    try testing.expect(!aggregate.ifNotExists());
+    try testing.expect(!aggregate.replace());
+    try testing.expectEqual(@as(usize, 3), (try aggregate.definition()).len());
+
+    const replaced = (try statement(
+        "CREATE OR REPLACE AGGREGATE public.demo_agg (int4) " ++
+            "(SFUNC = int4pl, STYPE = int4)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(replaced.objectType() == .aggregate);
+    try testing.expect(!replaced.oldStyle());
+    try testing.expect(replaced.replace());
+
+    const operator = (try statement(
+        "CREATE OPERATOR public.@@ (LEFTARG = int4, RIGHTARG = int4, FUNCTION = int4pl)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(operator.objectType() == .operator);
+    const operator_object = try operator.object();
+    try testing.expect(operator_object.kind == .operator);
+    try expectNameParts(operator_object.target.name, &.{ "public", "@@" });
+
+    const type_stmt = (try statement(
+        "CREATE TYPE public.mood (INPUT = int4in, OUTPUT = int4out)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(type_stmt.objectType() == .type);
+    try expectNameParts((try type_stmt.object()).target.name, &.{ "public", "mood" });
+
+    const shell = (try statement("CREATE TYPE public.shell"))
+        .cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(shell.objectType() == .type);
+    try expectNameParts(try shell.name(), &.{ "public", "shell" });
+    try testing.expect((try shell.definition()).isEmpty());
+
+    const dictionary = (try statement(
+        "CREATE TEXT SEARCH DICTIONARY public.simple_dict (TEMPLATE = simple)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(dictionary.objectType() == .tsdictionary);
+    const dictionary_object = try dictionary.object();
+    try testing.expect(dictionary_object.kind == .tsdictionary);
+    try expectNameParts(dictionary_object.target.name, &.{ "public", "simple_dict" });
+    const dictionary_options = try dictionary.definition();
+    const template = (try dictionary_options.find("template")) orelse return error.MissingOption;
+    try testing.expectEqualStrings("simple", try template.string());
+
+    const parser_stmt = (try statement(
+        "CREATE TEXT SEARCH PARSER public.demo_parser " ++
+            "(START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, " ++
+            "LEXTYPES = prsd_lextype)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(parser_stmt.objectType() == .tsparser);
+    const template_stmt = (try statement(
+        "CREATE TEXT SEARCH TEMPLATE public.demo_template " ++
+            "(INIT = dsimple_init, LEXIZE = dsimple_lexize)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(template_stmt.objectType() == .tstemplate);
+    const configuration_stmt = (try statement(
+        "CREATE TEXT SEARCH CONFIGURATION public.demo_config (PARSER = pg_catalog.default)",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(configuration_stmt.objectType() == .tsconfiguration);
+    const collation = (try statement(
+        "CREATE COLLATION IF NOT EXISTS public.demo_collation (locale = 'C')",
+    )).cast(pguana.DefineStmt) orelse return error.ExpectedDefine;
+    try testing.expect(collation.objectType() == .collation);
+    try testing.expect(collation.ifNotExists());
+    try expectNameParts(try collation.name(), &.{ "public", "demo_collation" });
+}
+
+fn testAlterTsDictionary() !void {
+    const node = try statement(
+        "ALTER TEXT SEARCH DICTIONARY public.simple_dict " ++
+            "(StopWords = english, Language = 'en')",
+    );
+    const dictionary = node.cast(pguana.AlterTsDictionaryStmt) orelse
+        return error.ExpectedAlterTsDictionary;
+    try expectNameParts(try dictionary.name(), &.{ "public", "simple_dict" });
+    try testing.expect(dictionary.objectType() == .tsdictionary);
+    const object = try dictionary.object();
+    try testing.expect(object.kind == .tsdictionary);
+    try expectNameParts(object.target.name, &.{ "public", "simple_dict" });
+    const options = try dictionary.options();
+    try testing.expectEqual(@as(usize, 2), options.len());
+    const stopwords = (try options.find("stopwords")) orelse return error.MissingOption;
+    try testing.expectEqualStrings("english", try stopwords.string());
+    try testing.expect(stopwords.action() == null);
+    const language = (try options.find("language")) orelse return error.MissingOption;
+    try testing.expectEqualStrings("en", try language.string());
+    try testing.expect(language.location() >= 0);
+
+    const bare = (try statement("ALTER TEXT SEARCH DICTIONARY demo (dummy)"))
+        .cast(pguana.AlterTsDictionaryStmt) orelse return error.ExpectedAlterTsDictionary;
+    const bare_options = try bare.options();
+    try testing.expectEqual(@as(usize, 1), bare_options.len());
+    try testing.expectEqualStrings("dummy", try (bare_options.get(0).?).name());
+    try expectNameParts(try bare.name(), &.{"demo"});
+}
+
+fn testDdlInventory() !void {
+    const sql = "ALTER FUNCTION public.demo_fn(int4) IMMUTABLE; " ++
+        "CREATE AGGREGATE public.demo_agg (BASETYPE = int4, STYPE = int4, SFUNC = int4pl); " ++
+        "CREATE TEXT SEARCH DICTIONARY public.simple_dict (TEMPLATE = simple); " ++
+        "ALTER TEXT SEARCH DICTIONARY public.simple_dict (Language = 'en')";
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rows = try conn.queryAs(DdlEvent, "SELECT * FROM ddl_inventory($1)", .{sql});
+    try testing.expectEqual(@as(usize, 4), rows.len);
+    try testing.expectEqualStrings("alter_function", rows[0].statement);
+    try testing.expectEqualStrings("function", rows[0].object_type.?);
+    try testing.expectEqualStrings("public.demo_fn(int4)", rows[0].target.?);
+    try testing.expectEqualStrings("volatility", rows[0].options.?);
+    try testing.expectEqualStrings("create_aggregate", rows[1].statement);
+    try testing.expectEqualStrings("aggregate", rows[1].object_type.?);
+    try testing.expectEqualStrings("public.demo_agg", rows[1].target.?);
+    try testing.expectEqualStrings("basetype,stype,sfunc", rows[1].options.?);
+    try testing.expectEqualStrings("create_ts_dictionary", rows[2].statement);
+    try testing.expectEqualStrings("tsdictionary", rows[2].object_type.?);
+    try testing.expectEqualStrings("public.simple_dict", rows[2].target.?);
+    try testing.expectEqualStrings("template", rows[2].options.?);
+    try testing.expectEqualStrings("alter_ts_dictionary", rows[3].statement);
+    try testing.expectEqualStrings("tsdictionary", rows[3].object_type.?);
+    try testing.expectEqualStrings("public.simple_dict", rows[3].target.?);
+    try testing.expectEqualStrings("language", rows[3].options.?);
 }
 
 fn testDefElemSemantics() !void {

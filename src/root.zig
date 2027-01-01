@@ -175,6 +175,7 @@ pub const AlterPublicationStmt = nodes.AlterPublicationStmt;
 pub const AlterTableAction = nodes.AlterTableAction;
 pub const AlterTableCmd = nodes.AlterTableCmd;
 pub const AlterTableStmt = nodes.AlterTableStmt;
+pub const AlterTsDictionaryStmt = nodes.AlterTsDictionaryStmt;
 pub const ColumnDef = nodes.ColumnDef;
 pub const Constraint = nodes.Constraint;
 pub const ConstraintKind = nodes.ConstraintKind;

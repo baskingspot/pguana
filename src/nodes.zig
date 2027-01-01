@@ -1359,20 +1359,104 @@ pub const AlterFunctionStmt = struct {
     raw: *c.AlterFunctionStmt,
     pub const node_tag: NodeTag = .alter_function;
 
+    /// The kind of routine altered: `.function`, `.procedure`, or `.routine`.
+    pub fn objectType(self: AlterFunctionStmt) ObjectType {
+        return @fromBackingInt(self.raw.objtype);
+    }
+
+    /// The typed routine reference. Borrows the parse tree.
+    pub fn object(self: AlterFunctionStmt) err.Error!ObjectRef {
+        const raw = self.raw.func orelse return err.raise(
+            .internal_error,
+            "PostgreSQL ALTER FUNCTION has no routine",
+            .{},
+        );
+        return ObjectRef.init(self.raw.objtype, null, @ptrCast(raw));
+    }
+
     /// The option action list (IMMUTABLE, STRICT, COST, SET, ...).
     pub fn actions(self: AlterFunctionStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.actions));
     }
 };
 
-/// A raw CREATE AGGREGATE, OPERATOR or TYPE statement with definition options.
+/// A raw CREATE AGGREGATE, OPERATOR, TYPE, COLLATION or TEXT SEARCH statement
+/// with definition options.
 pub const DefineStmt = struct {
     raw: *c.DefineStmt,
     pub const node_tag: NodeTag = .define;
 
+    /// The kind of object being defined.
+    pub fn objectType(self: DefineStmt) ObjectType {
+        return @fromBackingInt(self.raw.kind);
+    }
+
+    /// The possibly schema-qualified object name. Borrows the parse tree.
+    pub fn name(self: DefineStmt) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.defnames));
+    }
+
+    /// The typed object reference with its name target. Borrows the parse tree.
+    pub fn object(self: DefineStmt) err.Error!ObjectRef {
+        const raw = self.raw.defnames orelse return err.raise(
+            .internal_error,
+            "PostgreSQL definition has no object name",
+            .{},
+        );
+        return ObjectRef.init(self.raw.kind, null, @ptrCast(raw));
+    }
+
+    /// True for the pre-8.2 aggregate definition syntax.
+    pub fn oldStyle(self: DefineStmt) bool {
+        return self.raw.oldstyle;
+    }
+
+    /// True when IF NOT EXISTS was written.
+    pub fn ifNotExists(self: DefineStmt) bool {
+        return self.raw.if_not_exists;
+    }
+
+    /// True when OR REPLACE was written, as for CREATE OR REPLACE AGGREGATE.
+    pub fn replace(self: DefineStmt) bool {
+        return self.raw.replace;
+    }
+
     /// The definition option list, checked as DefElems.
     pub fn definition(self: DefineStmt) err.Error!StatementOptions {
         return StatementOptions.init(@ptrCast(self.raw.definition));
+    }
+};
+
+/// A raw ALTER TEXT SEARCH DICTIONARY statement.
+pub const AlterTsDictionaryStmt = struct {
+    raw: *c.AlterTSDictionaryStmt,
+    pub const node_tag: NodeTag = .alter_ts_dictionary;
+
+    /// The possibly schema-qualified dictionary name. Borrows the parse tree.
+    pub fn name(self: AlterTsDictionaryStmt) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.dictname));
+    }
+
+    /// The kind of object altered, always `.tsdictionary`.
+    pub fn objectType(self: AlterTsDictionaryStmt) ObjectType {
+        _ = self;
+        return .tsdictionary;
+    }
+
+    /// The typed dictionary reference with its name target. Borrows the parse
+    /// tree.
+    pub fn object(self: AlterTsDictionaryStmt) err.Error!ObjectRef {
+        const raw = self.raw.dictname orelse return err.raise(
+            .internal_error,
+            "PostgreSQL ALTER TEXT SEARCH DICTIONARY has no dictionary name",
+            .{},
+        );
+        return ObjectRef.init(c.OBJECT_TSDICTIONARY, null, @ptrCast(raw));
+    }
+
+    /// The dictionary option list, checked as DefElems.
+    pub fn options(self: AlterTsDictionaryStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
     }
 };
 
