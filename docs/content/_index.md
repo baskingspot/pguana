@@ -1056,6 +1056,35 @@ fn publicationTables(sql: []const u8) !void {
 }
 ```
 
+### Event triggers, rules and statistics
+
+`pguana.CreateEventTrigStmt` inspects `CREATE EVENT TRIGGER` parse trees. `name()` returns the trigger name, `eventName()` the event name, `whenClause()` returns the `WHEN` filters as a checked `pguana.StatementOptions` whose `DefElem` arguments are tag lists readable with `qualifiedName()`, and `functionName()` returns the called function as `pguana.NameParts`. The raw parser accepts unknown event names and tags; PostgreSQL validates them when it creates the trigger.
+
+`pguana.RuleStmt` inspects `CREATE [OR REPLACE] RULE` parse trees. `relation()` returns the target `RangeVar`, `name()` the rule name, `event()` a `pguana.Command` (`.select`, `.update`, `.insert`, or `.delete`), `instead()` and `replace()` the clauses, `whereClause()` and `hasWhereClause()` the raw qualification, and `actions()` the raw action statements as `pguana.List(pguana.Node)`. `DO NOTHING` has an empty action list.
+
+`pguana.CreateStatsStmt` inspects `CREATE STATISTICS` parse trees. `name()` returns the possibly schema-qualified object name as `pguana.NameParts` and is empty when the statement omits it. `statTypes()` returns the requested kinds (`ndistinct`, `dependencies`, `mcv`) as `pguana.NameParts`, `expressions()` returns a `pguana.List(pguana.StatsElem)` whose entries have `name()` or `expression()`, and `relations()` returns the `FROM` relations as `pguana.List(pguana.RangeVar)`. `ifNotExists()`, `transformed()`, `comment()`, and `owner()` expose the remaining fields; raw parser statements leave `transformed()` false, `comment()` null, and `owner()` null. All three views borrow the parse tree and do not resolve names or change the tree. The [Parser example](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig) builds `event_triggers(sql)`, `rules(sql)`, and `statistics_objects(sql)` on them.
+
+```zig
+fn eventTriggerTags(sql: []const u8) !?[]const u8 {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return null;
+    const stmt = raw.stmt() orelse return null;
+    const create = stmt.cast(pguana.CreateEventTrigStmt) orelse return null;
+    const when = try create.whenClause();
+    const option = try when.find("tag") orelse return null;
+    const tags = try option.qualifiedName();
+    if (tags.isEmpty()) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var iterator = tags.iterator();
+    while (iterator.next()) |tag| {
+        if (out.items.len > 0) try out.append(pguana.allocator, ',');
+        try out.appendSlice(pguana.allocator, tag);
+    }
+    const value = try out.toOwnedSlice(pguana.allocator);
+    return value;
+}
+```
+
 ## Hooks
 
 Install the common hooks from `_PG_init` with the typed wrappers. Call `args.next()` to forward to the previous hook (or, for `process_utility`, PostgreSQL's `standard_ProcessUtility` when no previous hook exists):

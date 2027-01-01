@@ -12,6 +12,7 @@ All notable changes to pguana are recorded here. The format follows
 ### Added
 - Analyze a copy of an `ALTER COLUMN TYPE` expression with `AlterTableStmt.resolveUsing(index)`.
 - Inspect the initial table lock with `AlterTableStmt.lockMode()` or `IndexStmt.lockMode()`.
+- Inspect `CREATE EVENT TRIGGER`, `CREATE RULE`, and `CREATE STATISTICS` parse trees with `pguana.CreateEventTrigStmt`, `pguana.RuleStmt`, `pguana.CreateStatsStmt`, and `pguana.StatsElem`. Accessors expose event trigger names, event names, `WHEN` filters and function names; rule relations, names, `pguana.Command` events, `INSTEAD` and `OR REPLACE` flags, raw qualifications and action statements; and statistics names, requested kinds, column or expression elements, source relations, `IF NOT EXISTS`, and transform-owned comment, owner, and `transformed()` state without resolving names or changing the parse tree.
 - Inspect transaction and extension script state with `pguana.inTransaction()` and `pguana.currentExtensionOid()`. Advance the command counter with `pguana.advanceCommandCounter()`.
 - Use `args.copyForRewrite()` to change a utility statement without edits to the original plan. `RangeVar.qualify(schema)` preserves explicit schema names.
 

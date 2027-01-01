@@ -11,23 +11,12 @@ const nodes = @import("nodes.zig");
 pub const executor_check_perms = @import("executor.zig");
 /// Function-manager hooks for function call instrumentation.
 pub const fmgr = @import("fmgr.zig");
+/// The statement kind of an analyzed query, for `post_parse_analyze`.
+/// Non-exhaustive: kinds added by a future server still decode.
+pub const Command = nodes.Command;
 /// A statement node tag from PostgreSQL's `NodeTag`, for utility hooks.
 /// Non-exhaustive: tags added by a future server still decode.
 pub const UtilityTag = @import("nodes.zig").NodeTag;
-
-/// The statement kind of an analyzed query, for `post_parse_analyze`.
-/// Non-exhaustive: kinds added by a future server still decode.
-pub const Command = enum(u32) {
-    unknown = c.CMD_UNKNOWN,
-    select = c.CMD_SELECT,
-    update = c.CMD_UPDATE,
-    insert = c.CMD_INSERT,
-    delete = c.CMD_DELETE,
-    merge = c.CMD_MERGE,
-    utility = c.CMD_UTILITY,
-    nothing = c.CMD_NOTHING,
-    _,
-};
 
 /// The non-optional function type behind a hook global's type, for example
 /// `pguana.hookFn(pguana.c.ProcessUtility_hook_type)`.

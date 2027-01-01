@@ -51,6 +51,18 @@ pub const extension = pguana.extension(.{
             .args = .{"sql"},
             .volatility = .stable,
         }),
+        .event_triggers = pguana.function(eventTriggers, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
+        .rules = pguana.function(rules, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
+        .statistics_objects = pguana.function(statisticsObjects, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
     },
 });
 
@@ -340,6 +352,140 @@ fn publicationTargets(sql: []const u8) !pguana.Table(PublicationTargetRow) {
     return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
 }
 
+fn joinedNameParts(parts: pguana.NameParts, separator: u8) !?[]const u8 {
+    if (parts.isEmpty()) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var iterator = parts.iterator();
+    while (iterator.next()) |part| {
+        if (out.items.len > 0) try out.append(pguana.allocator, separator);
+        try out.appendSlice(pguana.allocator, part);
+    }
+    const value = try out.toOwnedSlice(pguana.allocator);
+    return value;
+}
+
+fn optionalQualifiedText(name: pguana.NameParts) !?[]const u8 {
+    if (name.isEmpty()) return null;
+    const value = try qualifiedText(name);
+    return value;
+}
+
+const EventTriggerRow = struct {
+    name: []const u8,
+    event: []const u8,
+    function_name: []const u8,
+    tags: ?[]const u8 = null,
+};
+
+fn eventTriggerTags(create: pguana.CreateEventTrigStmt) !?[]const u8 {
+    const when = try create.whenClause();
+    const option = try when.find("tag") orelse return null;
+    return joinedNameParts(try option.qualifiedName(), ',');
+}
+
+fn eventTriggers(sql: []const u8) !pguana.Table(EventTriggerRow) {
+    const statements = try pguana.parse.raw(sql);
+    var rows: std.ArrayList(EventTriggerRow) = .empty;
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const create = stmt.cast(pguana.CreateEventTrigStmt) orelse continue;
+        try rows.append(pguana.allocator, .{
+            .name = try create.name(),
+            .event = try create.eventName(),
+            .function_name = try qualifiedText(try create.functionName()),
+            .tags = try eventTriggerTags(create),
+        });
+    }
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
+}
+
+const RuleRow = struct {
+    relation: []const u8,
+    name: []const u8,
+    event: []const u8,
+    instead: bool,
+    replace: bool,
+    has_where: bool,
+    action_count: i64,
+};
+
+fn rules(sql: []const u8) !pguana.Table(RuleRow) {
+    const statements = try pguana.parse.raw(sql);
+    var rows: std.ArrayList(RuleRow) = .empty;
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const rule = stmt.cast(pguana.RuleStmt) orelse continue;
+        const action_count: i64 = @intCast((try rule.actions()).len());
+        try rows.append(pguana.allocator, .{
+            .relation = try relationText(try rule.relation()),
+            .name = try rule.name(),
+            .event = @tagName(rule.event()),
+            .instead = rule.instead(),
+            .replace = rule.replace(),
+            .has_where = rule.hasWhereClause(),
+            .action_count = action_count,
+        });
+    }
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
+}
+
+const StatisticsRow = struct {
+    name: ?[]const u8 = null,
+    kinds: ?[]const u8 = null,
+    elements: ?[]const u8 = null,
+    relations: []const u8,
+    if_not_exists: bool,
+};
+
+fn statisticsElements(create: pguana.CreateStatsStmt) !?[]const u8 {
+    var elements = (try create.expressions()).iterator();
+    var out: std.ArrayList(u8) = .empty;
+    while (elements.next()) |element| {
+        if (out.items.len > 0) try out.append(pguana.allocator, ',');
+        if (element.name()) |name| {
+            try out.appendSlice(pguana.allocator, name);
+        } else if (element.expression() != null) {
+            try out.appendSlice(pguana.allocator, "(expression)");
+        } else {
+            try out.appendSlice(pguana.allocator, "(unknown)");
+        }
+    }
+    if (out.items.len == 0) return null;
+    const value = try out.toOwnedSlice(pguana.allocator);
+    return value;
+}
+
+fn statisticsRelations(create: pguana.CreateStatsStmt) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var iterator = (try create.relations()).iterator();
+    while (iterator.next()) |relation| {
+        if (out.items.len > 0) try out.append(pguana.allocator, ',');
+        try out.appendSlice(pguana.allocator, try relationText(relation));
+    }
+    const value = try out.toOwnedSlice(pguana.allocator);
+    return value;
+}
+
+fn statisticsObjects(sql: []const u8) !pguana.Table(StatisticsRow) {
+    const statements = try pguana.parse.raw(sql);
+    var rows: std.ArrayList(StatisticsRow) = .empty;
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const create = stmt.cast(pguana.CreateStatsStmt) orelse continue;
+        try rows.append(pguana.allocator, .{
+            .name = try optionalQualifiedText(try create.name()),
+            .kinds = try joinedNameParts(try create.statTypes(), ','),
+            .elements = try statisticsElements(create),
+            .relations = try statisticsRelations(create),
+            .if_not_exists = create.ifNotExists(),
+        });
+    }
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
+}
+
 fn functionSupport(sql: []const u8) !?[]const u8 {
     const options = try functionOptions(sql) orelse return null;
     const option = try options.find("support") orelse return null;
@@ -547,6 +693,9 @@ pub const tests = pguana.tests(.{
         pguana.case("runs the public table DDL helpers", testDdlHelpers, .{}),
         pguana.case("inspects CREATE PUBLICATION", testCreatePublication, .{}),
         pguana.case("inspects ALTER PUBLICATION", testAlterPublication, .{}),
+        pguana.case("inspects CREATE EVENT TRIGGER", testCreateEventTrigger, .{}),
+        pguana.case("inspects CREATE RULE", testCreateRule, .{}),
+        pguana.case("inspects CREATE STATISTICS", testCreateStatistics, .{}),
     },
 });
 
@@ -1623,6 +1772,125 @@ fn testAlterPublication() !void {
         const excluded = (try except.targets()).get(0) orelse return error.MissingTarget;
         try testing.expect(excluded.table().?.isExcept());
     }
+}
+
+fn testCreateEventTrigger() !void {
+    const sql = "CREATE EVENT TRIGGER audit_ddl ON ddl_command_end " ++
+        "WHEN TAG IN ('CREATE TABLE', 'ALTER TABLE') " ++
+        "EXECUTE FUNCTION app.log_ddl()";
+    const node = try statement(sql);
+    const create = node.cast(pguana.CreateEventTrigStmt) orelse
+        return error.ExpectedEventTrigger;
+    try testing.expectEqualStrings("audit_ddl", try create.name());
+    try testing.expectEqualStrings("ddl_command_end", try create.eventName());
+    try expectNameParts(try create.functionName(), &.{ "app", "log_ddl" });
+    const when = try create.whenClause();
+    try testing.expectEqual(@as(usize, 1), when.len());
+    const tag_filter = when.get(0) orelse return error.MissingFilter;
+    try testing.expectEqualStrings("tag", try tag_filter.name());
+    try expectNameParts(try tag_filter.qualifiedName(), &.{ "CREATE TABLE", "ALTER TABLE" });
+    const plain = (try statement(
+        "CREATE EVENT TRIGGER login_watch ON login EXECUTE PROCEDURE app.watch_login()",
+    )).cast(pguana.CreateEventTrigStmt) orelse return error.ExpectedEventTrigger;
+    try testing.expect((try plain.whenClause()).isEmpty());
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rows = try conn.queryAs(
+        EventTriggerRow,
+        "SELECT * FROM event_triggers($1)",
+        .{sql},
+    );
+    try testing.expectEqual(@as(usize, 1), rows.len);
+    try testing.expectEqualStrings("audit_ddl", rows[0].name);
+    try testing.expectEqualStrings("ddl_command_end", rows[0].event);
+    try testing.expectEqualStrings("app.log_ddl", rows[0].function_name);
+    try testing.expectEqualStrings("CREATE TABLE,ALTER TABLE", rows[0].tags.?);
+}
+
+fn testCreateRule() !void {
+    const sql = "CREATE OR REPLACE RULE log_update AS ON UPDATE TO app.accounts " ++
+        "WHERE NEW.balance <> OLD.balance DO INSTEAD " ++
+        "(UPDATE app.totals SET n = n + 1; NOTIFY app_accounts)";
+    const node = try statement(sql);
+    const rule = node.cast(pguana.RuleStmt) orelse return error.ExpectedRule;
+    try expectRelation(try rule.relation(), "app", "accounts");
+    try testing.expectEqualStrings("log_update", try rule.name());
+    try testing.expect(rule.event() == .update);
+    try testing.expect(rule.hasWhereClause());
+    try testing.expect(rule.whereClause() != null);
+    try testing.expect(rule.instead());
+    try testing.expect(rule.replace());
+    const actions = try rule.actions();
+    try testing.expectEqual(@as(usize, 2), actions.len());
+    const first = actions.get(0) orelse return error.MissingAction;
+    try testing.expect(first.tag() == .update);
+    const second = actions.get(1) orelse return error.MissingAction;
+    try testing.expect(second.tag() == .notify);
+    const plain = (try statement(
+        "CREATE RULE no_delete AS ON DELETE TO app.accounts DO ALSO NOTHING",
+    )).cast(pguana.RuleStmt) orelse return error.ExpectedRule;
+    try testing.expect(plain.event() == .delete);
+    try testing.expect(!plain.hasWhereClause());
+    try testing.expect(plain.whereClause() == null);
+    try testing.expect(!plain.instead());
+    try testing.expect(!plain.replace());
+    try testing.expect((try plain.actions()).isEmpty());
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rows = try conn.queryAs(RuleRow, "SELECT * FROM rules($1)", .{sql});
+    try testing.expectEqual(@as(usize, 1), rows.len);
+    try testing.expectEqualStrings("app.accounts", rows[0].relation);
+    try testing.expectEqualStrings("log_update", rows[0].name);
+    try testing.expectEqualStrings("update", rows[0].event);
+    try testing.expect(rows[0].instead);
+    try testing.expect(rows[0].replace);
+    try testing.expect(rows[0].has_where);
+    try testing.expectEqual(@as(i64, 2), rows[0].action_count);
+}
+
+fn testCreateStatistics() !void {
+    const sql = "CREATE STATISTICS IF NOT EXISTS app.account_stats " ++
+        "(ndistinct, dependencies, mcv) ON id, (lower(label)) FROM app.accounts";
+    const node = try statement(sql);
+    const create = node.cast(pguana.CreateStatsStmt) orelse return error.ExpectedStats;
+    try expectNameParts(try create.name(), &.{ "app", "account_stats" });
+    try testing.expect(create.ifNotExists());
+    try testing.expect(!create.transformed());
+    try testing.expect(create.comment() == null);
+    try testing.expect(create.owner() == null);
+    try expectNameParts(
+        try create.statTypes(),
+        &.{ "ndistinct", "dependencies", "mcv" },
+    );
+    const elements = try create.expressions();
+    try testing.expectEqual(@as(usize, 2), elements.len());
+    const column = elements.get(0) orelse return error.MissingElement;
+    try testing.expectEqualStrings("id", column.name().?);
+    try testing.expect(column.expression() == null);
+    const expression = elements.get(1) orelse return error.MissingElement;
+    try testing.expect(expression.name() == null);
+    try testing.expect(expression.expression() != null);
+    const relations = try create.relations();
+    try testing.expectEqual(@as(usize, 1), relations.len());
+    try expectRelation(relations.get(0).?, "app", "accounts");
+    const anon = (try statement("CREATE STATISTICS ON id, label FROM app.accounts"))
+        .cast(pguana.CreateStatsStmt) orelse return error.ExpectedStats;
+    try testing.expect((try anon.name()).isEmpty());
+    try testing.expect((try anon.statTypes()).isEmpty());
+    try testing.expect(!anon.ifNotExists());
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rows = try conn.queryAs(
+        StatisticsRow,
+        "SELECT * FROM statistics_objects($1)",
+        .{sql},
+    );
+    try testing.expectEqual(@as(usize, 1), rows.len);
+    try testing.expectEqualStrings("app.account_stats", rows[0].name.?);
+    try testing.expectEqualStrings("ndistinct,dependencies,mcv", rows[0].kinds.?);
+    try testing.expectEqualStrings("id,(expression)", rows[0].elements.?);
+    try testing.expectEqualStrings("app.accounts", rows[0].relations);
+    try testing.expect(rows[0].if_not_exists);
 }
 
 fn testDdlHelpers() !void {

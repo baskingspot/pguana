@@ -86,6 +86,7 @@ pub const NodeTag = enum(u32) {
     object_with_args = c.T_ObjectWithArgs,
     type_name = c.T_TypeName,
     role_spec = c.T_RoleSpec,
+    stats_elem = c.T_StatsElem,
     range_table_entry = c.T_RangeTblEntry,
     range_table_permission_info = c.T_RTEPermissionInfo,
     range_var = c.T_RangeVar,
@@ -212,6 +213,20 @@ pub const NodeTag = enum(u32) {
     variable_set = c.T_VariableSetStmt,
     variable_show = c.T_VariableShowStmt,
     view = c.T_ViewStmt,
+    _,
+};
+
+/// The command type of an analyzed query or a raw `CREATE RULE` event.
+/// Non-exhaustive: kinds added by a future server still decode.
+pub const Command = enum(u32) {
+    unknown = c.CMD_UNKNOWN,
+    select = c.CMD_SELECT,
+    update = c.CMD_UPDATE,
+    insert = c.CMD_INSERT,
+    delete = c.CMD_DELETE,
+    merge = c.CMD_MERGE,
+    utility = c.CMD_UTILITY,
+    nothing = c.CMD_NOTHING,
     _,
 };
 
@@ -2379,5 +2394,165 @@ pub const AlterPublicationStmt = struct {
     pub fn forAllSequences(self: AlterPublicationStmt) bool {
         if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
         return false;
+    }
+};
+
+/// A raw `CREATE EVENT TRIGGER` statement. Filters and function names borrow
+/// the parse tree; no catalog lookup or parse analysis runs.
+pub const CreateEventTrigStmt = struct {
+    raw: *c.CreateEventTrigStmt,
+    pub const node_tag: NodeTag = .create_event_trig;
+
+    /// The event trigger name. Borrows the parse tree.
+    pub fn name(self: CreateEventTrigStmt) err.Error![]const u8 {
+        return requiredText(
+            self.raw.trigname,
+            "PostgreSQL CREATE EVENT TRIGGER has no name",
+        );
+    }
+
+    /// The event name (`ddl_command_start`, `ddl_command_end`, `sql_drop`,
+    /// `table_rewrite`, or `login`). The raw parser does not validate it.
+    pub fn eventName(self: CreateEventTrigStmt) err.Error![]const u8 {
+        return requiredText(
+            self.raw.eventname,
+            "PostgreSQL CREATE EVENT TRIGGER has no event name",
+        );
+    }
+
+    /// The `WHEN` filters, checked as `DefElem` nodes. Each filter argument is
+    /// a list of strings; use `DefElem.qualifiedName()` to read the values.
+    /// Empty when no `WHEN` clause was written. Borrows the parse tree.
+    pub fn whenClause(self: CreateEventTrigStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.whenclause));
+    }
+
+    /// The function name parts from `EXECUTE FUNCTION` or `EXECUTE PROCEDURE`.
+    /// Borrows the parse tree.
+    pub fn functionName(self: CreateEventTrigStmt) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.funcname));
+    }
+};
+
+/// A raw `CREATE [OR REPLACE] RULE` statement. The relation, qualification
+/// and action statements borrow the parse tree; no analysis or execution
+/// runs.
+pub const RuleStmt = struct {
+    raw: *c.RuleStmt,
+    pub const node_tag: NodeTag = .rule;
+
+    /// The relation the rule applies to. Borrows the parse tree.
+    pub fn relation(self: RuleStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+
+    /// The rule name. Borrows the parse tree.
+    pub fn name(self: RuleStmt) err.Error![]const u8 {
+        return requiredText(self.raw.rulename, "PostgreSQL CREATE RULE has no name");
+    }
+
+    /// The raw `WHERE` qualification, or null. Not analyzed.
+    pub fn whereClause(self: RuleStmt) ?Node {
+        return Node.fromC(self.raw.whereClause);
+    }
+
+    /// True when the rule has a `WHERE` qualification.
+    pub fn hasWhereClause(self: RuleStmt) bool {
+        return self.raw.whereClause != null;
+    }
+
+    /// The rule event: `ON SELECT`, `ON UPDATE`, `ON DELETE` or `ON INSERT`.
+    pub fn event(self: RuleStmt) Command {
+        return @fromBackingInt(self.raw.event);
+    }
+
+    /// True for `DO INSTEAD`; false for `DO` and `DO ALSO`.
+    pub fn instead(self: RuleStmt) bool {
+        return self.raw.instead;
+    }
+
+    /// The raw action statements in source order. `DO NOTHING` has an empty
+    /// list. Cast entries with `Node.cast`. Borrows the parse tree.
+    pub fn actions(self: RuleStmt) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.actions));
+    }
+
+    /// True for `CREATE OR REPLACE RULE`.
+    pub fn replace(self: RuleStmt) bool {
+        return self.raw.replace;
+    }
+};
+
+/// A raw statistics element from `CREATE STATISTICS ... ON`. It names either
+/// a column or an expression; the raw parser sets exactly one.
+pub const StatsElem = struct {
+    raw: *c.StatsElem,
+    pub const node_tag: NodeTag = .stats_elem;
+
+    /// The referenced column name, or null when the element is an expression.
+    /// Borrows the parse tree.
+    pub fn name(self: StatsElem) ?[]const u8 {
+        return spanText(self.raw.name);
+    }
+
+    /// The raw expression, or null when the element is a plain column.
+    pub fn expression(self: StatsElem) ?Node {
+        return Node.fromC(self.raw.expr);
+    }
+};
+
+/// A raw `CREATE STATISTICS` statement. Names, elements and relations borrow
+/// the parse tree; no catalog lookup or parse analysis runs.
+pub const CreateStatsStmt = struct {
+    raw: *c.CreateStatsStmt,
+    pub const node_tag: NodeTag = .create_stats;
+
+    /// The possibly schema-qualified statistics object name. Empty when the
+    /// statement omitted it; PostgreSQL generates a name at execution.
+    pub fn name(self: CreateStatsStmt) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.defnames));
+    }
+
+    /// The requested statistics kinds (`ndistinct`, `dependencies`, `mcv`)
+    /// as written. Empty when PostgreSQL chooses the defaults. Borrows the
+    /// parse tree.
+    pub fn statTypes(self: CreateStatsStmt) err.Error!NameParts {
+        return NameParts.init(@ptrCast(self.raw.stat_types));
+    }
+
+    /// The statistics elements from `ON`, each a column name or expression.
+    /// Borrows the parse tree.
+    pub fn expressions(self: CreateStatsStmt) err.Error!List(StatsElem) {
+        return List(StatsElem).init(@ptrCast(self.raw.exprs));
+    }
+
+    /// The relations from `FROM`, checked as `RangeVar` nodes. Borrows the
+    /// parse tree.
+    pub fn relations(self: CreateStatsStmt) err.Error!List(RangeVar) {
+        return List(RangeVar).init(@ptrCast(self.raw.relations));
+    }
+
+    /// The comment assigned by an internal statistics clone, or null. The raw
+    /// parser leaves it null.
+    pub fn comment(self: CreateStatsStmt) ?[]const u8 {
+        return spanText(self.raw.stxcomment);
+    }
+
+    /// True for `IF NOT EXISTS`.
+    pub fn ifNotExists(self: CreateStatsStmt) bool {
+        return self.raw.if_not_exists;
+    }
+
+    /// True when `transformStatsStmt` already ran on this node. Raw parser
+    /// statements report false.
+    pub fn transformed(self: CreateStatsStmt) bool {
+        return self.raw.transformed;
+    }
+
+    /// The owner OID assigned by `transformStatsStmt`, or null when the
+    /// statement uses the current user.
+    pub fn owner(self: CreateStatsStmt) ?types.Oid {
+        if (self.raw.owner == c.InvalidOid) return null;
+        return .{ .value = self.raw.owner };
     }
 };
