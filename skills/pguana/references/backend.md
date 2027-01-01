@@ -20,6 +20,10 @@ Use `row.get` for a copy in the pre-connect context. A `row.borrow` result expir
 
 Use `try pguana.lookupSysCache(.type_oid, .{oid})` for a single type. Unwrap the optional into a mutable tuple and `defer tuple.release()`. Pass `pguana.Oid`, not `u32`. For a catalog scan, close the scan before the relation. A row expires on the next `scan.next()` or `scan.close()`.
 
+Use `pguana.ObjectAddress` for dependencies. `dependencies(address)` lists what the object needs. `dependents(address)` lists what needs it. Use `extensionMembers(oid)` for membership. An automatic dependency does not imply membership.
+
+Use `pguana.currentExtensionOid()` to identify an active install or update script. A utility statement alone does not identify the script.
+
 ## Allocation lifetime
 
 Use `pguana.allocator` for backend allocations. Never use `std.heap.c_allocator` or a separate heap in extension code. Pass the allocator to Zig helpers. Use `std.testing.allocator` only in host tests.
@@ -41,7 +45,7 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 
 - Use `pguana.Oid` for object identity. Different catalogs can use the same number. Compare type IDs with `pguana.TypeOid` names such as `.int4`. Convert a type ID to `Oid` with `toOid()`.
 - Use `pguana.role.findByName` or `findByOid` for an optional lookup. Use `oidFromName` or `nameFromOid` when absence must raise SQLSTATE `42704`. Distinguish the effective user from the session user.
-- Read an existing setting with `try pguana.guc.get(i32, "work_mem")`. For temporary changes, use `var scope: pguana.GucScope = .init(); defer scope.end();`. This restores all changes at that level.
+- Read an existing setting with `try pguana.guc.get(i32, "work_mem")`. For temporary changes, use `var scope: pguana.GucScope = .init(); defer scope.end();`. This restores all changes at that level. To retain ordinary SQL changes, call `try scope.finish()` on success.
 
 ## Hooks
 

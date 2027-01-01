@@ -34,6 +34,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
 - [Roles](#roles): read-only current, session, and authenticated identities, role lookup, membership, and SET ROLE state.
 - [Names and relations](#names-and-relations): namespace, relation, function and type lookups, the search path, identifier quoting, and typed `RangeVar` views.
+- [Objects and extensions](#objects-and-extensions): object addresses, extension membership and dependencies.
 - [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
@@ -190,6 +191,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
 - [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas, relations, functions and types, read the search path, quote identifiers, and inspect `RangeVar` nodes.
+- [Objects](https://github.com/baskingspot/pguana/blob/main/examples/objects/src/root.zig): inspect object addresses, extension members, and views that depend on a table.
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
@@ -763,6 +765,19 @@ const found = try pguana.findFunction(target, &signature);
 ```
 
 `TypeName.typeOid()` resolves a parsed `pguana.TypeName` to a `pguana.TypeOid` through PostgreSQL's `LookupTypeNameOid`; `TypeName.findTypeOid()` returns null for an absent type or explicit schema instead of raising. `typeOid()` raises `undefined_object` for a missing type and `invalid_schema_name` for a missing explicit schema. A parsed type name borrows the parse tree that produced it, and, as with `LookupTypeNameOid`, a shell type resolves to its OID.
+
+# Objects and extensions
+
+`pguana.ObjectAddress` identifies a PostgreSQL catalog object by catalog class, object OID, and optional subobject number. Construct addresses with `.relation(oid)`, `.function(oid)`, `.extension(oid)`, `.rewriteRule(oid)`, or `.at(.function, oid)` using `pguana.ObjectClass`. `.class()` returns the catalog class, and `.extensionOid()` returns the owning extension OID or null.
+
+```zig
+const address: pguana.ObjectAddress = .function(func_oid);
+const ext_oid = (try address.extensionOid()) orelse return null;
+```
+
+`pguana.findExtension(name)` returns the extension OID or null without a pending error. `pguana.extensionOid(name)` raises `undefined_object` for a missing name. `pguana.extensions()` lists every row of `pg_extension`, and `pguana.extensionInfo(oid)` returns one row or null. `pguana.Extension` exposes `oid`, `name`, `version`, `owner`, `schema`, and `relocatable`. `pguana.extensionMembers(ext_oid)` returns the addresses recorded in `pg_depend` with extension dependency records. Auto-extension records (`'x'`) are dependencies, not membership, and are not included.
+
+`pguana.dependencies(address)` returns rows where `address` is the dependent object. `pguana.dependents(address)` returns rows where it is the referenced object. Each `pguana.Dependency` carries `kind`, `dependent`, and `referenced`; `kind` is a `pguana.DependencyKind`. When `object_sub_id` is 0, the query matches the object and its subobjects, so a table address includes dependencies on its columns; a positive subobject number matches exactly. `pguana.extensionOf(address)` returns the owning extension OID or null. Results and copied names are allocated in the current memory context and remain valid after the catalog scan or syscache closes. The functions also live under `pguana.objects`. [The objects example](https://github.com/baskingspot/pguana/tree/main/examples/objects) lists extension members and views that depend on a table.
 
 # WAL inspection
 

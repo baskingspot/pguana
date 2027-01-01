@@ -82,6 +82,22 @@ pub const Uuid = types.Uuid;
 pub const Xid = types.Xid;
 pub const sqlType = types.sqlType;
 
+// Objects, extensions, and dependencies.
+pub const objects = @import("objects.zig");
+pub const ObjectAddress = objects.ObjectAddress;
+pub const ObjectClass = objects.ObjectClass;
+pub const Dependency = objects.Dependency;
+pub const DependencyKind = objects.DependencyKind;
+pub const Extension = objects.Extension;
+pub const findExtension = objects.findExtension;
+pub const extensionOid = objects.extensionOid;
+pub const extensions = objects.extensions;
+pub const extensionInfo = objects.extensionInfo;
+pub const extensionMembers = objects.extensionMembers;
+pub const dependencies = objects.dependencies;
+pub const dependents = objects.dependents;
+pub const extensionOf = objects.extensionOf;
+
 // Runtime.
 pub const bgworker = @import("bgworker.zig");
 pub const guc = @import("guc.zig");
@@ -263,4 +279,5 @@ test {
     _ = @import("fmgr.zig");
     _ = @import("executor.zig");
     _ = @import("catalog.zig");
+    _ = @import("objects.zig");
 }
