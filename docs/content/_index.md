@@ -613,6 +613,8 @@ while (try scan.next()) |tuple| {
 
 `Relation.kind()` returns a `pguana.RelationKind`. `owner()` and `namespaceOid()` return OIDs. `viewOptions()` returns null for a table or materialized view. For a view, it returns the `security_invoker` and `security_barrier` flags. Both default to false.
 
+`try pguana.inheritanceChildren(parent, .access_share, .snapshot)` lists direct child OIDs for inheritance and partition trees. The list lives in the current memory context. Postgres retains child locks until transaction end. With `.none`, a child can disappear before you open it. `.snapshot` respects pending detaches visible to the active snapshot. `.include_detaching` includes those partitions until the catalog row disappears.
+
 Look up a system cache by its typed `pguana.SysCache` entry and typed keys:
 
 ```zig

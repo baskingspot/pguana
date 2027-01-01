@@ -11,6 +11,7 @@ const cstr = @import("cstr.zig");
 const custom = @import("custom.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
+const List = @import("nodes.zig").List;
 const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
@@ -566,4 +567,22 @@ test "syscache signatures reject mismatches" {
         .amopopid,
         @TypeOf(.{ @as(Oid, undefined), @as(Oid, undefined), @as(Oid, undefined) }),
     ));
+}
+
+/// Whether a pending partition detach follows the active snapshot or the
+/// catalog row. Both modes include ordinary inheritance children.
+pub const InheritanceVisibility = enum { snapshot, include_detaching };
+
+/// Return direct child OIDs in the current memory context, not descendants.
+/// PostgreSQL retains child locks until transaction end. With .none, a
+/// concurrent drop can remove a child before you open it.
+pub fn inheritanceChildren(
+    parent: types.Oid,
+    lock: LockMode,
+    visibility: InheritanceVisibility,
+) err.Error!List(types.Oid) {
+    const raw = try guard.call(c.find_inheritance_children_extended, .{
+        parent.value, visibility == .snapshot, @backingInt(lock), null, null,
+    });
+    return List(types.Oid).init(raw);
 }

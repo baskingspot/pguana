@@ -38,6 +38,8 @@ pub const ObjectClass = enum(c.Oid) {
     event_trigger = c.EventTriggerRelationId,
     collation = c.CollationRelationId,
     operator = c.OperatorRelationId,
+    operator_class = c.OperatorClassRelationId,
+    operator_family = c.OperatorFamilyRelationId,
     text_search_config = c.TSConfigRelationId,
     text_search_dictionary = c.TSDictionaryRelationId,
     _,

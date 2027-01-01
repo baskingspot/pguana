@@ -111,6 +111,7 @@ fn typeByNameExists(type_name: []const u8, namespace_oid: pguana.Oid) !bool {
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("opens and closes a relation", testRelationName, .{}),
+        pguana.case("lists only direct children and partitions", testInheritance, .{}),
         pguana.case("distinguishes view options from table options", testViews, .{}),
         pguana.case("scans a catalog relation", testCatalogScan, .{}),
         pguana.case("uses an indexed catalog scan", testIndexedCatalogScan, .{}),
@@ -261,4 +262,26 @@ fn testTypeByNameExists() !void {
 
 fn testNameNul() !void {
     _ = try typeByNameExists("int4\x00extra", try pguana.namespaceOid("pg_catalog"));
+}
+
+fn testInheritance() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE parent (id int)", .{});
+    _ = try conn.exec("CREATE TEMP TABLE child () INHERITS (parent)", .{});
+    _ = try conn.exec("CREATE TEMP TABLE grandchild () INHERITS (child)", .{});
+    const parent = try pguana.relationOid(.{ .unqualified = "parent" });
+    const child = try pguana.relationOid(.{ .unqualified = "child" });
+    const children = try pguana.inheritanceChildren(parent, .access_share, .snapshot);
+    try testing.expectEqual(1, children.len());
+    try testing.expectEqual(child, children.get(0).?);
+    _ = try conn.exec("CREATE TEMP TABLE events (id int) PARTITION BY LIST (id)", .{});
+    _ = try conn.exec("CREATE TEMP TABLE current_events PARTITION OF events DEFAULT", .{});
+    const events = try pguana.relationOid(.{ .unqualified = "events" });
+    const current = try pguana.relationOid(.{ .unqualified = "current_events" });
+    const partitions = try pguana.inheritanceChildren(events, .access_share, .include_detaching);
+    try testing.expectEqual(1, partitions.len());
+    try testing.expectEqual(current, partitions.get(0).?);
+    const empty = try pguana.inheritanceChildren(current, .none, .snapshot);
+    try testing.expect(empty.isEmpty());
 }

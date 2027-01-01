@@ -75,6 +75,7 @@
 #include "commands/defrem.h"
 #include "commands/tablecmds.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/dependency.h"
 #include "replication/logical.h"
 #include "replication/output_plugin.h"

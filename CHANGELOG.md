@@ -10,6 +10,7 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- List direct inheritance children and partitions with `pguana.inheritanceChildren`.
 - Lock an object by address with `ObjectAddress.lock(mode)`. The lock lasts until transaction end.
 - Parse quoted identifiers with `NameParts.parse`. Resolve text search configurations, dictionaries and collations with `findTextSearchConfig`, `findTextSearchDictionary` and `findCollation`. `currentTextSearchConfig()` returns the default configuration OID or null.
 - Invalidate saved plans and cached expressions in the current backend with `pguana.discardPlans()`.
