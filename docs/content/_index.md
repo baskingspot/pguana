@@ -603,6 +603,8 @@ while (try scan.next()) |tuple| {
 
 `pguana.Relation.open(oid, lock_mode)` takes `pguana.Oid` and `pguana.LockMode` and raises a PostgreSQL error for a missing relation; `tryOpen` returns null instead. `close` uses the lock mode recorded at open. `Relation` also exposes `oid()`, `name()`, `columnCount()`, and `columnName(col)`. `catalogScan()` scans a system catalog with PostgreSQL's catalog snapshot and rejects non-catalog relations; close the scan before closing the relation. `catalogScanBy(cache, keys)` uses the cache's catalog index with the same typed key signature checks as syscache lookup. A scanned `Tuple` borrows the scan and exposes 0-based `get(T, col)`, `getByName(T, name)`, `columnCount()`, and `columnName(col)`.
 
+`Relation.kind()` returns a `pguana.RelationKind`. `owner()` and `namespaceOid()` return OIDs. `viewOptions()` returns null for a table or materialized view. For a view, it returns the `security_invoker` and `security_barrier` flags. Both default to false.
+
 Look up a system cache by its typed `pguana.SysCache` entry and typed keys:
 
 ```zig

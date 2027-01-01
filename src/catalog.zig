@@ -18,6 +18,31 @@ const types = @import("types.zig");
 /// The lock mode passed to `Relation.open` and `Relation.close`.
 pub const LockMode = @import("lock.zig").LockMode;
 
+/// The pg_class.relkind code. Not every kind can be opened as a table.
+pub const RelationKind = enum(u8) {
+    table = c.RELKIND_RELATION,
+    index = c.RELKIND_INDEX,
+    sequence = c.RELKIND_SEQUENCE,
+    toast = c.RELKIND_TOASTVALUE,
+    view = c.RELKIND_VIEW,
+    materialized_view = c.RELKIND_MATVIEW,
+    composite_type = c.RELKIND_COMPOSITE_TYPE,
+    foreign_table = c.RELKIND_FOREIGN_TABLE,
+    partitioned_table = c.RELKIND_PARTITIONED_TABLE,
+    partitioned_index = c.RELKIND_PARTITIONED_INDEX,
+    _,
+
+    pub fn fromChar(code: types.Char) RelationKind {
+        return @fromBackingInt(code.value);
+    }
+};
+
+/// View properties from the relcache, with PostgreSQL's defaults.
+pub const ViewOptions = struct {
+    security_invoker: bool,
+    security_barrier: bool,
+};
+
 /// A PostgreSQL relation opened with `open` or `tryOpen`. Close it with
 /// `close` before the surrounding memory context resets. The relation and its
 /// lock mode must be matched by the caller; `close` uses the mode saved at open.
@@ -60,6 +85,33 @@ pub const Relation = struct {
         const rel = self.raw.*;
         if (rel.rd_rel == null) return "";
         return mem.sliceTo(&rel.rd_rel.*.relname.data, 0);
+    }
+
+    pub fn kind(self: Relation) RelationKind {
+        return @fromBackingInt(@as(u8, @bitCast(self.raw.*.rd_rel.*.relkind)));
+    }
+
+    pub fn owner(self: Relation) types.Oid {
+        return .{ .value = self.raw.*.rd_rel.*.relowner };
+    }
+
+    pub fn namespaceOid(self: Relation) types.Oid {
+        return .{ .value = self.raw.*.rd_rel.*.relnamespace };
+    }
+
+    /// Null for non-views, including materialized views. Only a view has
+    /// ViewOptions in rd_options. A null pointer means both flags are false.
+    pub fn viewOptions(self: Relation) ?ViewOptions {
+        if (self.kind() != .view) return null;
+        const ptr = self.raw.*.rd_options orelse return .{
+            .security_invoker = false,
+            .security_barrier = false,
+        };
+        const options: *const c.ViewOptions = @ptrCast(@alignCast(ptr));
+        return .{
+            .security_invoker = options.security_invoker,
+            .security_barrier = options.security_barrier,
+        };
     }
 
     /// Number of columns in the relation's row descriptor.

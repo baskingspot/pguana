@@ -111,6 +111,7 @@ fn typeByNameExists(type_name: []const u8, namespace_oid: pguana.Oid) !bool {
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("opens and closes a relation", testRelationName, .{}),
+        pguana.case("distinguishes view options from table options", testViews, .{}),
         pguana.case("scans a catalog relation", testCatalogScan, .{}),
         pguana.case("uses an indexed catalog scan", testIndexedCatalogScan, .{}),
         pguana.case("looks up type syscache entries", testTypeExists, .{}),
@@ -121,6 +122,38 @@ pub const tests = pguana.tests(.{
         }),
     },
 });
+
+fn testViews() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TEMP TABLE base (id integer) WITH (fillfactor=90)", .{});
+    _ = try conn.exec("CREATE TEMP VIEW plain AS SELECT * FROM base", .{});
+    _ = try conn.exec(
+        "CREATE TEMP VIEW filtered WITH (security_invoker, security_barrier) " ++
+            "AS SELECT * FROM base WHERE id > 0",
+        .{},
+    );
+    for ([_][]const u8{ "base", "plain", "filtered" }, 0..) |name, i| {
+        const id = try pguana.relationOid(.{ .unqualified = name });
+        var rel: pguana.Relation = try .open(id, .access_share);
+        defer rel.close();
+        try testing.expectEqual(pguana.role.currentUserId(), rel.owner());
+        try testing.expectEqual(try pguana.namespaceOid("pg_temp"), rel.namespaceOid());
+        var tuple = (try pguana.lookupSysCache(.rel_oid, .{id})).?;
+        defer tuple.release();
+        const code = try tuple.getByName(pguana.Char, "relkind");
+        try testing.expectEqual(pguana.RelationKind.fromChar(code), rel.kind());
+        if (i == 0) {
+            try testing.expect(rel.kind() == .table);
+            try testing.expect(rel.viewOptions() == null);
+        } else {
+            try testing.expect(rel.kind() == .view);
+            const flags = rel.viewOptions().?;
+            try testing.expectEqual(i == 2, flags.security_invoker);
+            try testing.expectEqual(i == 2, flags.security_barrier);
+        }
+    }
+}
 
 fn testRelationName() !void {
     var conn = try pguana.spi.connect();
