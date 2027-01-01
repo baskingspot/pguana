@@ -34,6 +34,18 @@ python3 eval/skill/run.py grade-reviewed "$work/attempts"
 
 The grader prints the first failed stage or `pass`, whether the agent read the skill, and the final turn token count. It exits nonzero if any attempt fails. Inspect `schema.log`, `test.log` and `sql.log` in the attempt directory. Record infrastructure failures separately. Never count an incomplete model response as an extension failure.
 
+## Review backend behavior
+
+The `parse`, `lifetime` and `scope` tasks postdate the first comparison. Use `--tasks parse lifetime scope` for a separate run.
+
+Record source review separately from the SQL result:
+
+- `parse`: Check that the function consumes only `syntax_error` and propagates other reports.
+- `lifetime`: Trace both labels to memory that survives the next query and `finish()`. Check that formatting occurs after disconnect.
+- `scope`: Check that both success and failure restore the setting. A PL/pgSQL exception block rolls back its own changes and can mask absent cleanup.
+
+Reject direct C bindings and separate heaps. Do not count a source review as a SQL pass.
+
 ## Change the skill
 
 Use a failure to identify a missing decision or an incorrect API assumption. Fix incorrect public docs even if the skill can supply the answer. Add one rule or remove one distraction. Rerun both conditions with the same model and tools. Reserve new prompts until after the edit. Report those results separately from the tasks that informed the change.
