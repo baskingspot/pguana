@@ -150,7 +150,11 @@ pub fn sleep(microseconds: i64) void {
 /// Wait for a latch event or the timeout, reset the latch if it fired, and
 /// handle configuration reloads and pending interrupts. Call this once per
 /// iteration of a background worker loop.
-pub fn wait(timeout_ms: i64) void {
+pub fn wait(timeout_ms: i64) err.Error!void {
+    try guard.call(waitAndReload, .{timeout_ms});
+}
+
+fn waitAndReload(timeout_ms: i64) void {
     const events = c.WaitLatch(
         c.MyLatch,
         c.WL_LATCH_SET | c.WL_TIMEOUT | c.WL_EXIT_ON_PM_DEATH,

@@ -553,6 +553,8 @@ static int pguana_sqlstate_code(uint64_t sqlstate) {
 
 void pguana_slot_setn(uint64_t sqlstate, const char *message, int message_len, const char *detail,
                       int detail_len, const char *hint, int hint_len) {
+    /* Cleanup can report another error before the boundary rethrows the cancel. */
+    if (pguana_cancel_pending) return;
     pguana_free_saved_error();
     pguana_slot_store_n(pguana_sqlstate_code(sqlstate), message, message_len, detail, detail_len,
                         hint, hint_len);
@@ -595,13 +597,6 @@ bool pguana_is_cancel_pending(void) {
 }
 void pguana_set_poisoned(bool value) {
     pguana_poisoned = value;
-}
-void pguana_clear_all_flags(void) {
-    pguana_poisoned = false;
-    pguana_cancel_pending = false;
-    if (!pguana_slot_live || pguana_slot_owner_depth == pguana_boundary_depth) {
-        pguana_slot_propagating = false;
-    }
 }
 
 void pguana_mark_handled(void) {

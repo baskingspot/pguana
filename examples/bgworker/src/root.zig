@@ -51,12 +51,10 @@ fn init() !void {
 fn backgroundWorkerMain() !void {
     try pguana.bgworker.connect("postgres", null);
     while (true) {
-        pguana.bgworker.wait(100);
-        pguana.transaction(insertTick) catch {
-            pguana.log.warning("background worker tick failed: {s}", .{
-                pguana.currentError().message,
-            });
-            pguana.clearError();
+        try pguana.bgworker.wait(100);
+        pguana.transaction(insertTick) catch |e| {
+            // The worker can start before CREATE EXTENSION creates its table.
+            if (!pguana.consumeError(e, .undefined_table)) return e;
         };
     }
 }
@@ -89,7 +87,7 @@ fn testWorkerWrites() !void {
     var attempts: usize = 0;
     while (attempts < 100) : (attempts += 1) {
         const count = blk: {
-            var snapshot = pguana.freshSnapshot();
+            var snapshot = try pguana.freshSnapshot();
             defer snapshot.end();
             break :blk readLogCount() catch 0;
         };

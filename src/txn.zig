@@ -111,42 +111,46 @@ pub fn subtransaction(func: anytype) CallResult(@TypeOf(func)) {
 ///     _ = try conn.exec("INSERT INTO log (note) VALUES ($1)", .{"tick"});
 /// }
 ///
-/// pguana.transaction(tick) catch pguana.clearError();
+/// pguana.transaction(tick) catch |e| {
+///     if (!pguana.consumeError(e, .undefined_table)) return e;
+/// };
 /// ```
 ///
-/// An error aborts the transaction before returning. A swallowed PostgreSQL
-/// error inside `func` aborts the transaction at the boundary and returns
-/// `error.PgError`; clear the report with `pguana.clearError` when it does not
-/// propagate.
+/// An error aborts the transaction, even if `func` swallowed a backend error.
+/// Propagate cancellation to the worker boundary. Return only values that
+/// survive the end of the transaction, not slices into transaction storage.
 pub fn transaction(func: anytype) CallResult(@TypeOf(func)) {
+    if (guard.isPoisoned() or guard.cancelPending()) return error.PgError;
     const saved_context: palloc.MemoryContext = .current();
+    errdefer {
+        c.AbortCurrentTransaction();
+        _ = saved_context.switchTo();
+        if (!guard.cancelPending()) {
+            shim.pguana_set_poisoned(false);
+            shim.pguana_mark_handled();
+        }
+    }
+    // The guard restores its entry context on both paths. Run the callback
+    // in the transaction context, but never restore it after commit deletes it.
+    const context = try guard.call(startTransaction, .{});
+    _ = context.switchTo();
+    const value = try invokeCatching(func);
+    if (guard.isPoisoned() or guard.cancelPending()) return error.PgError;
+    c.PopActiveSnapshot();
+    _ = saved_context.switchTo();
+    try guard.call(c.CommitTransactionCommand, .{});
+    return value;
+}
+
+fn startTransaction() palloc.MemoryContext {
     c.SetCurrentStatementStartTimestamp();
     c.StartTransactionCommand();
+    pushSnapshot();
+    return .current();
+}
+
+fn pushSnapshot() void {
     c.PushActiveSnapshot(c.GetTransactionSnapshot());
-    if (invokeCatching(func)) |value| {
-        if (guard.isPoisoned() or guard.cancelPending()) {
-            c.PopActiveSnapshot();
-            c.AbortCurrentTransaction();
-            shim.pguana_clear_all_flags();
-            _ = saved_context.switchTo();
-            return error.PgError;
-        }
-        c.PopActiveSnapshot();
-        guard.call(c.CommitTransactionCommand, .{}) catch |e| {
-            c.AbortCurrentTransaction();
-            shim.pguana_clear_all_flags();
-            _ = saved_context.switchTo();
-            return e;
-        };
-        _ = saved_context.switchTo();
-        return value;
-    } else |e| {
-        c.PopActiveSnapshot();
-        c.AbortCurrentTransaction();
-        shim.pguana_clear_all_flags();
-        _ = saved_context.switchTo();
-        return e;
-    }
 }
 
 /// A pushed transaction snapshot. Pop it with `end`.
@@ -166,12 +170,12 @@ pub const Snapshot = struct {
 /// committed after the current statement began. Pop it with `Snapshot.end`.
 ///
 /// ```zig
-/// var snapshot = pguana.freshSnapshot();
+/// var snapshot = try pguana.freshSnapshot();
 /// defer snapshot.end();
 /// const count = try conn.queryOne(i64, "SELECT count(*) FROM t", .{});
 /// ```
-pub fn freshSnapshot() Snapshot {
-    c.PushActiveSnapshot(c.GetTransactionSnapshot());
+pub fn freshSnapshot() err.Error!Snapshot {
+    try guard.call(pushSnapshot, .{});
     return .{ .active = true, .token = snapshotToken() };
 }
 

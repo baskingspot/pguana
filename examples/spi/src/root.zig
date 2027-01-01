@@ -1190,8 +1190,8 @@ fn testRowBeforeNext() !void {
 
 fn testSnapshotOutOfOrder() !void {
     if (!runtime_safety) return;
-    var first = pguana.freshSnapshot();
-    var second = pguana.freshSnapshot();
+    var first = try pguana.freshSnapshot();
+    var second = try pguana.freshSnapshot();
     defer second.end();
     first.end();
 }

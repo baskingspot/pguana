@@ -27,6 +27,9 @@ pub const tests = pguana.tests(.{
     .setup_sql = "CREATE TABLE pguana_lock_target (id integer);",
     .cases = .{
         pguana.case("backend settings match the server", testBackendSettings, .{}),
+        pguana.case("worker wait returns cancellation to Zig", testWaitCancel, .{
+            .expect_error = .{ .sqlstate = .query_canceled, .message_contains = "statement" },
+        }),
         pguana.case("interrupt checks propagate cancellation", testInterrupt, .{
             .expect_error = .{ .sqlstate = .query_canceled },
         }),
@@ -921,6 +924,19 @@ fn testBackendSettings() !void {
     try testing.expectEqualStrings(directory, pguana.dataDirectory().?);
     try testing.expect(pguana.inTransactionBlock());
     try testing.expectEqual(@as(i32, pguana.block_size), try pguana.guc.get(i32, "block_size"));
+}
+
+fn testWaitCancel() !void {
+    pguana.c.QueryCancelPending = 1;
+    pguana.c.InterruptPending = 1;
+    pguana.bgworker.wait(0) catch {
+        try testing.expect(pguana.guard.cancelPending());
+        pguana.clearError();
+        try testing.expectEqual(pguana.SqlState.query_canceled, pguana.currentError().sqlstate.?);
+        // A later error during cleanup must not replace the original cancellation.
+        return pguana.raise(.internal_error, "cleanup failed", .{});
+    };
+    return error.ExpectedCancel;
 }
 
 fn testInterrupt() !void {

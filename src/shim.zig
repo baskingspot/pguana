@@ -174,7 +174,6 @@ pub extern fn pguana_is_poisoned() bool;
 pub extern fn pguana_interrupts_pending() bool;
 pub extern fn pguana_is_cancel_pending() bool;
 pub extern fn pguana_set_poisoned(value: bool) void;
-pub extern fn pguana_clear_all_flags() void;
 pub extern fn pguana_mark_handled() void;
 pub extern fn pguana_outer_error_propagating() bool;
 pub extern fn pguana_slot_is_outer() bool;

@@ -343,7 +343,7 @@ In [our worker](https://github.com/baskingspot/pguana/blob/main/examples/bgworke
 ```zig
 try pguana.bgworker.connect("postgres", null);
 while (true) {
-    pguana.bgworker.wait(100);
+    try pguana.bgworker.wait(100);
     // Do one batch of work.
 }
 ```
@@ -667,7 +667,7 @@ Keep these callbacks infallible. Commit and abort notifications arrive after Pos
 `pguana.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
 
 ```zig
-var snapshot = pguana.freshSnapshot();
+var snapshot = try pguana.freshSnapshot();
 defer snapshot.end();
 const count = try conn.execRowsOne(i64, "SELECT count(*) FROM t", .{});
 ```
@@ -1464,10 +1464,10 @@ fn workerMain(arg: i32) !void {
     _ = arg;
     try pguana.bgworker.connect("postgres", null);
     while (true) {
-        pguana.bgworker.wait(100);
-        pguana.transaction(tick) catch {
-            pguana.log.warning("worker tick failed: {s}", .{pguana.currentError().message});
-            pguana.clearError();
+        try pguana.bgworker.wait(100);
+        pguana.transaction(tick) catch |e| {
+            // The worker can start before CREATE EXTENSION creates its table.
+            if (!pguana.consumeError(e, .undefined_table)) return e;
         };
     }
 }
@@ -1535,7 +1535,7 @@ A case transaction is rolled back, so a separate background worker cannot see ro
 ```zig
 var attempts: usize = 0;
 while (attempts < 100) : (attempts += 1) {
-    var snapshot = pguana.freshSnapshot();
+    var snapshot = try pguana.freshSnapshot();
     defer snapshot.end();
     const state = (try conn.execRowsOne([]const u8, "SELECT state FROM jobs WHERE id = $1", .{id})) orelse "";
     if (std.mem.eql(u8, state, "done")) return;
