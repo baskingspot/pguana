@@ -1,0 +1,376 @@
+//! Typed views over PostgreSQL raw parse nodes and a borrowed typed list.
+//!
+//! Nodes and lists belong to the memory context that produced them. These
+//! wrappers borrow those objects; they do not free or copy them.
+
+const c = @import("pguana_c");
+
+const err = @import("err.zig");
+const types = @import("types.zig");
+
+/// A PostgreSQL `NodeTag`, named for the statement and raw parse node kinds
+/// pguana exposes. Non-exhaustive: tags added by a future server still decode.
+pub const NodeTag = enum(u32) {
+    invalid = c.T_Invalid,
+    list = c.T_List,
+    int_list = c.T_IntList,
+    oid_list = c.T_OidList,
+    xid_list = c.T_XidList,
+    alter_collation = c.T_AlterCollationStmt,
+    alter_database_refresh_coll = c.T_AlterDatabaseRefreshCollStmt,
+    alter_database_set = c.T_AlterDatabaseSetStmt,
+    alter_database = c.T_AlterDatabaseStmt,
+    alter_default_privileges = c.T_AlterDefaultPrivilegesStmt,
+    alter_domain = c.T_AlterDomainStmt,
+    alter_enum = c.T_AlterEnumStmt,
+    alter_event_trig = c.T_AlterEventTrigStmt,
+    alter_extension_contents = c.T_AlterExtensionContentsStmt,
+    alter_extension = c.T_AlterExtensionStmt,
+    alter_fdw = c.T_AlterFdwStmt,
+    alter_foreign_server = c.T_AlterForeignServerStmt,
+    alter_function = c.T_AlterFunctionStmt,
+    alter_object_depends = c.T_AlterObjectDependsStmt,
+    alter_object_schema = c.T_AlterObjectSchemaStmt,
+    alter_op_family = c.T_AlterOpFamilyStmt,
+    alter_operator = c.T_AlterOperatorStmt,
+    alter_owner = c.T_AlterOwnerStmt,
+    alter_policy = c.T_AlterPolicyStmt,
+    alter_publication = c.T_AlterPublicationStmt,
+    alter_role_set = c.T_AlterRoleSetStmt,
+    alter_role = c.T_AlterRoleStmt,
+    alter_seq = c.T_AlterSeqStmt,
+    alter_stats = c.T_AlterStatsStmt,
+    alter_subscription = c.T_AlterSubscriptionStmt,
+    alter_system = c.T_AlterSystemStmt,
+    alter_ts_configuration = c.T_AlterTSConfigurationStmt,
+    alter_ts_dictionary = c.T_AlterTSDictionaryStmt,
+    alter_table_move_all = c.T_AlterTableMoveAllStmt,
+    alter_tablespace_options = c.T_AlterTableSpaceOptionsStmt,
+    alter_table = c.T_AlterTableStmt,
+    alter_type = c.T_AlterTypeStmt,
+    alter_user_mapping = c.T_AlterUserMappingStmt,
+    call = c.T_CallStmt,
+    checkpoint = c.T_CheckPointStmt,
+    close_portal = c.T_ClosePortalStmt,
+    comment = c.T_CommentStmt,
+    composite_type = c.T_CompositeTypeStmt,
+    constraints_set = c.T_ConstraintsSetStmt,
+    copy = c.T_CopyStmt,
+    create_am = c.T_CreateAmStmt,
+    create_cast = c.T_CreateCastStmt,
+    create_conversion = c.T_CreateConversionStmt,
+    create_domain = c.T_CreateDomainStmt,
+    create_enum = c.T_CreateEnumStmt,
+    create_event_trig = c.T_CreateEventTrigStmt,
+    create_extension = c.T_CreateExtensionStmt,
+    create_fdw = c.T_CreateFdwStmt,
+    create_foreign_server = c.T_CreateForeignServerStmt,
+    create_foreign_table = c.T_CreateForeignTableStmt,
+    create_function = c.T_CreateFunctionStmt,
+    create_op_class = c.T_CreateOpClassStmt,
+    create_op_family = c.T_CreateOpFamilyStmt,
+    create_plang = c.T_CreatePLangStmt,
+    create_policy = c.T_CreatePolicyStmt,
+    create_publication = c.T_CreatePublicationStmt,
+    create_range = c.T_CreateRangeStmt,
+    create_role = c.T_CreateRoleStmt,
+    create_schema = c.T_CreateSchemaStmt,
+    create_seq = c.T_CreateSeqStmt,
+    create_stats = c.T_CreateStatsStmt,
+    create = c.T_CreateStmt,
+    create_subscription = c.T_CreateSubscriptionStmt,
+    create_table_as = c.T_CreateTableAsStmt,
+    create_tablespace = c.T_CreateTableSpaceStmt,
+    create_transform = c.T_CreateTransformStmt,
+    create_trig = c.T_CreateTrigStmt,
+    create_user_mapping = c.T_CreateUserMappingStmt,
+    createdb = c.T_CreatedbStmt,
+    deallocate = c.T_DeallocateStmt,
+    declare_cursor = c.T_DeclareCursorStmt,
+    define = c.T_DefineStmt,
+    delete = c.T_DeleteStmt,
+    discard = c.T_DiscardStmt,
+    do = c.T_DoStmt,
+    drop_owned = c.T_DropOwnedStmt,
+    drop_role = c.T_DropRoleStmt,
+    drop = c.T_DropStmt,
+    drop_subscription = c.T_DropSubscriptionStmt,
+    drop_tablespace = c.T_DropTableSpaceStmt,
+    drop_user_mapping = c.T_DropUserMappingStmt,
+    dropdb = c.T_DropdbStmt,
+    execute = c.T_ExecuteStmt,
+    explain = c.T_ExplainStmt,
+    fetch = c.T_FetchStmt,
+    grant_role = c.T_GrantRoleStmt,
+    grant = c.T_GrantStmt,
+    import_foreign_schema = c.T_ImportForeignSchemaStmt,
+    index = c.T_IndexStmt,
+    insert = c.T_InsertStmt,
+    listen = c.T_ListenStmt,
+    load = c.T_LoadStmt,
+    lock = c.T_LockStmt,
+    merge = c.T_MergeStmt,
+    notify = c.T_NotifyStmt,
+    pl_assign = c.T_PLAssignStmt,
+    planned = c.T_PlannedStmt,
+    prepare = c.T_PrepareStmt,
+    raw = c.T_RawStmt,
+    reassign_owned = c.T_ReassignOwnedStmt,
+    refresh_mat_view = c.T_RefreshMatViewStmt,
+    reindex = c.T_ReindexStmt,
+    rename = c.T_RenameStmt,
+    replica_identity = c.T_ReplicaIdentityStmt,
+    @"return" = c.T_ReturnStmt,
+    rule = c.T_RuleStmt,
+    sec_label = c.T_SecLabelStmt,
+    select = c.T_SelectStmt,
+    set_operation = c.T_SetOperationStmt,
+    transaction = c.T_TransactionStmt,
+    truncate = c.T_TruncateStmt,
+    unlisten = c.T_UnlistenStmt,
+    update = c.T_UpdateStmt,
+    vacuum = c.T_VacuumStmt,
+    variable_set = c.T_VariableSetStmt,
+    variable_show = c.T_VariableShowStmt,
+    view = c.T_ViewStmt,
+    _,
+};
+
+/// A borrowed PostgreSQL node pointer. Use `tag()` for the checked tag view and
+/// `cast()` for a checked cast to one of the typed node wrappers.
+pub const Node = struct {
+    raw: *c.Node,
+
+    fn fromC(ptr: anytype) ?Node {
+        if (ptr == null) return null;
+        return .{ .raw = @ptrCast(ptr) };
+    }
+
+    /// The node's PostgreSQL tag, decoded into `NodeTag`.
+    pub fn tag(self: Node) NodeTag {
+        return @fromBackingInt(self.raw.type);
+    }
+
+    /// True when this node is of type `T`.
+    pub fn is(self: Node, comptime T: type) bool {
+        if (comptime !@hasDecl(T, "node_tag")) {
+            @compileError("pguana: node type must declare node_tag");
+        }
+        return self.tag() == T.node_tag;
+    }
+
+    /// Check the node tag and return the typed view, or null when the node has
+    /// a different tag.
+    pub fn cast(self: Node, comptime T: type) ?T {
+        if (comptime !@hasDecl(T, "node_tag")) {
+            @compileError("pguana: node type must declare node_tag");
+        }
+        if (self.tag() != T.node_tag) return null;
+        return T.fromNode(self);
+    }
+};
+
+/// A raw statement from `pg_parse_query`.
+pub const RawStmt = struct {
+    raw: *c.RawStmt,
+
+    pub const node_tag: NodeTag = .raw;
+
+    fn fromNode(node: Node) RawStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// The statement node, or null when the raw statement has no statement.
+    pub fn stmt(self: RawStmt) ?Node {
+        return Node.fromC(self.raw.stmt);
+    }
+
+    /// Byte offset into the query string, or -1 when unknown.
+    pub fn location(self: RawStmt) i32 {
+        return self.raw.stmt_location;
+    }
+
+    /// Byte length of the statement, or 0 when it runs to the end.
+    pub fn length(self: RawStmt) i32 {
+        return self.raw.stmt_len;
+    }
+};
+
+/// A raw UPDATE statement. Inspect its WHERE presence with `hasWhereClause`.
+pub const UpdateStmt = struct {
+    raw: *c.UpdateStmt,
+
+    pub const node_tag: NodeTag = .update;
+
+    fn fromNode(node: Node) UpdateStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    pub fn whereClause(self: UpdateStmt) ?Node {
+        return Node.fromC(self.raw.whereClause);
+    }
+
+    pub fn hasWhereClause(self: UpdateStmt) bool {
+        return self.raw.whereClause != null;
+    }
+};
+
+/// A raw DELETE statement. Inspect its WHERE presence with `hasWhereClause`.
+pub const DeleteStmt = struct {
+    raw: *c.DeleteStmt,
+
+    pub const node_tag: NodeTag = .delete;
+
+    fn fromNode(node: Node) DeleteStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    pub fn whereClause(self: DeleteStmt) ?Node {
+        return Node.fromC(self.raw.whereClause);
+    }
+
+    pub fn hasWhereClause(self: DeleteStmt) bool {
+        return self.raw.whereClause != null;
+    }
+};
+
+/// A raw SELECT statement.
+pub const SelectStmt = struct {
+    raw: *c.SelectStmt,
+
+    pub const node_tag: NodeTag = .select;
+
+    fn fromNode(node: Node) SelectStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    pub fn whereClause(self: SelectStmt) ?Node {
+        return Node.fromC(self.raw.whereClause);
+    }
+
+    pub fn hasWhereClause(self: SelectStmt) bool {
+        return self.raw.whereClause != null;
+    }
+};
+
+fn nodeTagOf(ptr: *anyopaque) NodeTag {
+    const node: *c.Node = @ptrCast(@alignCast(ptr));
+    return @fromBackingInt(node.type);
+}
+
+/// A borrowed PostgreSQL List, typed by its element kind.
+///
+/// `T` is a pointer type, a node wrapper type (a struct with a `raw` pointer
+/// field and a `node_tag`), `i32`, `pguana.Oid`, or `pguana.Xid`. The list's
+/// `NodeTag` is checked at construction; for node wrappers every non-null
+/// element's node tag is checked too. Empty lists are represented by `null`
+/// in PostgreSQL and are valid for every element type.
+///
+/// `get(i)` returns null for an out-of-range index or a null pointer cell.
+/// `iterator()` skips null pointer cells, so use `get(i)` when positional
+/// indexes matter.
+pub fn List(comptime T: type) type {
+    const kind = kindFor(T);
+    const expected: NodeTag = switch (kind) {
+        .pointer, .node => .list,
+        .int => .int_list,
+        .oid => .oid_list,
+        .xid => .xid_list,
+    };
+
+    return struct {
+        const Self = @This();
+
+        raw: ?*c.List,
+
+        /// Wrap a borrowed PostgreSQL list. Returns an error when the list tag
+        /// does not match the element type.
+        pub fn init(raw: ?*c.List) err.Error!Self {
+            if (raw) |list| {
+                const tag: NodeTag = @fromBackingInt(list.type);
+                if (tag != expected) {
+                    return err.raise(
+                        .internal_error,
+                        "PostgreSQL list tag does not match the element type",
+                        .{},
+                    );
+                }
+                if (comptime kind == .node) {
+                    const count: usize = if (list.length > 0) @intCast(list.length) else 0;
+                    var i: usize = 0;
+                    while (i < count) : (i += 1) {
+                        const ptr = list.elements[i].ptr_value orelse continue;
+                        if (nodeTagOf(ptr) != T.node_tag) {
+                            return err.raise(
+                                .internal_error,
+                                "PostgreSQL list element has an unexpected node tag",
+                                .{},
+                            );
+                        }
+                    }
+                }
+            }
+            return .{ .raw = raw };
+        }
+
+        pub fn len(self: Self) usize {
+            const list = self.raw orelse return 0;
+            if (list.length <= 0) return 0;
+            return @intCast(list.length);
+        }
+
+        pub fn isEmpty(self: Self) bool {
+            return self.len() == 0;
+        }
+
+        /// Return the element at `index`, or null when `index` is out of range
+        /// or the cell is a null pointer.
+        pub fn get(self: Self, index: usize) ?T {
+            const list = self.raw orelse return null;
+            if (index >= self.len()) return null;
+            const cell = list.elements[index];
+            if (comptime kind == .int) return cell.int_value;
+            if (comptime kind == .oid) return .{ .value = cell.oid_value };
+            if (comptime kind == .xid) return .{ .value = cell.xid_value };
+            const ptr = cell.ptr_value orelse return null;
+            if (comptime kind == .pointer) return @ptrCast(@alignCast(ptr));
+            if (nodeTagOf(ptr) != T.node_tag) return null;
+            return .{ .raw = @ptrCast(@alignCast(ptr)) };
+        }
+
+        /// Iterate borrowed elements, skipping null pointer cells.
+        pub fn iterator(self: Self) Iterator {
+            return .{ .list = self, .index = 0 };
+        }
+
+        pub const Iterator = struct {
+            list: Self,
+            index: usize,
+
+            pub fn next(self: *Iterator) ?T {
+                while (self.index < self.list.len()) {
+                    const index = self.index;
+                    self.index += 1;
+                    if (self.list.get(index)) |value| return value;
+                }
+                return null;
+            }
+        };
+    };
+}
+
+const ListKind = enum { pointer, node, int, oid, xid };
+
+fn kindFor(comptime T: type) ListKind {
+    if (comptime @typeInfo(T) == .pointer) return .pointer;
+    if (T == types.Oid) return .oid;
+    if (T == types.Xid) return .xid;
+    if (T == i32 or T == c_int) return .int;
+    if (@typeInfo(T) == .@"struct" and @hasField(T, "raw")) {
+        if (!@hasDecl(T, "node_tag")) {
+            @compileError("pguana: a List node wrapper must declare node_tag");
+        }
+        return .node;
+    }
+    @compileError("pguana: unsupported List element type " ++ @typeName(T));
+}

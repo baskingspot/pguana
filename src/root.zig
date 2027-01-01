@@ -79,6 +79,12 @@ pub const txn = @import("txn.zig");
 pub const logical = @import("logical.zig");
 pub const wal = @import("wal.zig");
 
+// Raw parser nodes and lists.
+pub const nodes = @import("nodes.zig");
+pub const parse = @import("parse.zig");
+pub const List = nodes.List;
+pub const NodeTag = nodes.NodeTag;
+
 // SPI.
 pub const spi = @import("spi.zig");
 pub const param = spi.param;
@@ -106,4 +112,6 @@ test {
     _ = @import("wal.zig");
     _ = @import("logical.zig");
     _ = @import("guc.zig");
+    _ = @import("nodes.zig");
+    _ = @import("parse.zig");
 }

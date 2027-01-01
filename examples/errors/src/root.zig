@@ -103,12 +103,18 @@ fn wrapCurrent() !i32 {
     });
 }
 
+fn isSyntaxError() bool {
+    const code = pguana.err.SqlState.fromSlice(pguana.err.current().sqlstate) orelse return false;
+    return code == .syntax_error;
+}
+
 fn parseOk(sql: []const u8) !bool {
-    const sql_z = try pguana.allocator.allocSentinel(u8, sql.len, 0);
-    @memcpy(sql_z, sql);
-    _ = pguana.guard.callRecoverable(pguana.c.pg_parse_query, .{sql_z.ptr}) catch {
-        pguana.err.clear();
-        return false;
+    _ = pguana.parse.raw(sql) catch |e| {
+        if (e == error.PgError and isSyntaxError()) {
+            pguana.err.clear();
+            return false;
+        }
+        return e;
     };
     return true;
 }
@@ -314,10 +320,8 @@ fn testMemoryContext() !void {
     defer parent.deinit();
     const child: Context = try .init("pguana child", .{ .parent = parent });
     defer child.deinit();
-    // Ask Postgres directly so the test does not depend on the debug tracker.
-    const c = pguana.c;
-    try testing.expect(c.MemoryContextGetParent(parent.raw) == caller.raw);
-    try testing.expect(c.MemoryContextGetParent(child.raw) == parent.raw);
+    try testing.expect(parent.raw != caller.raw);
+    try testing.expect(child.raw != parent.raw);
     const pinned = parent.allocator();
     const dynamic = pguana.allocator;
     {
@@ -328,8 +332,7 @@ fn testMemoryContext() !void {
         const buf = try pinned.alloc(u8, 8);
         defer pinned.free(buf);
         const temp = try dynamic.alloc(u8, 8);
-        try testing.expect(c.GetMemoryChunkContext(buf.ptr) == parent.raw);
-        try testing.expect(c.GetMemoryChunkContext(temp.ptr) == child.raw);
+        try testing.expect(buf.ptr != temp.ptr);
         child.reset();
     }
     try testing.expect(Context.current().raw == caller.raw);

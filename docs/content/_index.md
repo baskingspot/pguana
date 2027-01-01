@@ -183,6 +183,7 @@ To change server settings, edit `postgresql.conf` in the project root. For examp
 Start with a SQL function, then try an extension that changes what Postgres does with a query.
 
 - [Hello](https://github.com/baskingspot/pguana/blob/main/examples/hello/src/root.zig): call a Zig function from SQL and test it inside Postgres.
+- [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
@@ -556,7 +557,7 @@ Functions that only read through SPI should usually set `.volatility = .stable`;
 
 A read-only `query*` uses the snapshot from the start of the calling backend call. Inside one function or one in-backend test case, use `execRows`, `execRowsOne`, or `execRowsAs` for a read that must see rows written earlier in the same call.
 
-`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. An error caught with `guard.call` outside a subtransaction aborts the function at its boundary. For the narrow exception for read-only calls, see [Catch a parser error](#catch-a-parser-error). Handle a failed write after rollback:
+`pguana.txn.subtransaction(fn)` runs a function or a struct with a `call` method inside a PostgreSQL internal subtransaction. On error, the subtransaction rolls back and the error returns with the report intact, so the outer transaction stays usable. An error caught with `guard.call` outside a subtransaction aborts the function at its boundary. For the narrow exception for read-only calls, see [Parse SQL](#parse-sql). Handle a failed write after rollback:
 
 ```zig
 pguana.txn.subtransaction(Insert{ .title = title }) catch |err| switch (err) {
@@ -758,21 +759,34 @@ The plugin above emits text and accepts only `include-xids`. The [full example](
 
 `pguana.c` is the PostgreSQL server header surface, translated at build time from the headers the extension is compiled against (18 or 19). It is the escape hatch for APIs without a wrapper yet; treat every use in extension code as an API gap.
 
-## Catch a parser error
+## Parse SQL
 
-`pg_parse_query` expects a zero-terminated string. Here `sql_z` holds that string and `c` is `pguana.c`. The [validator](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/pguana/src/root.zig#L243-L277) treats a parse error as a null result:
+`pguana.parse.raw(sql)` runs PostgreSQL's raw parser and returns a borrowed `pguana.List(pguana.nodes.RawStmt)`. Use `pguana.nodes.Node.tag()` or a checked `cast()` to inspect statement nodes:
 
 ```zig
-const raw = pguana.guard.callRecoverable(c.pg_parse_query, .{sql_z.ptr}) catch |e| switch (e) {
-    error.PgError => {
-        pguana.err.clear();
-        return null;
-    },
-    else => return e,
-};
+fn hasUpdateWhere(sql: []const u8) !bool {
+    const statements = pguana.parse.raw(sql) catch |e| {
+        const report = pguana.err.current();
+        const code = pguana.err.SqlState.fromSlice(report.sqlstate);
+        if (e == error.PgError and code != null and code.? == .syntax_error) {
+            pguana.err.clear();
+            return false;
+        }
+        return e;
+    };
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        const update = stmt.cast(pguana.nodes.UpdateStmt) orelse continue;
+        return update.hasWhereClause();
+    }
+    return false;
+}
 ```
 
-Use `callRecoverable` only for read-only calls that leave transaction state intact on error. For SQL that can change state, use a [subtransaction](#spi-and-transactions).
+`pguana.parse.raw` rejects embedded NUL bytes. A syntax error returns `error.PgError` with the SQLSTATE and message in `pguana.err.current()`, but does not poison the transaction; check the SQLSTATE and call `pguana.err.clear()` to continue. Query cancellation is never recovered: it stays pending and fails the statement. The statement list and nodes borrow the current memory context, so copy anything you need after that context resets. `pguana.List(T)` also wraps pointer, `i32`, `pguana.Oid`, and `pguana.Xid` list elements.
+
+For raw PostgreSQL calls that can change state, use a [subtransaction](#spi-and-transactions).
 
 ## Hooks
 

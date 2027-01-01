@@ -1,0 +1,16 @@
+.{
+    .name = .parser,
+    .version = "0.1.0",
+    .fingerprint = 0x2fb2c3738623ee8e,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .pguana = .{
+            .path = "../..",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
