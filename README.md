@@ -25,11 +25,11 @@ fn greet(name: []const u8) ![]const u8 {
 
 `SELECT greet('Zig')` returns `Hello, Zig!`. Zig formats the string and Postgres frees the memory when it resets the current context. pguana generates the `CREATE FUNCTION` statement and the C entry point from the same declaration.
 
-pguana is incubating. [Try the extension](#install) or [compare the same parser call in Rust and Zig](https://baskingspot.dev/pguana/#beyond-the-wrappers).
+pguana is incubating. [Try the extension](#install) or [see why we chose Zig](https://baskingspot.dev/pguana/#why-zig).
 
 ## What is in it
 
-- [Why Zig](https://baskingspot.dev/pguana/#why-zig): how a pgrx extension and its Zig port use `pg_parse_query`.
+- [Why Zig](https://baskingspot.dev/pguana/#why-zig): what we prefer to C and unsafe Rust in a Postgres extension.
 - [The manifest](https://baskingspot.dev/pguana/#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](https://baskingspot.dev/pguana/#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
 - [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, `pguana.log`, and the exception guard.

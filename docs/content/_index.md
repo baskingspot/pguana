@@ -22,9 +22,9 @@ fn greet(name: []const u8) ![]const u8 {
 
 `SELECT greet('Zig')` returns `Hello, Zig!`. Zig formats the string and Postgres frees the memory when it resets the current context. pguana generates the `CREATE FUNCTION` statement and the C entry point from the same declaration.
 
-pguana is incubating. [Try the extension](#install) or [compare the same parser call in Rust and Zig](#beyond-the-wrappers).
+pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#why-zig).
 
-- [Why Zig](#why-zig): how a pgrx extension and its Zig port use `pg_parse_query`.
+- [Why Zig](#why-zig): what we prefer to C and unsafe Rust in a Postgres extension.
 - [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
 - [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
@@ -152,45 +152,156 @@ To change server settings, edit `postgresql.conf` in the project root. For examp
 
 ## Read the examples
 
-[`examples/hello`](https://github.com/baskingspot/pguana/tree/main/examples/hello) is the reference extension: scalar functions, SPI, errors, and tests. The other examples isolate one area each: `strings`, `arrays`, `srf`, `errors`, `custom_types`, `operators`, `spi`, `triggers`, `hooks`, `bgworker`, `audit`, `bench`, `walinspect`, and `logical`.
+Start with a SQL function, then try an extension that changes what Postgres does with a query.
+
+- [Hello](https://github.com/baskingspot/pguana/blob/main/examples/hello/src/root.zig): call a Zig function from SQL and test it inside Postgres.
+- [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
+- [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
+
+[All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
 
 `pguana.extension` also accepts `.relocatable` (default `true`), `.superuser` (default `true`), `.trusted` (default `false`), `.schema`, `.requires`, and `.extra_headers`. The first five become fields in the generated control file; `.extra_headers` adds PostgreSQL headers to the translated `pguana.c` module.
 
 # Why Zig
 
-[pgrx](https://github.com/pgcentralfoundation/pgrx) set our expectations for an extension toolkit. Declare a function once, get the SQL for free, and test it inside Postgres. We wanted to keep that experience when we went past the last function the toolkit wraps.
+We like Zig when most of the code we need is already in Postgres.
 
-## At the C boundary
+Take `pg_strict`. It can reject an `UPDATE` without a `WHERE` clause. Postgres already has a SQL parser. Once we call it, the check comes down to one field on a struct: is `whereClause` null?
 
-Consider an extension that rejects an `UPDATE` without a `WHERE` clause. Postgres already knows how to parse SQL. A hook can inspect the tree before the statement runs.
+<a id="at-the-c-boundary"></a>
 
-In [pg_strict's Rust hook](https://github.com/spa5k/pg_strict/blob/190145cc8d3c06a6b57fd625ae452eb1861cffc4/src/hooks.rs#L23-L43), Postgres hands the extension a pointer to a `Query`. The hook checks `commandType`, follows `jointree`, then checks `quals`. Each raw pointer dereference needs `unsafe`. Rust can check the rest of the function, but it can't prove that Postgres kept the tree alive.
+## Why not C
 
-In pguana, the hook calls `args.commandType()` and `args.hasWhereClause()`. [Those two methods](https://github.com/baskingspot/pguana/blob/main/src/hook.zig#L295-L305) read the same fields. That's a convenience we wrote. A Rust library can offer it too.
+C is the obvious choice. The server headers tell you exactly which functions to call and what the data looks like. Zig can use those same headers. What we prefer about Zig is what happens once we have the data.
 
-## Beyond the wrappers
+For example, one of `pg_strict`'s SQL functions takes the kind of statement to check as a `text` argument. Postgres stores the length with the bytes. There's no terminating zero, so you can't just pass the value to `strcasecmp`.
 
-What if the input is SQL text and there's no `Query` yet? Both implementations call `pg_parse_query`.
-
-[The Rust implementation](https://github.com/spa5k/pg_strict/blob/190145cc8d3c06a6b57fd625ae452eb1861cffc4/src/analyzer.rs#L35-L52) builds a `CString` and calls the parser inside `PgTryBuilder`. An `unsafe` block covers the call and the first walk over the list. The analyzer collects the results in a Rust vector.
-
-The [Zig port](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/pguana/src/root.zig) puts a zero-terminated copy of the SQL in the current Postgres memory context. Here `c` is `pguana.c`, the bindings from your server headers:
+Our [C version](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/c/pg_strict.c#L172-L196) finds the start and end of the string, trims whitespace from both ends and passes the remaining length to a comparison routine. Here's the whole Zig function:
 
 ```zig
-const raw = pguana.guard.callRecoverable(c.pg_parse_query, .{sql_z.ptr}) catch |e| switch (e) {
-    error.PgError => {
-        pguana.err.clear();
-        return null;
-    },
-    else => return e,
-};
+fn parseOperation(stmt_type: []const u8) ?Operation {
+    const trimmed = std.mem.trim(u8, stmt_type, " \t\r\n\x0b\x0c");
+    if (std.ascii.eqlIgnoreCase(trimmed, "update")) return .update;
+    if (std.ascii.eqlIgnoreCase(trimmed, "delete")) return .delete;
+    return null;
+}
 ```
 
-The port walks the list in place. Postgres owns the nodes. The extension must check each node's tag before it casts the pointer, and must finish before Postgres resets the context. Zig won't catch a stale pointer here.
+`[]const u8` is a slice: a pointer and a length that travel together. `trim` returns a shorter view of the same bytes. Both standard library functions work on the text Postgres gave us, without a copy.
 
-We prefer Zig when most of the extension works on data that Postgres owns. We can use the server's types directly and pass its allocator to ordinary Zig code. If most of your extension runs on Rust data behind one small C interface, we'd keep that code in Rust.
+## Who frees the memory?
 
-Use `callRecoverable` only for read-only calls like this parser that leave transaction state intact on error. For SQL that can change state, use a [subtransaction](#spi-and-transactions).
+Suppose a SQL function takes `{1,NULL,3}` and returns `{1,3}`. We can use Zig's `std.ArrayList` to build the result. Where does the list get its memory? From Postgres.
+
+```zig
+fn stripNulls(input: []const ?i32) ![]const i32 {
+    var out: std.ArrayList(i32) = .empty;
+    for (input) |item| {
+        if (item) |v| try out.append(pguana.allocator, v);
+    }
+    return out.toOwnedSlice(pguana.allocator);
+}
+```
+
+`std.ArrayList` knows nothing about Postgres. It takes an allocator when it needs space. Pass `pguana.allocator` and the list grows in the current Postgres memory context. When Postgres resets that context, it frees the storage too.
+
+Xata made [the same observation about Zig and Postgres](https://xata.io/blog/introducing-pgzx) in its introduction to pgzx. See the [array extension](https://github.com/baskingspot/pguana/blob/main/examples/arrays/src/root.zig#L148-L154) for the full example.
+
+<a id="beyond-the-wrappers"></a>
+
+## Why not Rust
+
+If the extension is a Rust library with a SQL function in front of it, we'd use [pgrx](https://github.com/pgcentralfoundation/pgrx). Most of the code stays in safe Rust.
+
+For `pg_strict`, the interesting comparison is Zig and **unsafe Rust**. Postgres gives us a tree of C structs. We have to follow pointers through that tree to find a `WHERE` clause. Postgres decides how long those pointers are valid.
+
+After a check of the node type, [the Rust original](https://github.com/spa5k/pg_strict/blob/190145cc8d3c06a6b57fd625ae452eb1861cffc4/src/analyzer.rs#L112-L122) reads the field like this:
+
+```rust
+let has_where = unsafe { !(*update).whereClause.is_null() };
+```
+
+[Our Zig port](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/pguana/src/root.zig#L257-L275) returns as soon as it finds an offending statement:
+
+```zig
+if (stmt.whereClause == null) return false;
+```
+
+Rust marks the places where we take responsibility for pointer safety. We like that when those places are few and far between. When most of the work is access to C structs, we prefer Zig's ordinary field access. We still have to check the node type before a cast and finish before Postgres frees the tree.
+
+<details>
+<summary>Why does the Rust version collect statements in a Vec?</summary>
+
+[The Rust code](https://github.com/spa5k/pg_strict/blob/190145cc8d3c06a6b57fd625ae452eb1861cffc4/src/analyzer.rs#L76-L135) keeps a summary of each statement: the operation and whether it has a `WHERE` clause. The rest of the extension can use those values in safe Rust, even after Postgres frees the tree.
+
+Our port only needs the answer while the tree is alive, so it skips the `Vec`. Both languages allow either approach.
+
+</details>
+
+You can also use both languages in one extension. If you already have a search engine in Rust, keep it. Zig can call it through a C ABI and handle the Postgres side.
+
+## What pguana handles
+
+Every extension has its own rules about which queries to accept. Every `ProcessUtility` hook that lets a command through has the same job: pass it to the next hook or to Postgres. In pguana, that's `args.next()`.
+
+<details>
+<summary>How ParadeDB passes a command to the next hook</summary>
+
+[ParadeDB's `pg_search`](https://github.com/paradedb/paradedb/blob/62294a4c4f15735fbe0c90a5836814d44cde621b/pg_search/src/api/v1.rs#L766-L811) checks for deprecated syntax. Its `unsafe` callback then forwards eight arguments. Here's the choice it makes, with the argument lists folded onto one line:
+
+```rust
+if let Some(previous) = PREV_PROCESS_UTILITY_HOOK {
+    pg_sys::ffi::pg_guard_ffi_boundary(|| {
+        previous(plan, query_string, read_only_tree, context, params, query_env, dest, qc)
+    });
+} else {
+    pg_sys::standard_ProcessUtility(
+        plan, query_string, read_only_tree, context, params, query_env, dest, qc,
+    );
+}
+```
+
+Here's how the same hook fits in pguana. `warnUtility` stands for the extension's own checks.
+
+```zig
+fn processUtility(args: *const pguana.hooks.process_utility.Args) void {
+    warnUtility(args.pstmt[0].utilityStmt);
+    args.next();
+}
+```
+
+[The hook implementation](https://github.com/baskingspot/pguana/blob/main/src/hook.zig#L182-L207) passes all eight arguments along. See [Hooks](#hooks) for a complete handler.
+
+</details>
+
+A [background worker](#background-workers) has another routine job: reload the configuration after `SIGHUP`. Once the worker connects, `pguana.bgworker.wait` handles that too.
+
+<details>
+<summary>How pg_pinecone and pg_zoekt reload the configuration</summary>
+
+[pg_pinecone](https://github.com/pinecone-io/pg_pinecone/blob/b7900f04f1f90e5c49caf9d62a73440cf7900de9/pg_pinecone/src/worker.rs#L565-L575) checks for a signal after the worker wakes up. [pg_zoekt](https://github.com/dolcetriade/pg_zoekt/blob/c30a9cdafe0caabb14bd27096327d963e50907bc/src/bgworker.rs#L352-L364) makes the same check at the top of its loop:
+
+```rust
+if BackgroundWorker::sighup_received() {
+    unsafe {
+        pg_sys::ProcessConfigFile(pg_sys::GucContext::PGC_SIGHUP);
+    }
+}
+```
+
+In [our worker](https://github.com/baskingspot/pguana/blob/main/examples/bgworker/src/root.zig#L51-L61), `connect` installs the signal handler. Each call to `wait` checks for a pending reload before it returns.
+
+```zig
+try pguana.bgworker.connect("postgres", null);
+while (true) {
+    pguana.bgworker.wait(100);
+    // Do one batch of work.
+}
+```
+
+This comparison covers the reload only. For example, `pg_pinecone` also uses the return value of `wait_latch` to decide when to exit.
+
+</details>
 
 # The manifest
 
@@ -538,6 +649,22 @@ SELECT pg_drop_replication_slot('notes_slot') IS NOT NULL;
 
 `pguana.c` is the PostgreSQL server header surface, translated at build time from the headers the extension is compiled against (18 or 19). It is the escape hatch for APIs without a wrapper yet; treat every use in extension code as an API gap.
 
+## Catch a parser error
+
+`pg_parse_query` expects a zero-terminated string. Here `sql_z` holds that string and `c` is `pguana.c`. The [validator](https://github.com/baskingspot/pguana/blob/main/docs/research/pg-strict/pguana/src/root.zig#L243-L277) treats a parse error as a null result:
+
+```zig
+const raw = pguana.guard.callRecoverable(c.pg_parse_query, .{sql_z.ptr}) catch |e| switch (e) {
+    error.PgError => {
+        pguana.err.clear();
+        return null;
+    },
+    else => return e,
+};
+```
+
+Use `callRecoverable` only for read-only calls that leave transaction state intact on error. For SQL that can change state, use a [subtransaction](#spi-and-transactions).
+
 ## Hooks
 
 Install the common hooks from `_PG_init` with the typed wrappers. Call `args.next()` to forward to the previous hook (or, for `process_utility`, PostgreSQL's `standard_ProcessUtility` when no previous hook exists):
@@ -724,7 +851,7 @@ When we passed the text `UPDATE t SET a = 1 WHERE id = 1` to `pg_strict_validate
 | `pg_strict_validate_update(text)`          |  442 ns |         523 ns |          451 ns |
 | `pg_strict_check_where_clause(text, text)` |  446 ns |         543 ns |          459 ns |
 
-The driver calls each function directly inside Postgres. The version function returns a short string. The other two call the Postgres parser. Rust's `unsafe` keyword adds no runtime check. These measurements include the different [allocation and traversal choices](#beyond-the-wrappers) in the two ports. They don't isolate the cost of pgrx itself.
+The driver calls each function directly inside Postgres. The version function returns a short string. The other two call the Postgres parser. Rust's `unsafe` keyword adds no runtime check. These measurements include the different [allocation and traversal choices](#why-not-rust) in the two ports. They don't isolate the cost of pgrx itself.
 
 ## Whole statements
 
