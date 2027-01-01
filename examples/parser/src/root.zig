@@ -518,7 +518,9 @@ fn ddlEvent(sql: []const u8) !pguana.Table(DdlEvent) {
     const raw = statements.get(0) orelse return .fromSlice(&.{});
     const stmt = raw.stmt() orelse return .fromSlice(&.{});
     const row = try describeDdlEvent(stmt) orelse return .fromSlice(&.{});
-    return .fromSlice(&.{row});
+    const rows = try pguana.allocator.alloc(DdlEvent, 1);
+    rows[0] = row;
+    return .fromSlice(rows);
 }
 
 /// Every recognized DDL statement in `sql`, the general inventory view.
