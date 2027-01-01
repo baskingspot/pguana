@@ -69,6 +69,12 @@ zig build test   # test the formatter locally and greet in a fresh Postgres clus
 zig build stop   # stop the development server
 ```
 
+The optional [pguana skill](skills/pguana) teaches a coding agent how to map Zig types to SQL and test the result inside Postgres. Install it in your extension project:
+
+```sh
+npx skills add baskingspot/pguana
+```
+
 ## Documentation
 
 - The [guide](https://baskingspot.dev/pguana/) shows how to create an extension, declare functions and types, use SPI and triggers, and test and package the result.

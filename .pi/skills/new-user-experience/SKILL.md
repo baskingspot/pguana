@@ -1,5 +1,7 @@
 ---
 name: new-user-experience
+metadata:
+  internal: "true"
 description: Run a structured new-user experience (NUX) walkthrough for pguana from a clean temp directory, following only the public docs, and produce a triage-ready friction report. Use when asked to test pguana onboarding, validate a new extension author's workflow, check docs or API ergonomics, or simulate a new user who has not seen pguana internals. Triggers on NUX, new user experience, onboarding test, fresh-user extension, develop an extension with pguana, docs walkthrough, "would a new user get through this".
 ---
 
@@ -57,6 +59,25 @@ the checkout, docs, or code.
 - Out of scope / do not touch: checkout sources, tests, build.zig,
   AGENTS.md, caches, user files, git commits/pushes
 ```
+
+## Compare the installed skill with docs alone
+
+For the default docs-only run, disable automatic skill discovery. A checkout
+can contain `skills/pguana` even if the handoff omits it.
+
+For a paired run, start two fresh sessions with identical tasks and cache
+conditions. Give only the second session the public `pguana` skill. Install it
+in a disposable project with `npx skills add baskingspot/pguana`. Record the
+installed revision and any reference files the agent actually reads. Do not
+prompt the agent to load the skill. Record whether it chooses to do so.
+
+Keep the same SQL assertions for both runs. Report failures that the skill
+prevents and extra work that it causes. File gaps in the public guide even if
+the skill supplies the answer.
+
+For a separate first-attempt comparison, use `eval/skill/` in the checkout.
+That test withholds compiler feedback. This walkthrough includes retries and
+measures time to a correct result.
 
 ## Rules of the walkthrough
 

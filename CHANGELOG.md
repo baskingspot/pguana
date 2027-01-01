@@ -7,6 +7,7 @@ All notable changes to pguana are recorded here. The format follows
 
 ### Added
 
+- Install the optional agent skill for PostgreSQL extensions with `npx skills add baskingspot/pguana`.
 - A minimal starter project in `starter/` with a valid `build.zig.zon` fingerprint, `greet(text)` returning `text`, and an in-backend SPI test. Extract it from the repository tarball into an empty directory, add pguana with `zig fetch --save`, then run `zig build test` and `zig build run -- -c "SELECT greet('Zig')"`.
 - `pguana.extension` and `pguana.function`: comptime manifest, argument names, defaults, volatility, parallel safety, STRICT inference, generated `CREATE FUNCTION` SQL, and the C ABI symbol exports.
 - `pguana.c`, `pguana.guard.call`, and the C shim: PostgreSQL 18 and 19 headers translated at build time and a setjmp guard that turns `ereport(ERROR)` into a Zig error. Caught errors poison the transaction until a subtransaction rollback; `pguana.guard.callRecoverable` is for read-only parse errors that can be recovered without poisoning.

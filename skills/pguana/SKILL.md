@@ -1,0 +1,31 @@
+---
+name: pguana
+description: Write and test server-side PostgreSQL extensions with pguana. Use when the user wants a Postgres extension in Zig, a pgrx port to Zig, or help with pguana functions, triggers, SPI or backend tests. Exclude client applications, database drivers, SQL migrations and Rust-only changes.
+---
+
+# PostgreSQL extensions in Zig
+
+Read `src/root.zig` first. For an existing project, keep the dependency pin. Start with the SQL contract. For a pgrx port, preserve names, defaults, NULL behavior, SQLSTATEs and side effects in tests.
+
+Load only what the task needs:
+
+- Empty directory only: [Start a project](references/start.md).
+- SPI, triggers, transaction recovery or C calls: [Backend rules](references/backend.md).
+- Missing API detail: search the [guide](https://baskingspot.dev/pguana/) for the symbol and read that section only. Prefer a local copy. Check the pinned package if versions differ. Skip full guide and README reads for a single function.
+
+## Declare the SQL surface
+
+- Register each function once under `pub const extension = pguana.extension(.{ ... })`. Map the SQL name to `pguana.function(implementation, .{ .args = .{"arg_name"} })`. The manifest replaces `#[pg_extern]`.
+- Map `integer` to `i32`, `bigint` to `i64`, `text` to `[]const u8` and SQL NULL to `?T`. An optional argument disables inferred `STRICT` for the whole function. Handle each null explicitly. An optional result alone does not change strictness.
+- Keep writes volatile and parallel unsafe. Declare `.immutable` only for results that depend solely on the inputs.
+- Allocate in the current Postgres context with `pguana.allocator`. For `!?[]const u8`, use `return try pguana.allocator.print("{s}", .{value});` so Zig coerces the payload after `try`. Never retain slices past their context reset.
+- Return `!T` for fallible functions. Use `return pguana.err.raise(.invalid_parameter_value, "message", .{});` for SQLSTATE 22023. Ordinary Zig errors become `XX000`.
+
+## Verify through SQL
+
+1. Run `zig build schema`. Check argument order, `STRICT`, volatility and DDL order. End every `pguana.sql` statement with `;`. The generator joins blocks without a terminator.
+2. Add a `pguana.case` under `pub const tests = pguana.tests(.{ .cases = .{ ... } })`. Call the SQL function through SPI. For expected errors use `.expect_error = .{ .sqlstate = .invalid_parameter_value, .message_contains = "message" }` and let the error propagate.
+3. Run `zig build test`. Check both host and backend output. Keep Zig `test` blocks pure. Even an unexecuted branch that calls `pguana.err.raise` can cause undefined symbols in the host test binary. Test that path inside Postgres.
+4. If the project has `tests/regress/sql`, run `zig build regress`. For a release, run `zig build package` for each target Postgres major. Check the library, control file and SQL under `dist/`.
+
+Report the commands and results. If you cannot run Postgres, name the untested SQL behavior.

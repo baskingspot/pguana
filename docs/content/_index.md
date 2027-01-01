@@ -65,6 +65,20 @@ zig build test   # test the formatter locally and greet in a fresh Postgres clus
 zig build stop   # stop the development server
 ```
 
+## Use a coding agent
+
+The optional [pguana skill](https://github.com/baskingspot/pguana/tree/main/skills/pguana) teaches a coding agent how to map Zig types to SQL and test the result inside Postgres. Install it in your extension project:
+
+```sh
+npx skills add baskingspot/pguana
+```
+
+For example, ask your agent:
+
+> Change `greet` to accept a null name and return `Hello, world!`. Show me the generated SQL and add a test that calls `greet(NULL)` inside Postgres.
+
+The skill works on its own. Only the installer needs `npx`. The extension still builds with Zig and Postgres.
+
 ## Import it
 
 The starter moves the formatter into `greetWith` so the same code can use two allocators. The host test passes `std.testing.allocator`. Inside Postgres, `greet` passes `pguana.allocator`. To set up a project by hand instead, run these commands in an empty directory named `greeting`:
