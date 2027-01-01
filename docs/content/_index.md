@@ -1035,6 +1035,16 @@ const body = (try conn.execRowsOne([]const u8, "SELECT body FROM notes WHERE id 
 
 `.expect_error` checks the SQLSTATE and a substring of the message; without it, any error fails the case. When a case fails, the runner prints the case name and the backend output captured from the cluster log; a `std.testing` assertion failure is reported as a test assertion failure instead of a SQLSTATE. Ordinary Zig `test` blocks in `src/root.zig` run as host tests under the same `zig build test`; check both the Zig test summary and the `pguana:` backend summary.
 
+Zig can skip tests in a file that the host test binary does not reference. A top-level import alone does not force discovery. If `src/names.zig` contains host tests, add this block to `src/root.zig`:
+
+```zig
+test {
+    _ = @import("names.zig");
+}
+```
+
+The discovery block counts as one host test. It does not register any backend cases.
+
 ## Regression tests
 
 `zig build regress` compares `psql` output from `tests/regress/sql/<name>.sql` against `tests/regress/expected/<name>.out`. With no SQL files, it prints a message and exits successfully.

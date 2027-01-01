@@ -31,7 +31,7 @@ Load only what the task needs:
 
 1. Run `zig build schema`. Check argument order, `STRICT`, volatility and DDL order. End every `pguana.sql` statement with `;`. The generator joins blocks without a terminator.
 2. Add a `pguana.case` under `pub const tests = pguana.tests(.{ .cases = .{ ... } })`. Call the SQL function through SPI. For expected errors use `.expect_error = .{ .sqlstate = .invalid_parameter_value, .message_contains = "message" }` and let the error propagate.
-3. Run `zig build test`. Check both host and backend output. Keep Zig `test` blocks pure. Even an unexecuted branch that calls `pguana.raise` can cause undefined symbols in the host test binary. Test that path inside Postgres.
+3. Run `zig build test`. Check host and backend counts. If Zig skips a file with host tests, add `test { _ = @import("names.zig"); }` to the root with the correct path. The block itself counts as one test. Keep Zig `test` blocks pure. Even an unexecuted branch that calls `pguana.raise` can cause undefined symbols in the host test binary. Test that path inside Postgres.
 4. If the project has `tests/regress/sql`, run `zig build regress`. For a release, run `zig build package` for each target Postgres major. Check the library, control file and SQL under `dist/`.
 
 Report the commands and results. If you cannot run Postgres, name the untested SQL behavior.
