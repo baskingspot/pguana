@@ -160,6 +160,13 @@ pub const TypeName = nodes.TypeName;
 pub const DeleteStmt = nodes.DeleteStmt;
 pub const SelectStmt = nodes.SelectStmt;
 pub const UpdateStmt = nodes.UpdateStmt;
+pub const catalog = @import("catalog.zig");
+pub const Relation = catalog.Relation;
+pub const lookupSysCache = catalog.lookup;
+pub const CatalogScan = catalog.CatalogScan;
+pub const Tuple = catalog.Tuple;
+pub const SysCache = catalog.SysCache;
+pub const SysCacheTuple = catalog.SysCacheTuple;
 
 // SPI.
 pub const spi = @import("spi.zig");
@@ -205,4 +212,5 @@ test {
 
     _ = @import("fmgr.zig");
     _ = @import("executor.zig");
+    _ = @import("catalog.zig");
 }

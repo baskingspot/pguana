@@ -25,6 +25,30 @@ pub const tests = pguana.tests(.{
         pguana.case("executor hook preserves deny and non-throwing paths", testExecutorDeny, .{}),
         pguana.case("executor hook propagates errors", testExecutorErrors, .{}),
         pguana.case("range vars resolve with a relation lock", testRangeVarLock, .{}),
+        pguana.case("syscache tuples read typed fields", testSysCacheRead, .{}),
+        pguana.case("syscache tuples reject a wrong field type", testSysCacheWrongType, .{
+            .expect_error = .{
+                .sqlstate = .datatype_mismatch,
+                .message_contains = "does not match",
+            },
+        }),
+        pguana.case("catalog scans reject user relations", testCatalogScanUserRelation, .{
+            .expect_error = .{
+                .sqlstate = .invalid_parameter_value,
+                .message_contains = "system catalog relation",
+            },
+        }),
+        pguana.case("catalog tuples reject a wrong field type", testCatalogTupleWrongType, .{
+            .expect_error = .{
+                .sqlstate = .datatype_mismatch,
+                .message_contains = "does not match",
+            },
+        }),
+        pguana.case(
+            "catalog tuple get indexes match names across tuples",
+            testCatalogTupleIndexing,
+            .{},
+        ),
     },
 });
 
@@ -317,4 +341,102 @@ fn testExecutorErrors() !void {
     try testing.expectEqualStrings("previous detail", report.detail);
     pguana.clearError();
     try testing.expectEqual(@as(u32, 1), ExecutorError.calls);
+}
+
+fn testSysCacheRead() !void {
+    const oid = pguana.TypeOid.int4.toOid();
+    const found = (try pguana.lookupSysCache(.type_oid, .{oid})) orelse
+        return error.MissingTuple;
+    var tuple = found;
+    defer tuple.release();
+    const name = try tuple.getByName(pguana.Name, "typname");
+    try testing.expectEqualStrings("int4", name.bytes());
+    const name_by_col = try tuple.get(pguana.Name, 1);
+    try testing.expectEqualStrings("int4", name_by_col.bytes());
+    const read_oid = try tuple.getByName(pguana.Oid, "oid");
+    try testing.expectEqual(oid.value, read_oid.value);
+
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const namespace = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pg_catalog'::regnamespace::oid",
+        .{},
+    )).?;
+    const relation = (try pguana.lookupSysCache(.rel_name_nsp, .{ "pg_class", namespace })) orelse
+        return error.MissingTuple;
+    var rel_tuple = relation;
+    defer rel_tuple.release();
+    const rel_name = try rel_tuple.getByName(pguana.Name, "relname");
+    try testing.expectEqualStrings("pg_class", rel_name.bytes());
+    const rel_name_by_col = try rel_tuple.get(pguana.Name, 1);
+    try testing.expectEqualStrings("pg_class", rel_name_by_col.bytes());
+}
+
+fn testSysCacheWrongType() !void {
+    const oid = pguana.TypeOid.int4.toOid();
+    const found = (try pguana.lookupSysCache(.type_oid, .{oid})) orelse
+        return error.MissingTuple;
+    var tuple = found;
+    defer tuple.release();
+    _ = try tuple.getByName(i64, "typname");
+}
+
+fn testCatalogScanUserRelation() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("CREATE TABLE catalog_scan_user_item (value bigint)", .{});
+    const relid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'catalog_scan_user_item'::regclass::oid",
+        .{},
+    )) orelse return error.MissingRelid;
+    var rel: pguana.Relation = try .open(relid, .access_share);
+    defer rel.close();
+    var scan: pguana.CatalogScan = try rel.catalogScan();
+    defer scan.close();
+}
+
+fn testCatalogTupleWrongType() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const relid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pg_class'::regclass::oid",
+        .{},
+    )) orelse return error.MissingRelid;
+    var rel: pguana.Relation = try .open(relid, .access_share);
+    defer rel.close();
+    var scan: pguana.CatalogScan = try rel.catalogScan();
+    defer scan.close();
+    const tuple = (try scan.next()) orelse return error.MissingTuple;
+    _ = try tuple.getByName(i64, "relname");
+}
+
+fn testCatalogTupleIndexing() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const relid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pg_class'::regclass::oid",
+        .{},
+    )).?;
+    var rel: pguana.Relation = try .open(relid, .access_share);
+    defer rel.close();
+    var scan: pguana.CatalogScan = try rel.catalogScan();
+    defer scan.close();
+    var seen: usize = 0;
+    while (try scan.next()) |tuple| {
+        try testing.expectEqualStrings("oid", tuple.columnName(0).?);
+        try testing.expectEqualStrings("relname", tuple.columnName(1).?);
+        const oid_by_col = try tuple.get(pguana.Oid, 0);
+        const oid_by_name = try tuple.getByName(pguana.Oid, "oid");
+        try testing.expectEqual(oid_by_col.value, oid_by_name.value);
+        const name_by_name = try tuple.getByName(pguana.Name, "relname");
+        const name_by_col = try tuple.get(pguana.Name, 1);
+        try testing.expectEqualStrings(name_by_name.bytes(), name_by_col.bytes());
+        seen += 1;
+        if (seen == 5) break;
+    }
+    try testing.expect(seen > 0);
 }

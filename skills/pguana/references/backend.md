@@ -16,6 +16,10 @@ Iterate with `while (rows.next())`. Both `rows.next()` and `rows.row()` are infa
 
 Use `row.get` for a copy in the pre-connect context. A `row.borrow` result expires at the next SPI execution or `finish`. Keep each backend test independent. Each case rolls back. Use `.setup` for shared fixtures.
 
+## Catalog reads
+
+Use `try pguana.lookupSysCache(.type_oid, .{oid})` for a single type. Unwrap the optional into a mutable tuple and `defer tuple.release()`. Pass `pguana.Oid`, not `u32`. For a catalog scan, close the scan before the relation. A row expires on the next `scan.next()` or `scan.close()`.
+
 ## Allocation lifetime
 
 Use `pguana.allocator` for backend allocations. Never use `std.heap.c_allocator` or a separate heap in extension code. Pass the allocator to Zig helpers. Use `std.testing.allocator` only in host tests.

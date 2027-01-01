@@ -186,6 +186,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 
 - [Hello](https://github.com/baskingspot/pguana/blob/main/examples/hello/src/root.zig): call a Zig function from SQL and test it inside Postgres.
 - [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
+- [Catalog](https://github.com/baskingspot/pguana/blob/main/examples/catalog/src/root.zig): open relations with lock modes, look up syscache entries, and scan catalog tuples.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
 - [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas and relations, read the search path, quote identifiers, and inspect `RangeVar` nodes.
@@ -582,6 +583,38 @@ var snapshot = pguana.freshSnapshot();
 defer snapshot.end();
 const count = try conn.execRowsOne(i64, "SELECT count(*) FROM t", .{});
 ```
+
+# Catalog access
+
+`pguana` catalog APIs wrap relation opens, system cache lookups, and simple catalog scans. Lock modes are named values such as `.access_share`, `.row_exclusive`, and `.access_exclusive`.
+
+```zig
+const relid = try pguana.relationOid(.{ .qualified = .{ .schema = "pg_catalog", .name = "pg_class" } });
+var rel: pguana.Relation = try .open(relid, .access_share);
+defer rel.close();
+
+var scan: pguana.CatalogScan = try rel.catalogScan();
+defer scan.close();
+while (try scan.next()) |tuple| {
+    const oid = try tuple.get(pguana.Oid, 0);
+    _ = oid;
+}
+```
+
+`pguana.Relation.open(oid, lock_mode)` takes `pguana.Oid` and `pguana.LockMode` and raises a PostgreSQL error for a missing relation; `tryOpen` returns null instead. `close` uses the lock mode recorded at open. `Relation` also exposes `oid()`, `name()`, `columnCount()`, and `columnName(col)`. `catalogScan()` scans a system catalog with PostgreSQL's catalog snapshot and rejects non-catalog relations; close the scan before closing the relation. `catalogScanBy(cache, keys)` uses the cache's catalog index with the same typed key signature checks as syscache lookup. A scanned `Tuple` borrows the scan and exposes 0-based `get(T, col)`, `getByName(T, name)`, `columnCount()`, and `columnName(col)`.
+
+Look up a system cache by its typed `pguana.SysCache` entry and typed keys:
+
+```zig
+if (try pguana.lookupSysCache(.type_oid, .{type_oid})) |found| {
+    var tuple = found;
+    defer tuple.release();
+    const name = try tuple.getByName(pguana.Name, "typname");
+    _ = name.bytes();
+}
+```
+
+The cache and key tuple are checked at comptime: the key count and each key type must match the cache's public catalog signature (`pguana.Oid`, `pguana.Name`, `[]const u8` for a `name`, `i16`, `i32`, `pguana.Char`, or `bool`). `lookupSysCache` returns null when no entry matches. The returned `SysCacheTuple` must be released exactly once with `release()`; 0-based `get(T, col)` and `getByName` validate the requested Zig type against the catalog column type before conversion. [The catalog example](https://github.com/baskingspot/pguana/tree/main/examples/catalog) opens relations, scans catalogs, uses indexed scans, and reads typed syscache fields.
 
 # Triggers
 
