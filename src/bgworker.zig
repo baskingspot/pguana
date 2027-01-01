@@ -25,11 +25,11 @@ pub fn requirePreload(extension_name: []const u8) void {
 }
 
 /// When a worker may start after a server restart.
-pub const StartTime = enum {
+pub const StartTime = enum(c.BgWorkerStartTime) {
     /// After crash recovery finishes.
-    recovery_finished,
+    recovery_finished = c.BgWorkerStart_RecoveryFinished,
     /// After the database reaches a consistent state.
-    consistent_state,
+    consistent_state = c.BgWorkerStart_ConsistentState,
 };
 
 /// Registration options for `pguana.bgworker.register`.
@@ -73,10 +73,7 @@ pub fn register(options: Options) err.Error!void {
     if (options.shared_memory) flags |= c.BGWORKER_SHMEM_ACCESS;
     if (options.database_connection) flags |= c.BGWORKER_BACKEND_DATABASE_CONNECTION;
     worker.bgw_flags = flags;
-    worker.bgw_start_time = switch (options.start_time) {
-        .recovery_finished => @intCast(c.BgWorkerStart_RecoveryFinished),
-        .consistent_state => @intCast(c.BgWorkerStart_ConsistentState),
-    };
+    worker.bgw_start_time = @backingInt(options.start_time);
     worker.bgw_restart_time = options.restart_time;
     try writeField(&worker.bgw_library_name, options.library_name);
     try writeField(&worker.bgw_function_name, options.function_name);

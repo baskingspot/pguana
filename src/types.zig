@@ -292,7 +292,7 @@ fn DatumView(comptime oid_const: c_int, comptime sql_name: []const u8) type {
             var ptr: [*]const u8 = undefined;
             const len = try guard.call(shim.pguana_type_output_text, .{
                 self.datum,
-                @intCast(oid_const),
+                oid_const,
                 &ptr,
             });
             return ptr[0..@intCast(len)];
@@ -533,29 +533,29 @@ pub fn returnClauseWith(comptime T: type, comptime Registry: type) []const u8 {
 }
 
 pub fn oidFor(comptime T: type) c.Oid {
-    if (T == bool) return @intCast(c.BOOLOID);
-    if (T == i16) return @intCast(c.INT2OID);
-    if (T == i32) return @intCast(c.INT4OID);
-    if (T == i64) return @intCast(c.INT8OID);
-    if (T == f32) return @intCast(c.FLOAT4OID);
-    if (T == f64) return @intCast(c.FLOAT8OID);
-    if (T == []const u8 or T == []u8 or T == Text) return @intCast(c.TEXTOID);
-    if (T == Bytea) return @intCast(c.BYTEAOID);
-    if (T == Uuid) return @intCast(c.UUIDOID);
-    if (T == Date) return @intCast(c.DATEOID);
-    if (T == Time) return @intCast(c.TIMEOID);
-    if (T == TimeTz) return @intCast(c.TIMETZOID);
-    if (T == Timestamp) return @intCast(c.TIMESTAMPOID);
-    if (T == TimestampTz) return @intCast(c.TIMESTAMPTZOID);
-    if (T == Interval) return @intCast(c.INTERVALOID);
-    if (T == Oid) return @intCast(c.OIDOID);
-    if (T == Name) return @intCast(c.NAMEOID);
-    if (T == Char) return @intCast(c.CHAROID);
-    if (T == Json) return @intCast(c.JSONOID);
-    if (T == Jsonb) return @intCast(c.JSONBOID);
-    if (T == Numeric) return @intCast(c.NUMERICOID);
-    if (T == Lsn) return @intCast(c.PG_LSNOID);
-    if (T == Xid) return @intCast(c.XIDOID);
+    if (T == bool) return c.BOOLOID;
+    if (T == i16) return c.INT2OID;
+    if (T == i32) return c.INT4OID;
+    if (T == i64) return c.INT8OID;
+    if (T == f32) return c.FLOAT4OID;
+    if (T == f64) return c.FLOAT8OID;
+    if (T == []const u8 or T == []u8 or T == Text) return c.TEXTOID;
+    if (T == Bytea) return c.BYTEAOID;
+    if (T == Uuid) return c.UUIDOID;
+    if (T == Date) return c.DATEOID;
+    if (T == Time) return c.TIMEOID;
+    if (T == TimeTz) return c.TIMETZOID;
+    if (T == Timestamp) return c.TIMESTAMPOID;
+    if (T == TimestampTz) return c.TIMESTAMPTZOID;
+    if (T == Interval) return c.INTERVALOID;
+    if (T == Oid) return c.OIDOID;
+    if (T == Name) return c.NAMEOID;
+    if (T == Char) return c.CHAROID;
+    if (T == Json) return c.JSONOID;
+    if (T == Jsonb) return c.JSONBOID;
+    if (T == Numeric) return c.NUMERICOID;
+    if (T == Lsn) return c.PG_LSNOID;
+    if (T == Xid) return c.XIDOID;
     if (T == AnyElement or T == AnyArray) return 0;
     if (comptime isArrayView(T)) return shim.pguana_array_oid(oidFor(T.pguana_array_elem));
     const info = @typeInfo(T);
@@ -658,10 +658,10 @@ pub fn decodeArg(comptime T: type, fcinfo: c.FunctionCallInfo, idx: c_int) err.E
 }
 
 fn textFamily(oid: c.Oid) bool {
-    return oid == @as(c.Oid, @intCast(c.TEXTOID)) or
-        oid == @as(c.Oid, @intCast(c.VARCHAROID)) or
-        oid == @as(c.Oid, @intCast(c.BPCHAROID)) or
-        oid == @as(c.Oid, @intCast(c.JSONOID));
+    return oid == c.TEXTOID or
+        oid == c.VARCHAROID or
+        oid == c.BPCHAROID or
+        oid == c.JSONOID;
 }
 
 fn textLike(comptime T: type) bool {
@@ -861,7 +861,7 @@ fn decodeDatumInner(
         shim.pguana_interval_get(d, &time, &day, &month);
         return .{ .time = time, .day = day, .month = month };
     }
-    if (T == Oid) return .{ .value = @intCast(c.DatumGetObjectId(d)) };
+    if (T == Oid) return .{ .value = c.DatumGetObjectId(d) };
     if (T == Name) {
         var data: [name_data_len]u8 = undefined;
         shim.pguana_name_get(d, &data);
@@ -961,7 +961,7 @@ fn encodeDatumInner(
         if (datum == 0) return error.OutOfMemory;
         return datum;
     }
-    if (T == Oid) return c.ObjectIdGetDatum(@intCast(value.value));
+    if (T == Oid) return c.ObjectIdGetDatum(value.value);
     if (T == Name) {
         const datum = shim.pguana_name_make(&value.data);
         if (datum == 0) return error.OutOfMemory;

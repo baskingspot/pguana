@@ -8,25 +8,17 @@ const testing = std.testing;
 const c = @import("pguana_c");
 
 /// The GUC context, matching PostgreSQL's `GucContext`.
-pub const Context = enum {
-    internal,
-    postmaster,
-    sighup,
-    su_backend,
-    backend,
-    suset,
-    userset,
+pub const Context = enum(c.GucContext) {
+    internal = c.PGC_INTERNAL,
+    postmaster = c.PGC_POSTMASTER,
+    sighup = c.PGC_SIGHUP,
+    su_backend = c.PGC_SU_BACKEND,
+    backend = c.PGC_BACKEND,
+    suset = c.PGC_SUSET,
+    userset = c.PGC_USERSET,
 
     fn cValue(self: Context) c.GucContext {
-        return switch (self) {
-            .internal => @intCast(c.PGC_INTERNAL),
-            .postmaster => @intCast(c.PGC_POSTMASTER),
-            .sighup => @intCast(c.PGC_SIGHUP),
-            .su_backend => @intCast(c.PGC_SU_BACKEND),
-            .backend => @intCast(c.PGC_BACKEND),
-            .suset => @intCast(c.PGC_SUSET),
-            .userset => @intCast(c.PGC_USERSET),
-        };
+        return @backingInt(self);
     }
 };
 
@@ -65,7 +57,7 @@ pub fn boolean(comptime options: BoolOptions) type {
                 &storage,
                 options.default,
                 comptime options.context.cValue(),
-                @intCast(options.flags),
+                options.flags,
                 null,
                 null,
                 null,
@@ -106,7 +98,7 @@ pub fn integer(comptime options: IntOptions) type {
     return struct {
         pub const guc_name = options.name;
 
-        var storage: c_int = @intCast(options.default);
+        var storage: c_int = options.default;
         var defined: bool = false;
 
         pub fn define() void {
@@ -117,11 +109,11 @@ pub fn integer(comptime options: IntOptions) type {
                 comptime cstr(options.short),
                 comptime cstr(options.long),
                 &storage,
-                @intCast(options.default),
-                @intCast(options.min),
-                @intCast(options.max),
+                options.default,
+                options.min,
+                options.max,
                 comptime options.context.cValue(),
-                @intCast(options.flags),
+                options.flags,
                 null,
                 null,
                 null,
@@ -177,7 +169,7 @@ pub fn real(comptime options: RealOptions) type {
                 options.min,
                 options.max,
                 comptime options.context.cValue(),
-                @intCast(options.flags),
+                options.flags,
                 null,
                 null,
                 null,
@@ -225,7 +217,7 @@ pub fn string(comptime options: StringOptions) type {
                 &storage,
                 comptime cstr(options.default),
                 comptime options.context.cValue(),
-                @intCast(options.flags),
+                options.flags,
                 null,
                 null,
                 null,
@@ -305,7 +297,7 @@ pub fn enumType(comptime T: type, comptime options: EnumOptions(T)) type {
                 @backingInt(options.default),
                 @ptrCast(&entries),
                 comptime options.context.cValue(),
-                @intCast(options.flags),
+                options.flags,
                 null,
                 null,
                 null,

@@ -173,7 +173,7 @@ fn coerceBytes(value: anytype) []const u8 {
 }
 
 fn oidForKind(kind: ParamKind) c.Oid {
-    return @intCast(switch (kind) {
+    return switch (kind) {
         .bool => c.BOOLOID,
         .int2 => c.INT2OID,
         .int4 => c.INT4OID,
@@ -183,7 +183,7 @@ fn oidForKind(kind: ParamKind) c.Oid {
         .text => c.TEXTOID,
         .bytea => c.BYTEAOID,
         .oid => c.OIDOID,
-    });
+    };
 }
 
 const CursorSlot = struct {

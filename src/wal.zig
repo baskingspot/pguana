@@ -17,7 +17,7 @@ const types = @import("types.zig");
 
 const runtime_safety = @import("builtin").mode.runtimeSafety();
 
-pub const page_size: usize = @intCast(c.BLCKSZ);
+pub const page_size: usize = c.BLCKSZ;
 pub const Lsn = types.Lsn;
 pub const Xid = types.Xid;
 pub const Oid = types.Oid;
@@ -151,7 +151,7 @@ pub const Reader = struct {
     /// `options.start_lsn`. The reader owns a child memory context; call
     /// `deinit` before that context resets.
     pub fn init(options: Options) err.Error!Reader {
-        if (options.start_lsn.value < @as(u64, @intCast(c.XLOG_BLCKSZ))) {
+        if (options.start_lsn.value < c.XLOG_BLCKSZ) {
             return err.raise(
                 .invalid_parameter_value,
                 "start LSN must be at least the first WAL page",
@@ -457,7 +457,7 @@ fn buildBlock(state: *c.XLogReaderState, id: u8) ?BlockRef {
             .db_oid = .{ .value = db_oid },
             .rel_number = rel_number,
         },
-        .fork = @fromBackingInt(@intCast(forknum)),
+        .fork = @fromBackingInt(forknum),
         .blockno = blockno,
         .flags = shim.pguana_wal_record_block_flags(state, @intCast(id)),
         .has_image = has_image,

@@ -217,9 +217,9 @@ pub fn createChildContext(parent: MemoryContext, name: [*:0]const u8) MemoryCont
     return c.AllocSetContextCreateInternal(
         parent,
         name,
-        @intCast(c.ALLOCSET_DEFAULT_MINSIZE),
-        @intCast(c.ALLOCSET_DEFAULT_INITSIZE),
-        @intCast(c.ALLOCSET_DEFAULT_MAXSIZE),
+        c.ALLOCSET_DEFAULT_MINSIZE,
+        c.ALLOCSET_DEFAULT_INITSIZE,
+        c.ALLOCSET_DEFAULT_MAXSIZE,
     );
 }
 

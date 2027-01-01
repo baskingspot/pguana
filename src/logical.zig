@@ -45,7 +45,10 @@ const c_chars_t = message_params[4].?;
 const c_origin_t = filter_params[1].?;
 const c_callbacks_t = init_params[0].?;
 
-pub const OutputType = enum { binary, textual };
+pub const OutputType = enum(c.OutputPluginOutputType) {
+    binary = c.OUTPUT_PLUGIN_BINARY_OUTPUT,
+    textual = c.OUTPUT_PLUGIN_TEXTUAL_OUTPUT,
+};
 
 // ast-grep-ignore: public-struct-field-default -- options bag passed to startup callbacks
 pub const OutputOptions = struct {
@@ -335,7 +338,7 @@ pub const Relation = extern struct {
     raw: c.Relation,
 
     pub fn oid(self: Relation) Oid {
-        return .{ .value = @intCast(shim.pguana_logical_relation_oid(self.raw)) };
+        return .{ .value = shim.pguana_logical_relation_oid(self.raw) };
     }
 
     pub fn relNumber(self: Relation) u32 {
@@ -348,7 +351,7 @@ pub const Relation = extern struct {
     }
 
     pub fn namespaceOid(self: Relation) Oid {
-        return .{ .value = @intCast(shim.pguana_logical_relation_namespace(self.raw)) };
+        return .{ .value = shim.pguana_logical_relation_namespace(self.raw) };
     }
 
     /// The schema name, allocated in the current memory context.
@@ -375,10 +378,10 @@ pub const Relation = extern struct {
         if (col >= self.columnCount()) {
             return err.raiseFmt(.invalid_parameter_value, "column {d} is out of range", .{col});
         }
-        return .{ .value = @intCast(shim.pguana_tupdesc_attr_typid(
+        return .{ .value = shim.pguana_tupdesc_attr_typid(
             self.tableDesc(),
             @intCast(col),
-        )) };
+        ) };
     }
 
     pub fn isRewrite(self: Relation) bool {
@@ -838,11 +841,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             var options: OutputOptions = .{};
             if (c_options != null) {
                 const raw_opts: *c.OutputPluginOptions = @ptrCast(c_options);
-                options.output_type = if (raw_opts.output_type ==
-                    c.OUTPUT_PLUGIN_TEXTUAL_OUTPUT)
-                    .textual
-                else
-                    .binary;
+                options.output_type = @fromBackingInt(raw_opts.output_type);
                 options.receive_rewrites = raw_opts.receive_rewrites;
             }
             var boundary = err.beginBoundary();
@@ -865,10 +864,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             raw.output_plugin_private = pointer;
             if (c_options != null) {
                 const raw_opts: *c.OutputPluginOptions = @ptrCast(c_options);
-                raw_opts.output_type = if (options.output_type == .textual)
-                    @intCast(c.OUTPUT_PLUGIN_TEXTUAL_OUTPUT)
-                else
-                    @intCast(c.OUTPUT_PLUGIN_BINARY_OUTPUT);
+                raw_opts.output_type = @backingInt(options.output_type);
                 raw_opts.receive_rewrites = options.receive_rewrites;
             }
         }
@@ -943,7 +939,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
                 state,
                 &ctx,
                 txn,
-                Lsn{ .value = @intCast(commit_lsn) },
+                Lsn{ .value = commit_lsn },
             });
         }
 
@@ -969,7 +965,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             else
                 @as([*]const u8, @ptrCast(message))[0..@intCast(message_size)];
             const value: Message = .{
-                .lsn = .{ .value = @intCast(message_lsn) },
+                .lsn = .{ .value = message_lsn },
                 .transactional = transactional,
                 .prefix = prefix_slice,
                 .payload = payload,
@@ -986,7 +982,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             const plugin = requireState(PluginState, raw_ctx);
             const state = &plugin.state;
             var ctx: Context = .init(requireContext(raw_ctx), false);
-            const origin: u32 = @intCast(origin_id);
+            const origin: u32 = origin_id;
             return callBool(plugin.scratch, &ctx, config.skip_origin, .{ state, &ctx, origin });
         }
 

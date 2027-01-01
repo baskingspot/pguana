@@ -41,7 +41,7 @@ pub const Trigger = struct {
         if (fcinfo == null) return null;
         const ctx = fcinfo.*.context;
         if (ctx == null) return null;
-        const is_trigger: c.NodeTag = @intCast(c.T_TriggerData);
+        const is_trigger: c.NodeTag = c.T_TriggerData;
         if (ctx.*.type != is_trigger) return null;
         return @ptrCast(@alignCast(ctx));
     }
@@ -56,24 +56,28 @@ pub const Trigger = struct {
     }
 
     pub fn when(self: Trigger) When {
-        const timing = self.td.tg_event & @as(u32, @intCast(c.TRIGGER_EVENT_TIMINGMASK));
-        if (timing == @as(u32, @intCast(c.TRIGGER_EVENT_BEFORE))) return .before;
-        if (timing == @as(u32, @intCast(c.TRIGGER_EVENT_INSTEAD))) return .instead;
-        return .after;
+        const timing = self.td.tg_event & c.TRIGGER_EVENT_TIMINGMASK;
+        return switch (timing) {
+            c.TRIGGER_EVENT_BEFORE => .before,
+            c.TRIGGER_EVENT_INSTEAD => .instead,
+            else => .after,
+        };
     }
 
     pub fn level(self: Trigger) Level {
-        const row_bit: u32 = @intCast(c.TRIGGER_EVENT_ROW);
+        const row_bit: u32 = c.TRIGGER_EVENT_ROW;
         return if ((self.td.tg_event & row_bit) != 0) .row else .statement;
     }
 
     pub fn operation(self: Trigger) Operation {
-        const op_mask: u32 = @intCast(c.TRIGGER_EVENT_OPMASK);
+        const op_mask: u32 = c.TRIGGER_EVENT_OPMASK;
         const op = self.td.tg_event & op_mask;
-        if (op == @as(u32, @intCast(c.TRIGGER_EVENT_INSERT))) return .insert;
-        if (op == @as(u32, @intCast(c.TRIGGER_EVENT_UPDATE))) return .update;
-        if (op == @as(u32, @intCast(c.TRIGGER_EVENT_DELETE))) return .delete;
-        return .truncate;
+        return switch (op) {
+            c.TRIGGER_EVENT_INSERT => .insert,
+            c.TRIGGER_EVENT_UPDATE => .update,
+            c.TRIGGER_EVENT_DELETE => .delete,
+            else => .truncate,
+        };
     }
 
     /// The OLD row for a row-level UPDATE or DELETE. Null for INSERT,
