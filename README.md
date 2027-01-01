@@ -7,7 +7,7 @@
 
 Write PostgreSQL extensions in Zig.
 
-Postgres already has a memory allocator. In Zig, you can hand it to the standard library. That's one reason we like Zig for extensions that spend most of their time in the Postgres C API.
+Postgres already parsed the query. Your hook can borrow its tree and check `query.hasWhereClause()` without parsing the SQL again. And when Zig needs memory, you can give the standard library the allocator Postgres already uses.
 
 ```zig
 const pguana = @import("pguana");
@@ -23,30 +23,16 @@ fn greet(name: []const u8) ![]const u8 {
 }
 ```
 
-`SELECT greet('Zig')` returns `Hello, Zig!`. Zig formats the string and Postgres frees the memory when it resets the current context. pguana generates the `CREATE FUNCTION` statement and the C entry point from the same declaration.
+`SELECT greet('Zig')` returns `Hello, Zig!`. Postgres frees the string when it resets the current memory context. pguana generates the SQL declaration and C entry point from the same function.
 
-pguana is incubating. [Try the extension](#install) or [see why we chose Zig](https://baskingspot.dev/pguana/#why-zig).
+pguana is incubating. [Try it](#install) or read [why we chose Zig](https://baskingspot.dev/pguana/guide/#why-zig).
 
 ## What is in it
 
-- [Platforms and compatibility](https://baskingspot.dev/pguana/#platforms-and-compatibility): when to rebuild an extension and what can change between releases.
-- [Why Zig](https://baskingspot.dev/pguana/#why-zig): why we like Zig for Postgres hooks and where we'd use Rust.
-- [The manifest](https://baskingspot.dev/pguana/#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
-- [Types](https://baskingspot.dev/pguana/#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
-- [Memory contexts](https://baskingspot.dev/pguana/#memory-contexts): choose where Zig allocates and when Postgres frees the memory.
-- [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.raise`, `pguana.log`, and the exception guard.
-- [SPI and transactions](https://baskingspot.dev/pguana/#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
-- [Triggers](https://baskingspot.dev/pguana/#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
-- [GUCs](https://baskingspot.dev/pguana/#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
-- [Roles](https://baskingspot.dev/pguana/#roles): read-only current, session, and authenticated identities, role lookup, membership, and SET ROLE state.
-- [Names and relations](https://baskingspot.dev/pguana/#names-and-relations): namespace, relation, function and type lookups, the search path, identifier quoting, and typed `RangeVar` views.
-- [WAL inspection](https://baskingspot.dev/pguana/#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
-- [Logical decoding](https://baskingspot.dev/pguana/#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
-- [C API and hooks](https://baskingspot.dev/pguana/#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
-- [Background workers](https://baskingspot.dev/pguana/#background-workers): preload checks, latch waits, and top-level transactions.
-- [Tests and benchmarks](https://baskingspot.dev/pguana/#tests-and-benchmarks): in-backend cases, regression tests, and benchmark rows.
-- [Packaging and install](https://baskingspot.dev/pguana/#packaging-and-install): `zig build package`, `install-pg`, and upgrade scripts.
-- [Performance](https://baskingspot.dev/pguana/#performance): the Zig port of `pg_strict` validated SQL in 451 ns versus 523 ns for upstream Rust, with no clear difference for the full `UPDATE`.
+- [SQL functions](https://baskingspot.dev/pguana/guide/#types): use `?T` for a nullable argument and `Table(Row)` for a table result.
+- [Queries](https://baskingspot.dev/pguana/guide/#spi-and-transactions): run SQL in the caller's transaction with `pguana.spi.connect()`.
+- [Hooks](https://baskingspot.dev/pguana/guide/#hooks): inspect a statement before execution and forward it with `try args.next()`.
+- [Packaging](https://baskingspot.dev/pguana/guide/#packaging-and-install): build an archive with the shared library, control file and upgrade scripts.
 
 Not implemented:
 
@@ -54,7 +40,7 @@ Not implemented:
 
 ## Install
 
-Start in an empty directory. Both options give you the same extension.
+Start in an empty directory as a non-root user. Both options give you the same extension.
 
 **With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 on Linux (x86_64 or aarch64, glibc). Install the server headers and `pg_config`. Check the directory from `pg_config --bindir` for the server binaries and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
 
@@ -62,7 +48,7 @@ Start in an empty directory. Both options give you the same extension.
 curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
 ```
 
-**With Nix**, the [baskingspot/nix](https://github.com/baskingspot/nix) shell provides Zig, PostgreSQL 18, `ziglint`, Shed and `just`.
+**With Nix (optional)**, the [baskingspot/nix](https://github.com/baskingspot/nix) shell provides Zig, PostgreSQL 18, `ziglint`, Shed and `just`.
 
 ```sh
 nix flake init -t github:baskingspot/pguana
@@ -91,11 +77,15 @@ The optional [pguana skill](skills/pguana) teaches a coding agent how to map Zig
 npx skills add baskingspot/pguana
 ```
 
+pguana builds with Zig 0.17.1 and PostgreSQL 18 or 19.
+
 ## Documentation
 
-- The [guide](https://baskingspot.dev/pguana/) shows how to create an extension, declare functions and types, use SPI and triggers, and test and package the result.
-- The [API reference](https://baskingspot.dev/pguana/api/) documents every symbol.
-- [`examples/`](examples/) has the reference extension `hello`, `walinspect`, `logical`, `gucs`, and smaller examples for each area.
+- [Quickstart](https://baskingspot.dev/pguana/): call your first function from SQL and test it in Postgres.
+- [Guide](https://baskingspot.dev/pguana/guide/): choose a memory context, handle errors and work with server internals.
+- [API reference](https://baskingspot.dev/pguana/api/): look up a signature or the lifetime of a borrowed value.
+- [Examples](examples/): build and run an extension for each subsystem.
+- [Agent skill evaluation](eval/skill/): compare first attempts with and without the skill.
 
 ## Work on it
 

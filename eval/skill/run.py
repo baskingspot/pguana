@@ -29,7 +29,7 @@ def generate(case, model, zig_skill, question=None):
                 ".zig-cache", "zig-out", "zig-pkg", ".pguana", "dist"
             ),
         )
-        shutil.copy(ROOT / "docs/content/_index.md", case / "guide.md")
+        shutil.copy(ROOT / "docs/content/guide/_index.md", case / "guide.md")
         shutil.copy(ROOT / "README.md", case / "README.md")
     cmd = [
         "pi",

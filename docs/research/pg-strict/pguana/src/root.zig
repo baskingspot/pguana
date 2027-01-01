@@ -79,8 +79,8 @@ fn fini() void {
     pguana.hooks.post_parse_analyze.remove();
 }
 
-fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
-    args.next();
+fn postParseAnalyzeHook(args: *const pguana.PostParseAnalyzeArgs) !void {
+    try args.next();
     const update = update_mode.get();
     const delete = delete_mode.get();
     if (update == .off and delete == .off) return;
@@ -96,7 +96,7 @@ fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void 
     };
     const message = violationMessage(operation, true);
     switch (mode) {
-        .on => pguana.err.fail(.raise_exception, message, .{}),
+        .on => return pguana.raise(.raise_exception, message, .{}),
         .warn => pguana.log.warning("{s}", .{message}),
         .off => {},
     }

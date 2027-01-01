@@ -1,6 +1,6 @@
 //! In-backend benchmark rows for the pguana runtime: direct calls, the
-//! allocator, the guard frame, and SPI in its exec, query, prepared, and
-//! array-parameter forms.
+//! allocator, the guard frame, SPI in its exec, query, prepared, and
+//! array-parameter forms, and direct versus guarded hook forwarding.
 
 const pguana = @import("pguana");
 
@@ -141,4 +141,87 @@ fn countCalls(b: *pguana.Bench, order: pguana.FunctionHookOrder) !void {
         _ = try stmt.exec(.{});
         if (Counter.calls != 32) return error.WrongCallCount;
     }
+}
+
+// Each helper installs one handler for the loop and removes it on exit, so
+// repeated samples never stack or leak registrations.
+fn Forward(comptime Args: type) type {
+    return struct {
+        var calls: u64 = 0;
+
+        fn direct(args: *const Args) !void {
+            calls += 1;
+            args.nextUnchecked();
+        }
+
+        fn guarded(args: *const Args) !void {
+            calls += 1;
+            try args.next();
+        }
+    };
+}
+
+const PostParseHook = Forward(pguana.PostParseAnalyzeArgs);
+
+/// One unprepared SPI SELECT per iteration, so PostgreSQL parses and analyzes
+/// the statement each time and the post-parse hook forwards once per query.
+fn runPostParseHook(
+    b: *pguana.Bench,
+    handler: *const fn (*const pguana.PostParseAnalyzeArgs) anyerror!void,
+) !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    PostParseHook.calls = 0;
+    pguana.hooks.post_parse_analyze.set(handler);
+    defer pguana.hooks.post_parse_analyze.remove();
+    var sink: i64 = 0;
+    defer b.keepAlive(sink);
+    while (b.loop()) {
+        const value = (try conn.queryOne(i32, "SELECT add(2, 3)", .{})) orelse
+            return error.MissingRow;
+        if (value != 5) return error.WrongValue;
+        sink +%= value;
+    }
+    if (PostParseHook.calls != b.n) return error.WrongCallCount;
+}
+
+pub fn benchHookPostParseDirect(b: *pguana.Bench) !void {
+    return runPostParseHook(b, PostParseHook.direct);
+}
+
+pub fn benchHookPostParseGuarded(b: *pguana.Bench) !void {
+    return runPostParseHook(b, PostParseHook.guarded);
+}
+
+const ExecutorHook = Forward(pguana.ExecutorRunArgs);
+
+/// One prepared SPI SELECT per iteration, so the executor-run hook forwards
+/// once per execution and its result proves the plan ran.
+fn runExecutorHook(
+    b: *pguana.Bench,
+    handler: *const fn (*const pguana.ExecutorRunArgs) anyerror!void,
+) !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var stmt = try conn.prepare("SELECT add(2, 3)", .{});
+    defer stmt.free();
+    ExecutorHook.calls = 0;
+    pguana.hooks.executor_run.set(handler);
+    defer pguana.hooks.executor_run.remove();
+    var sink: i64 = 0;
+    defer b.keepAlive(sink);
+    while (b.loop()) {
+        const value = (try stmt.queryOne(i32, .{})) orelse return error.MissingRow;
+        if (value != 5) return error.WrongValue;
+        sink +%= value;
+    }
+    if (ExecutorHook.calls != b.n) return error.WrongCallCount;
+}
+
+pub fn benchHookExecutorDirect(b: *pguana.Bench) !void {
+    return runExecutorHook(b, ExecutorHook.direct);
+}
+
+pub fn benchHookExecutorGuarded(b: *pguana.Bench) !void {
+    return runExecutorHook(b, ExecutorHook.guarded);
 }

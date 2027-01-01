@@ -11,7 +11,7 @@ Load only what the task needs:
 
 - Empty directory only: [Start a project](references/start.md).
 - SPI, triggers, hooks, memory contexts or errors: [Backend rules](references/backend.md).
-- Missing API detail: search the [guide](https://baskingspot.dev/pguana/) for the symbol and read that section only. Prefer a local copy. Check the pinned package if versions differ. Skip full guide and README reads for a single function.
+- Missing API detail: search the [guide](https://baskingspot.dev/pguana/guide/) for the symbol and read that section only. Prefer a local copy. Check the pinned package if versions differ. Skip full guide and README reads for a single function.
 
 ## Declare the SQL surface
 

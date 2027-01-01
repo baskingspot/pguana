@@ -1,4 +1,4 @@
-# The pguana guide, at baskingspot.dev/pguana/. Built with `just doc`.
+# The pguana quickstart, at baskingspot.dev/pguana/. Built with `just doc`.
 base_url = "https://baskingspot.dev/pguana"
 theme = "baskingspot"
 title = "pguana"

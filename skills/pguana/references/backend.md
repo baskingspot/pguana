@@ -43,7 +43,7 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 - `try pguana.guard.call(f, args)` converts a Postgres `ERROR` to `error.PgError`. Put the guard around the C call itself. A `longjmp` skips any `defer` between the error and the guard.
 - A guard does not roll back a transaction. Propagate the error unless you have a recovery boundary.
 - Reserve `guard.callRecoverable` for calls known to leave transaction state intact on error. A read-only query alone does not establish that guarantee.
-- For a `void` hook, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.rethrow(e)` after the helper's cleanup.
+- For a raw `void` callback that permits errors, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.rethrow(e)` after the helper's cleanup.
 
 ## Postgres objects
 
@@ -68,7 +68,9 @@ For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` 
 
 For a rewrite, use `const copy = try args.copyForRewrite();`. Edit only nodes from `copy.statement()`. Forward the copy instead of the original.
 
-To forward a statement, call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
+Use `!void` handlers for `process_utility`, `post_parse_analyze`, `executor_run` and `object_access`. Forward once with `try args.next()`. Return `pguana.raise(...)` to reject a statement. `args.nextUnchecked()` can skip cleanup on a Postgres error. Before utility forwarding, close SPI and restore the original memory context. Do not retain transaction resources across the call.
+
+In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
 
 For relation privilege checks, `pguana.hooks.executor_check_perms.set(handler)` observes `ExecutorCheckPerms_hook`. Read required operations and typed relation and role OIDs from `args.permissionInfos()` or `args.events()`, not from `args.rangeTable()`. Return `.allow` or call `args.deny("message", .{})`; when `args.ereport_on_violation` is false, `args.deny` returns `.deny` and the wrapper returns false without raising.
 

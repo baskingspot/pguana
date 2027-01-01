@@ -76,6 +76,8 @@ pub const tests = pguana.tests(.{
         ),
         pguana.case("executor run remove keeps later hooks", testExecutorRunRemoveLater, .{}),
         pguana.case("object access remove keeps later hooks", testObjectAccessRemoveLater, .{}),
+        pguana.case("previous hook errors run defers", testObjectAccessForwardError, .{}),
+        pguana.case("hook forwarding modes keep the outer guard", testHookForwardingModes, .{}),
         pguana.case("range vars resolve with a relation lock", testRangeVarLock, .{}),
         pguana.case("syscache tuples read typed fields", testSysCacheRead, .{}),
         pguana.case("syscache tuples reject a wrong field type", testSysCacheWrongType, .{
@@ -1196,6 +1198,7 @@ const ObjectAccessPrevious = struct {
 
     var calls: u32 = 0;
     var deny = false;
+    var fail_next = false;
 
     fn hook(
         _: params[0].?,
@@ -1205,6 +1208,13 @@ const ObjectAccessPrevious = struct {
         arg: params[4].?,
     ) callconv(.c) void {
         calls += 1;
+        if (fail_next) {
+            fail_next = false;
+            pguana.fail(.raise_exception, "previous object access hook failed", .{
+                .detail = "previous object access detail",
+                .hint = "previous object access hint",
+            });
+        }
         if (!deny) return;
         const payload: *c.ObjectAccessNamespaceSearch =
             @ptrCast(@alignCast(arg orelse return));
@@ -1224,9 +1234,9 @@ const ObjectAccessHandler = struct {
     var calls: u32 = 0;
     var saw_denial = false;
 
-    fn handle(args: *const pguana.ObjectAccessArgs) void {
+    fn handle(args: *const pguana.ObjectAccessArgs) anyerror!void {
         calls += 1;
-        args.next();
+        try args.next();
         if (args.namespaceSearch()) |search| {
             saw_denial = !search.result();
             search.deny();
@@ -1272,7 +1282,9 @@ const ExecutorRunHooks = struct {
         _: params[2].?,
     ) callconv(.c) void {}
 
-    fn handle(_: *const pguana.ExecutorRunArgs) void {}
+    fn handle(args: *const pguana.ExecutorRunArgs) anyerror!void {
+        return args.next();
+    }
 };
 
 fn testExecutorRunRemoveLater() !void {
@@ -1303,8 +1315,128 @@ fn testObjectAccessRemoveLater() !void {
     try testing.expectEqual(ObjectAccessPrevious.later, c.object_access_hook);
 
     c.object_access_hook = installed_object_access_hook;
+    ObjectAccessPrevious.deny = false;
+    ObjectAccessPrevious.calls = 0;
+    const allowed = try pguana.guard.call(
+        c.RunNamespaceSearchHook,
+        .{ c.NamespaceRelationId, false },
+    );
+    try testing.expect(allowed);
+    try testing.expectEqual(@as(u32, 1), ObjectAccessPrevious.calls);
     pguana.hooks.object_access.remove();
     try testing.expectEqual(ObjectAccessPrevious.hook, c.object_access_hook);
+}
+
+const ObjectAccessSearch = struct {
+    pub fn call(_: ObjectAccessSearch) !void {
+        _ = try pguana.guard.call(pguana.c.RunNamespaceSearchHook, .{
+            pguana.c.NamespaceRelationId,
+            false,
+        });
+    }
+};
+
+const HookFixture = struct {
+    const Mode = enum { guarded, unchecked, rethrow, returned, oom, swallow };
+    var mode: Mode = .guarded;
+    var cleaned: u32 = 0;
+
+    fn handle(args: *const pguana.ObjectAccessArgs) !void {
+        defer cleaned += 1;
+        switch (mode) {
+            .guarded => try args.next(),
+            .unchecked => args.nextUnchecked(),
+            .rethrow => pguana.fail(.raise_exception, "handler rethrow failed", .{}),
+            .returned => return error.HookRejected,
+            .oom => return error.OutOfMemory,
+            // Even a handler that discards the error cannot clear poison.
+            .swallow => args.next() catch pguana.clearError(),
+        }
+    }
+
+    fn expectFailure(
+        how: Mode,
+        state: pguana.SqlState,
+        message: []const u8,
+        cleanup_count: u32,
+    ) !void {
+        mode = how;
+        defer mode = .guarded;
+        cleaned = 0;
+        try testing.expectError(error.PgError, pguana.subtransaction(ObjectAccessSearch{}));
+        try testing.expectEqualStrings(message, pguana.currentError().message);
+        try testing.expect(pguana.consumeError(error.PgError, state));
+        try testing.expectEqual(cleanup_count, cleaned);
+
+        mode = .guarded;
+        try (ObjectAccessSearch{}).call();
+        try testing.expectEqual(cleanup_count + 1, cleaned);
+    }
+};
+
+fn testObjectAccessForwardError() !void {
+    const c = pguana.c;
+    const old = c.object_access_hook;
+    defer c.object_access_hook = old;
+    c.object_access_hook = ObjectAccessPrevious.hook;
+    ObjectAccessPrevious.deny = false;
+    ObjectAccessPrevious.fail_next = true;
+    HookFixture.cleaned = 0;
+    pguana.hooks.object_access.set(HookFixture.handle);
+    defer pguana.hooks.object_access.remove();
+
+    try testing.expectError(error.PgError, pguana.subtransaction(ObjectAccessSearch{}));
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .raise_exception);
+    try testing.expectEqualStrings("previous object access hook failed", report.message);
+    try testing.expectEqualStrings("previous object access detail", report.detail);
+    try testing.expectEqualStrings("previous object access hint", report.hint);
+    pguana.clearError();
+    try testing.expectEqual(@as(u32, 1), HookFixture.cleaned);
+
+    const allowed = try pguana.guard.call(c.RunNamespaceSearchHook, .{
+        c.NamespaceRelationId,
+        false,
+    });
+    try testing.expect(allowed);
+    try testing.expectEqual(@as(u32, 2), HookFixture.cleaned);
+
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    try testing.expectEqual(@as(?i32, 1), try conn.queryOne(i32, "SELECT 1", .{}));
+}
+
+fn testHookForwardingModes() !void {
+    const c = pguana.c;
+    const old = c.object_access_hook;
+    defer c.object_access_hook = old;
+    c.object_access_hook = ObjectAccessPrevious.hook;
+    ObjectAccessPrevious.deny = false;
+    pguana.hooks.object_access.set(HookFixture.handle);
+    defer pguana.hooks.object_access.remove();
+
+    ObjectAccessPrevious.fail_next = true;
+    try HookFixture.expectFailure(
+        .unchecked,
+        .raise_exception,
+        "previous object access hook failed",
+        0,
+    );
+    ObjectAccessPrevious.fail_next = true;
+    try HookFixture.expectFailure(
+        .swallow,
+        .raise_exception,
+        "previous object access hook failed",
+        1,
+    );
+    try HookFixture.expectFailure(.rethrow, .raise_exception, "handler rethrow failed", 0);
+    try HookFixture.expectFailure(
+        .returned,
+        .internal_error,
+        "unhandled Zig error: HookRejected",
+        1,
+    );
+    try HookFixture.expectFailure(.oom, .out_of_memory, "out of memory", 1);
 }
 
 fn testFnExtraContextReset() !void {

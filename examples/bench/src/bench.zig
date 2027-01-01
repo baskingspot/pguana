@@ -15,4 +15,8 @@ pub const benchmarks = .{
     pguana.benchmark("SpiQuery", impl.benchSpiQuery),
     pguana.benchmark("SpiPrepared", impl.benchSpiPrepared),
     pguana.benchmark("SpiArrayParam", impl.benchSpiArrayParam),
+    pguana.benchmark("HookPostParseDirect", impl.benchHookPostParseDirect),
+    pguana.benchmark("HookPostParseGuarded", impl.benchHookPostParseGuarded),
+    pguana.benchmark("HookExecutorDirect", impl.benchHookExecutorDirect),
+    pguana.benchmark("HookExecutorGuarded", impl.benchHookExecutorGuarded),
 };

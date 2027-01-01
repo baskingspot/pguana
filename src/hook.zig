@@ -39,17 +39,46 @@ pub fn hookFn(comptime HookType: type) type {
     return fn_type;
 }
 
+/// Run a hook handler inside a PostgreSQL error boundary. Without a handler,
+/// forward directly so a disabled wrapper adds no boundary. The outer guard
+/// captures a direct rethrow; a returned error arrives in the nested error
+/// union. Both reach `boundary.fail` with the report preserved.
+fn runHook(
+    comptime Args: type,
+    handler: ?*const fn (*const Args) anyerror!void,
+    args: *const Args,
+) void {
+    const active = handler orelse {
+        args.nextUnchecked();
+        return;
+    };
+    const Dispatch = struct {
+        fn call(
+            hook: *const fn (*const Args) anyerror!void,
+            hook_args: *const Args,
+        ) anyerror!void {
+            return hook(hook_args);
+        }
+    };
+    var boundary = err.beginBoundary();
+    const result = guard.call(Dispatch.call, .{ active, args }) catch |e| boundary.fail(e);
+    result catch |e| boundary.fail(e);
+    boundary.check();
+}
+
 /// The `ProcessUtility_hook` hook. Install a handler with
-/// `pguana.hooks.process_utility.set(fn)` from `_PG_init`; call `args.next()`
-/// to forward to the previous hook or PostgreSQL's standard implementation.
+/// `pguana.hooks.process_utility.set(fn)` from `_PG_init`; call
+/// `try args.next()` to forward to the previous hook or PostgreSQL's standard
+/// implementation.
 pub const process_utility = struct {
     const hook_fn = hookFn(c.ProcessUtility_hook_type);
     const hook_params = @typeInfo(hook_fn).@"fn".param_types;
 
     /// The arguments passed to a `ProcessUtility` hook. Root alias:
-    /// `pguana.ProcessUtilityArgs`. All pointers borrow the hook call unless
-    /// copied with `copyForRewrite`.
+    /// `pguana.ProcessUtilityArgs`. Inspect the borrowed statement before
+    /// forwarding. A procedure can commit and release the plan during `next`.
     pub const Args = struct {
+        entry_context: c.MemoryContext,
         pstmt: hook_params[0].?,
         query_string: hook_params[1].?,
         read_only_tree: hook_params[2].?,
@@ -59,14 +88,26 @@ pub const process_utility = struct {
         dest: hook_params[6].?,
         completion_tag: hook_params[7].?,
 
-        /// Forward and return a Zig error so the caller's defers run on ERROR.
-        pub fn nextGuarded(self: *const Args) err.Error!void {
-            try guard.call(Args.next, .{self});
+        /// Forward to the previously installed hook, or to
+        /// `standard_ProcessUtility` when there is none. Close SPI and restore
+        /// the entry memory context first. Do not retain transaction resources
+        /// across this call. On ERROR, `try` runs the handler's defers.
+        pub fn next(self: *const Args) err.Error!void {
+            // VACUUM and non-atomic CALL can commit. Never let the guard
+            // restore a transaction-local context selected by the handler.
+            if (c.CurrentMemoryContext != self.entry_context) {
+                return err.raise(
+                    .invalid_parameter_value,
+                    "restore the utility hook's memory context before forwarding",
+                    .{},
+                );
+            }
+            return guard.call(Args.nextUnchecked, .{self});
         }
 
-        /// Forward to the previously installed hook, or to
-        /// `standard_ProcessUtility` when there is none.
-        pub fn next(self: *const Args) void {
+        /// Forward without a PostgreSQL exception frame. A PostgreSQL error
+        /// longjmps past the handler and skips its defers.
+        pub fn nextUnchecked(self: *const Args) void {
             if (previous) |prev| {
                 prev(
                     self.pstmt,
@@ -94,7 +135,8 @@ pub const process_utility = struct {
 
         /// Deep-copy the plan before a rewrite, even when the input is writable.
         /// As in standard_ProcessUtility, mark the new tree writable. All other
-        /// arguments still borrow the current hook call. Forward once.
+        /// arguments still borrow the current hook call. Forward once with
+        /// `try copy.next()`.
         pub fn copyForRewrite(self: *const Args) err.Error!Args {
             const utility_plan: *c.PlannedStmt = self.pstmt orelse
                 return err.raise(.internal_error, "utility hook has no plan", .{});
@@ -124,12 +166,12 @@ pub const process_utility = struct {
     };
 
     var previous: c.ProcessUtility_hook_type = null;
-    var active_hook: ?*const fn (*const Args) void = null;
+    var active_hook: ?*const fn (*const Args) anyerror!void = null;
     var installed = false;
 
     /// Install or replace the handler. The first call captures the previous
     /// hook and chains to it from `Args.next`.
-    pub fn set(hook: *const fn (*const Args) void) void {
+    pub fn set(hook: *const fn (*const Args) anyerror!void) void {
         active_hook = hook;
         if (!installed) {
             previous = c.ProcessUtility_hook;
@@ -158,6 +200,7 @@ pub const process_utility = struct {
         completion_tag: hook_params[7].?,
     ) callconv(.c) void {
         const args: Args = .{
+            .entry_context = c.CurrentMemoryContext,
             .pstmt = pstmt,
             .query_string = query_string,
             .read_only_tree = read_only_tree,
@@ -167,21 +210,13 @@ pub const process_utility = struct {
             .dest = dest,
             .completion_tag = completion_tag,
         };
-        const handler = active_hook orelse return args.next();
-        var boundary = err.beginBoundary();
-        // A direct next() or rethrow can longjmp past the handler.
-        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
-        boundary.check();
-    }
-
-    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
-        handler(args);
+        runHook(Args, active_hook, &args);
     }
 };
 
 /// The `post_parse_analyze_hook` hook. Install a handler with
 /// `pguana.hooks.post_parse_analyze.set(fn)` from `_PG_init`; call
-/// `args.next()` to forward to the previous hook.
+/// `try args.next()` to forward to the previous hook.
 pub const post_parse_analyze = struct {
     const hook_fn = hookFn(c.post_parse_analyze_hook_type);
     const hook_params = @typeInfo(hook_fn).@"fn".param_types;
@@ -194,13 +229,18 @@ pub const post_parse_analyze = struct {
         query: hook_params[1].?,
         jstate: hook_params[2].?,
 
-        /// Forward and return a Zig error so the caller's defers run on ERROR.
-        pub fn nextGuarded(self: *const Args) err.Error!void {
-            try guard.call(Args.next, .{self});
+        /// Forward to the previously installed hook, if any. A PostgreSQL
+        /// error returns as `error.PgError` with its report preserved, so the
+        /// handler's defers run before the error reaches PostgreSQL.
+        pub fn next(self: *const Args) err.Error!void {
+            // No guard is needed when there is nothing to call.
+            if (previous == null) return;
+            return guard.call(Args.nextUnchecked, .{self});
         }
 
-        /// Forward to the previously installed hook, if any.
-        pub fn next(self: *const Args) void {
+        /// Forward without a PostgreSQL exception frame. A PostgreSQL error
+        /// longjmps past the handler and skips its defers.
+        pub fn nextUnchecked(self: *const Args) void {
             if (previous) |prev| prev(self.pstate, self.query, self.jstate);
         }
 
@@ -224,10 +264,10 @@ pub const post_parse_analyze = struct {
     };
 
     var previous: c.post_parse_analyze_hook_type = null;
-    var active_hook: ?*const fn (*const Args) void = null;
+    var active_hook: ?*const fn (*const Args) anyerror!void = null;
     var installed = false;
 
-    pub fn set(hook: *const fn (*const Args) void) void {
+    pub fn set(hook: *const fn (*const Args) anyerror!void) void {
         active_hook = hook;
         if (!installed) {
             previous = c.post_parse_analyze_hook;
@@ -254,21 +294,13 @@ pub const post_parse_analyze = struct {
             .query = query,
             .jstate = jstate,
         };
-        const handler = active_hook orelse return args.next();
-        var boundary = err.beginBoundary();
-        // A direct next() or rethrow can longjmp past the handler.
-        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
-        boundary.check();
-    }
-
-    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
-        handler(args);
+        runHook(Args, active_hook, &args);
     }
 };
 
 /// The `ExecutorRun_hook` hook. Install a handler with
-/// `pguana.hooks.executor_run.set(fn)` from `_PG_init`; call `args.next()` to
-/// execute the plan through the previous hook or `standard_ExecutorRun`.
+/// `pguana.hooks.executor_run.set(fn)` from `_PG_init`; call `try args.next()`
+/// to execute the plan through the previous hook or `standard_ExecutorRun`.
 pub const executor_run = struct {
     const hook_fn = hookFn(c.ExecutorRun_hook_type);
     const hook_params = @typeInfo(hook_fn).@"fn".param_types;
@@ -281,15 +313,19 @@ pub const executor_run = struct {
         direction: hook_params[1].?,
         count: hook_params[2].?,
 
-        /// Forward and return a Zig error so the caller's defers run on ERROR.
-        pub fn nextGuarded(self: *const Args) err.Error!void {
-            try guard.call(Args.next, .{self});
+        /// Forward to the previously installed hook, or to
+        /// `standard_ExecutorRun` when there is none. A PostgreSQL error
+        /// returns as `error.PgError` with its report preserved, so the
+        /// handler's defers run before the error reaches PostgreSQL. Call
+        /// once; skipping it suppresses execution.
+        pub fn next(self: *const Args) err.Error!void {
+            return guard.call(Args.nextUnchecked, .{self});
         }
 
-        /// Forward to the previously installed hook, or to
-        /// `standard_ExecutorRun` when there is none. Call once; skipping it
-        /// suppresses execution.
-        pub fn next(self: *const Args) void {
+        /// Forward without a PostgreSQL exception frame. A PostgreSQL error
+        /// longjmps past the handler and skips its defers. Call once; skipping
+        /// it suppresses execution.
+        pub fn nextUnchecked(self: *const Args) void {
             if (previous) |prev| {
                 prev(self.query_desc, self.direction, self.count);
             } else {
@@ -307,12 +343,12 @@ pub const executor_run = struct {
     };
 
     var previous: c.ExecutorRun_hook_type = null;
-    var active_hook: ?*const fn (*const Args) void = null;
+    var active_hook: ?*const fn (*const Args) anyerror!void = null;
     var installed = false;
 
     /// Install or replace the handler. The first call captures the previous
     /// hook and chains to it from `Args.next`.
-    pub fn set(hook: *const fn (*const Args) void) void {
+    pub fn set(hook: *const fn (*const Args) anyerror!void) void {
         active_hook = hook;
         if (!installed) {
             previous = c.ExecutorRun_hook;
@@ -345,21 +381,13 @@ pub const executor_run = struct {
             .direction = direction,
             .count = count,
         };
-        const handler = active_hook orelse return args.next();
-        var boundary = err.beginBoundary();
-        // A direct next() or rethrow can longjmp past the handler.
-        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
-        boundary.check();
-    }
-
-    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
-        handler(args);
+        runHook(Args, active_hook, &args);
     }
 };
 
 /// The `object_access_hook` hook. Install a handler with
-/// `pguana.hooks.object_access.set(fn)` from `_PG_init`; call `args.next()` to
-/// forward to the previous hook. PostgreSQL has no standard object-access
+/// `pguana.hooks.object_access.set(fn)` from `_PG_init`; call `try args.next()`
+/// to forward to the previous hook. PostgreSQL has no standard object-access
 /// handler; when no previous hook exists, forwarding does nothing.
 pub const object_access = struct {
     const hook_fn = hookFn(c.object_access_hook_type);
@@ -453,13 +481,18 @@ pub const object_access = struct {
         /// Event-specific payload, or null. Borrowed for this hook call.
         arg: hook_params[4].?,
 
-        /// Forward and return a Zig error so the caller's defers run on ERROR.
-        pub fn nextGuarded(self: *const Args) err.Error!void {
-            try guard.call(Args.next, .{self});
+        /// Forward to the previously installed hook, if any. A PostgreSQL
+        /// error returns as `error.PgError` with its report preserved, so the
+        /// handler's defers run before the error reaches PostgreSQL.
+        pub fn next(self: *const Args) err.Error!void {
+            // No guard is needed when there is nothing to call.
+            if (previous == null) return;
+            return guard.call(Args.nextUnchecked, .{self});
         }
 
-        /// Forward to the previously installed hook, if any.
-        pub fn next(self: *const Args) void {
+        /// Forward without a PostgreSQL exception frame. A PostgreSQL error
+        /// longjmps past the handler and skips its defers.
+        pub fn nextUnchecked(self: *const Args) void {
             if (previous) |prev| {
                 prev(
                     @backingInt(self.event),
@@ -512,12 +545,12 @@ pub const object_access = struct {
     };
 
     var previous: c.object_access_hook_type = null;
-    var active_hook: ?*const fn (*const Args) void = null;
+    var active_hook: ?*const fn (*const Args) anyerror!void = null;
     var installed = false;
 
     /// Install or replace the handler. The first call captures the previous
     /// hook and chains to it from `Args.next`.
-    pub fn set(hook: *const fn (*const Args) void) void {
+    pub fn set(hook: *const fn (*const Args) anyerror!void) void {
         active_hook = hook;
         if (!installed) {
             previous = c.object_access_hook;
@@ -554,14 +587,6 @@ pub const object_access = struct {
             .sub_id = @intCast(sub_id),
             .arg = arg,
         };
-        const handler = active_hook orelse return args.next();
-        var boundary = err.beginBoundary();
-        // A direct next() or rethrow can longjmp past the handler.
-        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
-        boundary.check();
-    }
-
-    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
-        handler(args);
+        runHook(Args, active_hook, &args);
     }
 };

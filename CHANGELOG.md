@@ -6,6 +6,7 @@ All notable changes to pguana are recorded here. The format follows
 ## [Unreleased]
 
 ### Changed
+- Change `process_utility`, `post_parse_analyze`, `executor_run` and `object_access` handlers from `void` to `!void`. Replace `args.next()` and `try args.nextGuarded()` with `try args.next()`. Use `args.nextUnchecked()` only for a direct handoff without cleanup. Restore the original memory context before utility forwarding.
 
 - pguana now uses Apache-2.0 instead of MIT. The starter template remains under MIT.
 
@@ -56,7 +57,7 @@ All notable changes to pguana are recorded here. The format follows
 
 - `pguana.TypeOid`, named built-in PostgreSQL type OIDs (including `event_trigger`) with `toOid()`/`fromOid()` conversion to the general `pguana.Oid`; `Oid` keeps `.value` and gains `Oid.invalid` and `isValid()`. Custom type OIDs round-trip through SQL and SPI. `AnyElement.typeOid()`, `AnyArray.elementOid()` and `logical.Relation.columnType()` return `TypeOid`. `FnCall.collation()` returns `Oid`.
 - `pguana.parse.raw(sql)` for guarded raw SQL parsing, `pguana.List(T)` for borrowed typed PostgreSQL lists, and `pguana.nodes` with `NodeTag`, `Node.tag()`/`cast()`, and typed `RawStmt`, `UpdateStmt`, `DeleteStmt`, and `SelectStmt` wrappers. Parse errors return `error.PgError` without poisoning; query cancellation stays fatal. `pguana.hooks.UtilityTag` is now an alias for `pguana.NodeTag`.
-- Inspect analyzed expressions with `args.analyzedQuery()` and `Query.walk`. Use `Query.commandType()` for nested commands, `Node.expression()` for result types and `Node.callExpression()` for procedure inputs. Read routine, operator and collation IDs from `Node` and typed literals from `Constant`. Use `args.nextGuarded()` when a hook must run cleanup after a Postgres error.
+- Inspect analyzed expressions with `args.analyzedQuery()` and `Query.walk`. Use `Query.commandType()` for nested commands, `Node.expression()` for result types and `Node.callExpression()` for procedure inputs. Read routine, operator and collation IDs from `Node` and typed literals from `Constant`.
 
 - Object and extension introspection: root types `pguana.ObjectAddress`, `pguana.ObjectClass`, `pguana.Dependency`, `pguana.DependencyKind`, and `pguana.Extension`; root functions `findExtension`, `extensionOid`, `extensions`, `extensionInfo`, `extensionMembers`, `dependencies`, `dependents`, and `extensionOf`, also under `pguana.objects`. `ObjectAddress.extensionOid()` and `extensionOf` report extension membership. `extensionMembers` includes extension dependency records only; auto-extension records remain dependencies. Dependency queries match an object and its subobjects when `object_sub_id` is zero. `examples/objects` covers extension membership and dependent views.
 - `pguana.role` for read-only role queries: `currentUser`/`currentUserId`, `sessionUser`/`sessionUserId`, `authenticatedUser`/`authenticatedUserId`, `outerUserId`, `findByName`/`findByOid` returning null without a pending error when a role is missing, `oidFromName`/`nameFromOid` raising `undefined_object` for a missing role, `hasRole`/`currentHasRole` for `pg_has_role`-style `member`, `usage`, `set`, and `admin` checks, `canSetRole`, `setRoleId`/`isSetRoleActive`, and `isSuperuser`/`isSuperuserRole`.

@@ -28,7 +28,7 @@ Nix must not be a requirement for using pguana. The library, the build helper, a
 
 ## Docs
 
-The public guide is `docs/content/_index.md`; the API reference is generated
+The quickstart is `docs/content/_index.md`. The guide is `docs/content/guide/_index.md`. The site generates the API reference
 from `src/root.zig` into `docs/data/api.json`. `just doc` builds the site into
 `zig-out/site/pguana/`, `just guide` serves it with live reload, and `just
 doc-deploy` publishes it with wrangler. The site is registered in
@@ -37,7 +37,7 @@ doc-deploy` publishes it with wrangler. The site is registered in
 
 ## API shape
 
-Keep public examples free of `pguana.c`. Add a typed operation for common extension tasks.
+Keep public examples free of `pguana.c`. Before you add a wrapper, name the extension that needs it. Show the repeated work or safety hazard that the existing API leaves to the caller. Prefer a borrowed view of the PostgreSQL object over a parallel Zig representation. Do not expand the API for header coverage.
 
 For uncommon PostgreSQL internals, isolate each `pguana.c` use behind a typed function. Document the version and lifetime assumptions. Guard each call that can raise `ERROR`. Do not hide a dependency behind a local shim, a hardcoded number or a renamed import.
 

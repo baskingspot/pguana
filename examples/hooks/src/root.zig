@@ -36,48 +36,47 @@ fn init() void {
     pguana.hooks.object_access.set(objectAccessHook);
 }
 
-fn fail(message: []const u8) noreturn {
-    pguana.fail(.raise_exception, message, .{});
-}
-
-fn processUtilityHook(args: *const pguana.ProcessUtilityArgs) void {
+fn processUtilityHook(args: *const pguana.ProcessUtilityArgs) !void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
-        fail("only superusers can truncate");
+        return pguana.raise(.raise_exception, "only superusers can truncate", .{});
     }
     if (rewrite_create and args.utilityTag() == .create) {
-        routeCreate(args) catch |e| pguana.rethrow(e);
+        return routeCreate(args);
+    }
+    if (forward_in_scratch) {
+        const scratch: pguana.MemoryContext = try .init("hook scratch", .{});
+        defer scratch.deinit();
+        const previous = scratch.switchTo();
+        defer _ = previous.switchTo();
+        try args.next();
         return;
     }
     if (watch_forward) {
-        forward(args) catch |e| pguana.rethrow(e);
-        return;
+        defer cleaned_up = true;
+        return args.next();
     }
-    args.next();
+    return args.next();
 }
 
+var forward_in_scratch = false;
 var watch_forward = false;
 var cleaned_up = false;
 
-fn forward(args: *const pguana.ProcessUtilityArgs) !void {
-    defer cleaned_up = true;
-    try args.nextGuarded();
-}
-
-fn postParseAnalyzeHook(args: *const pguana.PostParseAnalyzeArgs) void {
+fn postParseAnalyzeHook(args: *const pguana.PostParseAnalyzeArgs) !void {
     if (probe) |visitor| {
         if (args.analyzedQuery()) |query| {
             visitor.callbacks += 1;
-            visitor.stopped = walkStatement(query, visitor) catch |e| pguana.rethrow(e);
+            visitor.stopped = try walkStatement(query, visitor);
         }
     }
     const command = args.commandType() orelse return args.next();
     if (command == .delete and !args.hasWhereClause()) {
-        fail("DELETE queries must have a WHERE clause");
+        return pguana.raise(.raise_exception, "DELETE queries must have a WHERE clause", .{});
     }
     if (command == .update and !args.hasWhereClause()) {
-        fail("UPDATE queries must have a WHERE clause");
+        return pguana.raise(.raise_exception, "UPDATE queries must have a WHERE clause", .{});
     }
-    args.next();
+    return args.next();
 }
 
 // Query.walk skips utility payloads. Only follow wrappers that contain an
@@ -107,13 +106,13 @@ var watch_executor = false;
 var executor_forward = false;
 var executor_cleaned_up = false;
 
-fn executorRunHook(args: *const pguana.ExecutorRunArgs) void {
+fn executorRunHook(args: *const pguana.ExecutorRunArgs) !void {
     if (executor_forward) {
-        forwardExecutor(args) catch |e| pguana.rethrow(e);
-        return;
+        defer executor_cleaned_up = true;
+        return args.next();
     }
     if (watch_executor) recordExecutor(args);
-    args.next();
+    return args.next();
 }
 
 fn recordExecutor(args: *const pguana.ExecutorRunArgs) void {
@@ -121,11 +120,6 @@ fn recordExecutor(args: *const pguana.ExecutorRunArgs) void {
         .has_plan = args.plannedStatement() != null,
         .count = args.count,
     }) catch return;
-}
-
-fn forwardExecutor(args: *const pguana.ExecutorRunArgs) !void {
-    defer executor_cleaned_up = true;
-    try args.nextGuarded();
 }
 
 // --- object-access hook example -----------------------------------------
@@ -149,14 +143,14 @@ var object_access_records: std.ArrayList(ObjectAccessRecord) = .initBuffer(&obje
 var watch_object_access = false;
 var deny_namespace: pguana.Oid = .invalid;
 
-fn objectAccessHook(args: *const pguana.ObjectAccessArgs) void {
+fn objectAccessHook(args: *const pguana.ObjectAccessArgs) !void {
     if (deny_namespace.isValid() and args.event == .namespace_search and
         args.object_id.value == deny_namespace.value)
     {
         if (args.namespaceSearch()) |search| search.deny();
     }
     if (watch_object_access) recordObjectAccess(args);
-    args.next();
+    return args.next();
 }
 
 fn recordObjectAccess(args: *const pguana.ObjectAccessArgs) void {
@@ -324,6 +318,12 @@ pub const tests = pguana.tests(.{
         pguana.case("finds the query inside EXPLAIN CREATE TABLE AS", testExplain, .{}),
         pguana.case("utility rewrite preserves original and explicit schema", testRewrite, .{}),
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
+        pguana.case("utility handoff requires the entry context", testForwardContext, .{
+            .expect_error = .{
+                .sqlstate = .invalid_parameter_value,
+                .message_contains = "restore the utility hook's memory context",
+            },
+        }),
         pguana.case("walks nested queries and stops at a function", testWalk, .{}),
         pguana.case("distinguishes a DELETE inside a SELECT", testCommands, .{}),
         pguana.case("propagates visitor errors", testWalkError, .{
@@ -363,6 +363,14 @@ pub const tests = pguana.tests(.{
         pguana.case("fmgr remove stops events", testFmgrRemove, .{}),
     },
 });
+
+fn testForwardContext() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    forward_in_scratch = true;
+    defer forward_in_scratch = false;
+    _ = try conn.exec("CREATE TEMP TABLE scratch_target (id int)", .{});
+}
 
 fn testForwardError() !void {
     const Duplicate = struct {
@@ -996,7 +1004,7 @@ fn testFmgrRemove() !void {
 var rewrite_create = false;
 var original_unchanged = false;
 
-fn routeCreate(args: *const pguana.ProcessUtilityArgs) pguana.Error!void {
+fn routeCreate(args: *const pguana.ProcessUtilityArgs) !void {
     const copy = try args.copyForRewrite();
     const create = copy.statement().?.cast(pguana.CreateStmt).?;
     var target = try create.relation();
@@ -1004,7 +1012,7 @@ fn routeCreate(args: *const pguana.ProcessUtilityArgs) pguana.Error!void {
         const original = args.statement().?.cast(pguana.CreateStmt).?;
         original_unchanged = (try original.relation()).schemaName() == null;
     }
-    try copy.nextGuarded();
+    return copy.next();
 }
 
 fn testRewrite() !void {

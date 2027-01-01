@@ -12,5 +12,27 @@ SELECT count(*) FROM hooks_items;
      1
 (1 row)
 
+VACUUM hooks_items;
+CREATE TABLE hooks_aux (i int);
+ANALYZE hooks_items, hooks_aux;
+CREATE INDEX CONCURRENTLY hooks_aux_idx ON hooks_aux (i);
+CREATE PROCEDURE hooks_commit() LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO hooks_aux VALUES (1);
+    COMMIT;
+    RAISE EXCEPTION 'after commit' USING ERRCODE = 'Z0101';
+END
+$$;
+\set VERBOSITY sqlstate
+\set ON_ERROR_STOP off
+CALL hooks_commit();
+psql:sql/hooks.sql:18: ERROR:  Z0101
+\set ON_ERROR_STOP on
+\set VERBOSITY default
+\pset format unaligned
+SELECT i FROM hooks_aux;
+i
+1
+(1 row)
 DELETE FROM hooks_items;
-psql:sql/hooks.sql:5: ERROR:  DELETE queries must have a WHERE clause
+psql:sql/hooks.sql:23: ERROR:  DELETE queries must have a WHERE clause

@@ -86,7 +86,7 @@ fn recordIntoSlot(e: anyerror) void {
 }
 
 /// Record an error and raise it immediately. Use this in callbacks that return
-/// nothing, such as hooks and background worker mains.
+/// nothing, such as a raw C callback that permits errors.
 pub fn fail(code: SqlState, message: []const u8, options: RaiseOptions) noreturn {
     rethrow(raise(code, message, options));
 }

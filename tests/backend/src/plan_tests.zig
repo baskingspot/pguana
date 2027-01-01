@@ -130,13 +130,13 @@ const InspectExpression = struct {
     }
 };
 
-fn captureRun(args: *const pguana.ExecutorRunArgs) void {
+fn captureRun(args: *const pguana.ExecutorRunArgs) anyerror!void {
     if (args.plannedStatement()) |statement| {
         if (capture_summary) |summary| {
-            inspectStatement(statement, summary) catch |e| pguana.rethrow(e);
+            try inspectStatement(statement, summary);
         }
     }
-    args.nextGuarded() catch |e| pguana.rethrow(e);
+    return args.next();
 }
 
 fn inspectStatement(statement: pguana.PlannedStatement, summary: *Capture) !void {
