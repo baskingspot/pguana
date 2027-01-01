@@ -454,7 +454,34 @@ _ = try conn.exec(
 
 Postgres keeps a tree of memory contexts and one pointer to the current context in each backend process. `pguana.allocator` follows that pointer at each allocation. `pguana.MemoryContext.current()` reads it once and returns a handle to that particular context.
 
-For most SQL functions, use `pguana.allocator`. For temporary work, create a child context and pass its allocator to the code that needs space:
+PostgreSQL operations such as `record.description()` allocate their results in the current context unless the API specifies another lifetime. For a Zig helper that takes `std.mem.Allocator`, pass `pguana.allocator` in the extension and `std.testing.allocator` in host tests.
+
+A Zig arena can use Postgres memory too:
+
+```zig
+var arena: std.heap.ArenaAllocator = .init(pguana.allocator);
+defer arena.deinit();
+const scratch = arena.allocator();
+const buf = try scratch.alloc(u8, 4096);
+@memset(buf, 0);
+```
+
+Each new arena chunk comes from the context active at that allocation. If the arena spans context switches, use `ctx.allocator()` as its backing allocator. Deinitialize the arena before Postgres resets or deletes the context. Do not return a slice from the arena after `deinit()`.
+
+For a hard limit on scratch space, give `FixedBufferAllocator` one Postgres allocation. Once the 4 KiB buffer fills, the next allocation fails with `error.OutOfMemory`.
+
+```zig
+const buf = try pguana.allocator.alloc(u8, 4096);
+defer pguana.allocator.free(buf);
+var fixed: std.heap.FixedBufferAllocator = .init(buf);
+const scratch = fixed.allocator();
+const bytes = try scratch.alloc(u8, buf.len);
+@memset(bytes, 0);
+```
+
+The limit applies only to code that uses `scratch`. Neither allocator changes the current Postgres context.
+
+For temporary work that also includes Postgres allocations, create a child context:
 
 ```zig
 const scratch: pguana.MemoryContext = try .init("scratch", .{});
@@ -906,8 +933,8 @@ while (try reader.next()) |record| {
     if (record.lsn.value >= end_lsn.value) break;
     const rmgr = record.rmgrName() orelse "unknown";
     const kind = record.recordType() orelse "";
-    const desc = try record.description(pguana.allocator);
-    _ = desc;
+    const desc = try record.description();
+    defer pguana.allocator.free(desc);
     _ = rmgr;
     _ = kind;
 }
@@ -915,7 +942,7 @@ while (try reader.next()) |record| {
 
 `Reader.init` takes `.start_lsn` and `.mode`: `.available` (default) stops at the end of WAL that exists now and returns `null`; `.wait` blocks for future WAL. The reader owns a child memory context and must be deinitialized before that context resets. `seek(lsn)` positions at the first valid record at or after `lsn`. A `Record` borrows the reader until the next `next`, `seek`, or `deinit`.
 
-A record exposes `lsn`, `end_lsn`, `prev_lsn`, `total_len`, `xid`, `rmid`, `info`, `origin_id`, `top_level_xid`, and `main_data`. `blocks()` yields each in-use `BlockRef`: its `id`, `locator`, `fork`, `blockno`, `flags`, image and data presence, `Image` metadata (`len`, `hole_offset`, `hole_length`, `hasHole()`, `compression()`), and borrowed `data`. `restoreImage(block_id, &page)` restores a full-page image into a `[page_size]u8`. `rmgrName()` returns null for unknown or custom resource managers; `recordType()` returns `rm_identify` and `description(allocator)` copies `rm_desc` output into `allocator` using a temporary context.
+A record exposes `lsn`, `end_lsn`, `prev_lsn`, `total_len`, `xid`, `rmid`, `info`, `origin_id`, `top_level_xid`, and `main_data`. `blocks()` yields each in-use `BlockRef`: its `id`, `locator`, `fork`, `blockno`, `flags`, image and data presence, `Image` metadata (`len`, `hole_offset`, `hole_length`, `hasHole()`, `compression()`), and borrowed `data`. `restoreImage(block_id, &page)` restores a full-page image into a `[page_size]u8`. `rmgrName()` returns null for unknown or custom resource managers; `recordType()` returns `rm_identify` and `description()` copies `rm_desc` output into the caller's current memory context. The copy survives `next()` and `deinit()`. Free it after use in a long loop or let the context reclaim it.
 
 Reading WAL does not reserve it: checkpoints can recycle segments while a reader is positioned in them. Use a replication slot for durable consumption. In SQL, a `pguana.Table` function over `Reader` produces an inspection function like `pg_walinspect`; restrict EXECUTE with a `.sql` block when the function should not be public. The [WAL inspection example](https://github.com/baskingspot/pguana/tree/main/examples/walinspect) shows `wal_current_lsn()` and `wal_records(start_lsn, end_lsn)`.
 

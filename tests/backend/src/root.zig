@@ -54,6 +54,8 @@ pub const tests = pguana.tests(.{
             .{},
         ),
         pguana.case("memory contexts match PostgreSQL ownership", testMemoryContext, .{}),
+        pguana.case("a Zig arena can use the current context", testArena, .{}),
+        pguana.case("fixed scratch space stays within a Postgres allocation", testFixed, .{}),
         pguana.case("node lists reject the wrong node tag", testListTag, .{
             .expect_error = .{
                 .sqlstate = .internal_error,
@@ -139,6 +141,30 @@ fn testRangeVarLock() !void {
     try testing.expect((try missing_range.resolve(.access_share, .return_null)) == null);
     try testing.expect(pguana.currentError().sqlstate == null);
     try testing.expect(!pguana.guard.isPoisoned());
+}
+
+fn testFixed() !void {
+    const buf = try pguana.allocator.alloc(u8, 4096);
+    defer pguana.allocator.free(buf);
+    var fixed: std.heap.FixedBufferAllocator = .init(buf);
+    const scratch = fixed.allocator();
+    const bytes = try scratch.dupe(u8, "example");
+    try testing.expectEqualStrings("example", buf[0..bytes.len]);
+    try testing.expectError(error.OutOfMemory, scratch.alloc(u8, buf.len));
+    fixed.reset();
+    try testing.expect((try scratch.alloc(u8, buf.len)).ptr == buf.ptr);
+}
+
+fn testArena() !void {
+    var arena: std.heap.ArenaAllocator = .init(pguana.allocator);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const first = try gpa.dupe(u8, "first");
+    const second = try gpa.alloc(u8, 65536);
+    @memset(second, 0);
+    try testing.expectEqualStrings("first", first);
+    try testing.expect(arena.reset(.free_all));
+    try testing.expectEqualStrings("second", try gpa.dupe(u8, "second"));
 }
 
 fn testMemoryContext() !void {

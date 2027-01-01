@@ -4,7 +4,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const mem = std.mem;
-const Allocator = mem.Allocator;
 
 const c = @import("pguana_c");
 
@@ -349,9 +348,10 @@ pub const Record = struct {
         return mem.span(name);
     }
 
-    /// A human-readable description from `rm_desc`, copied into `allocator`.
+    /// Copy `rm_desc` output into the current PostgreSQL memory context.
+    /// The copy survives reader advancement and closure until that context resets.
     /// Returns an empty slice when the resource manager has no describer.
-    pub fn description(self: *const Record, allocator: Allocator) err.Error![]const u8 {
+    pub fn description(self: *const Record) err.Error![]const u8 {
         assertRecordLive(self.token);
         const scratch = self.desc_context;
         scratch.reset();
@@ -371,7 +371,7 @@ pub const Record = struct {
         else
             &.{};
         _ = previous_context.switchTo();
-        return allocator.dupe(u8, bytes);
+        return palloc.allocator.dupe(u8, bytes);
     }
 };
 

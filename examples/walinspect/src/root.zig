@@ -54,7 +54,7 @@ fn walRecords(start_lsn: pguana.Lsn, end_lsn: pguana.Lsn) !pguana.Table(WalRow) 
                 .xid = record.xid,
                 .rmgr = record.rmgrName(),
                 .record_type = record.recordType(),
-                .description = try record.description(gpa),
+                .description = try record.description(),
                 .main_len = @intCast(record.main_data.len),
                 .blocks = blocks,
             });
@@ -100,7 +100,11 @@ fn testHeapRecords() !void {
     while (try table.next()) |row| {
         if (row.rmgr) |name| {
             if (std.mem.eql(u8, name, "Heap")) {
-                saw_heap = true;
+                // walRecords has already closed the reader and its scratch context.
+                if (std.mem.startsWith(u8, row.record_type orelse "", "INSERT")) {
+                    try testing.expectStringStartsWith(row.description, "off:");
+                    saw_heap = true;
+                }
                 try testing.expect(row.record_type != null);
                 try testing.expect(row.blocks > 0 or row.main_len > 0);
             }
@@ -131,5 +135,5 @@ fn testStaleRecord() !void {
         "no WAL record found for stale check",
         .{},
     );
-    _ = try stale.description(pguana.allocator);
+    _ = try stale.description();
 }
