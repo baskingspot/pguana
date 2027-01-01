@@ -7,7 +7,10 @@ const testing = std.testing;
 const pguana = @import("pguana");
 
 pub const extension = pguana.extension(.{
-    .functions = .{ .installing_extension = pguana.function(installingExtension, .{}) },
+    .functions = .{
+        .installing_extension = pguana.function(installingExtension, .{}),
+        .hook_target = pguana.function(hookTarget, .{ .args = .{"fail"} }),
+    },
     .sql = .{pguana.sql(
         "CREATE TABLE install_record AS SELECT installing_extension() AS installed;",
         .{ .name = "install_record" },
@@ -20,6 +23,27 @@ pub const tests = pguana.tests(.{
         pguana.case("identifies the active installation script", testInstallation, .{}),
         pguana.case("discarded plans revalidate on execution", testDiscardPlans, .{}),
         pguana.case("function hooks preserve the previous slot", testHookChain, .{}),
+        pguana.case("function hooks keep inner order by default", testHookInnerOrder, .{}),
+        pguana.case(
+            "function hooks wrap the previous hook in outer order",
+            testHookOuterOrder,
+            .{},
+        ),
+        pguana.case(
+            "function hooks balance previous start and end errors",
+            testHookOuterPreviousErrors,
+            .{},
+        ),
+        pguana.case(
+            "function hooks keep inner order previous errors",
+            testHookInnerPreviousErrors,
+            .{},
+        ),
+        pguana.case(
+            "function hook abort keeps the target error in outer order",
+            testHookAbort,
+            .{},
+        ),
         pguana.case("memory contexts match PostgreSQL ownership", testMemoryContext, .{}),
         pguana.case("node lists reject the wrong node tag", testListTag, .{
             .expect_error = .{
@@ -182,6 +206,390 @@ fn testHookChain() !void {
     try testing.expectEqual(4, Chain.previous_ends);
     // Each context lifetime sees counters 1 then 2, at the same slot address.
     try testing.expectEqual(6, Chain.ends);
+}
+
+fn hookTarget(fail: bool) !i32 {
+    if (fail) {
+        return pguana.raise(.division_by_zero, "hook target failed", .{
+            .detail = "hook target detail",
+            .hint = "hook target hint",
+        });
+    }
+    return 7;
+}
+
+const HookTrace = struct {
+    const Entry = enum {
+        previous_start,
+        previous_end,
+        previous_abort,
+        handler_start,
+        handler_end,
+        handler_abort,
+    };
+    const capacity = 64;
+    var entries: [capacity]Entry = undefined;
+    var len: usize = 0;
+
+    fn clear() void {
+        len = 0;
+    }
+
+    fn push(entry: Entry) void {
+        if (len < capacity) {
+            entries[len] = entry;
+            len += 1;
+        }
+    }
+
+    fn expect(expected: []const Entry) !void {
+        try testing.expectEqualSlices(Entry, expected, entries[0..len]);
+    }
+};
+
+const PreviousHook = struct {
+    const c = pguana.c;
+    const params = @typeInfo(pguana.hookFn(c.fmgr_hook_type)).@"fn".param_types;
+
+    var fail_on: ?pguana.FunctionEvent = null;
+    var slot_intact = true;
+
+    fn reset() void {
+        fail_on = null;
+        slot_intact = true;
+    }
+
+    fn hook(event: params[0].?, _: params[1].?, slot: params[2].?) callconv(.c) void {
+        const mapped: pguana.FunctionEvent = @fromBackingInt(event);
+        switch (mapped) {
+            .start => {
+                slot[0] = 123;
+                HookTrace.push(.previous_start);
+            },
+            .end => {
+                if (slot[0] != 123) slot_intact = false;
+                HookTrace.push(.previous_end);
+            },
+            .abort => {
+                if (slot[0] != 123) slot_intact = false;
+                HookTrace.push(.previous_abort);
+            },
+            else => {},
+        }
+        if (fail_on) |target| {
+            if (mapped == target) {
+                fail_on = null;
+                pguana.fail(.division_by_zero, "previous hook failed", .{
+                    .detail = "previous detail",
+                    .hint = "previous hint",
+                });
+            }
+        }
+    }
+};
+
+const ObservedHook = struct {
+    const State = struct {
+        starts: u32 = 0,
+    };
+
+    var fail_on: ?pguana.FunctionEvent = null;
+    var watched_oid: pguana.Oid = .invalid;
+
+    fn reset() void {
+        fail_on = null;
+        watched_oid = .invalid;
+    }
+
+    fn matches(oid: pguana.Oid) bool {
+        return watched_oid.isValid() and oid.value == watched_oid.value;
+    }
+
+    fn needs(oid: pguana.Oid) bool {
+        return matches(oid);
+    }
+
+    fn hook(args: *const pguana.FunctionHookArgs) void {
+        if (!matches(args.oid)) return;
+        switch (args.event) {
+            .start => {
+                const state = args.getOrInit(State, .{}) catch |e| pguana.rethrow(e);
+                state.starts += 1;
+                HookTrace.push(.handler_start);
+            },
+            .end => {
+                _ = args.state(State);
+                HookTrace.push(.handler_end);
+            },
+            .abort => {
+                _ = args.state(State);
+                HookTrace.push(.handler_abort);
+            },
+            else => {},
+        }
+        if (fail_on) |target| {
+            if (args.event == target) {
+                fail_on = null;
+                pguana.fail(.raise_exception, "handler rejected", .{
+                    .detail = "handler detail",
+                    .hint = "handler hint",
+                });
+            }
+        }
+    }
+};
+
+const ManualHook = struct {
+    info: pguana.c.FmgrInfo,
+    slot: pguana.c.Datum,
+    context: pguana.MemoryContext,
+    old_hook: @TypeOf(pguana.c.fmgr_hook),
+
+    fn init(order: ?pguana.FunctionHookOrder) !ManualHook {
+        const context: pguana.MemoryContext = try .init("fmgr order", .{});
+        HookTrace.clear();
+        PreviousHook.reset();
+        ObservedHook.reset();
+        ObservedHook.watched_oid = .{ .value = 42 };
+        const old_hook = pguana.c.fmgr_hook;
+        pguana.c.fmgr_hook = PreviousHook.hook;
+        if (order) |value| {
+            pguana.hooks.fmgr.set(.{
+                .needs = ObservedHook.needs,
+                .hook = ObservedHook.hook,
+                .order = value,
+            });
+        } else {
+            pguana.hooks.fmgr.set(.{
+                .needs = ObservedHook.needs,
+                .hook = ObservedHook.hook,
+            });
+        }
+        var self: ManualHook = .{
+            .info = std.mem.zeroes(pguana.c.FmgrInfo),
+            .slot = 0,
+            .context = context,
+            .old_hook = old_hook,
+        };
+        self.info.fn_oid = 42;
+        self.info.fn_mcxt = context.raw;
+        return self;
+    }
+
+    fn deinit(self: *ManualHook) void {
+        pguana.hooks.fmgr.remove();
+        pguana.c.fmgr_hook = self.old_hook;
+        self.context.deinit();
+        self.* = undefined;
+    }
+
+    fn emit(self: *ManualHook, event: pguana.FunctionEvent) void {
+        pguana.c.fmgr_hook.?(@backingInt(event), &self.info, &self.slot);
+    }
+};
+
+const ManualEvent = struct {
+    fixture: *ManualHook,
+    event: pguana.FunctionEvent,
+
+    pub fn call(self: ManualEvent) pguana.Error!void {
+        pguana.c.fmgr_hook.?(@backingInt(self.event), &self.fixture.info, &self.fixture.slot);
+    }
+};
+
+const RunHookTarget = struct {
+    fail: bool,
+    value: *?i32,
+
+    pub fn call(self: RunHookTarget) pguana.Error!void {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        self.value.* = try conn.queryOne(i32, "SELECT hook_target($1)", .{self.fail});
+    }
+};
+
+fn testHookInnerOrder() !void {
+    var fixture: ManualHook = try .init(null);
+    defer fixture.deinit();
+
+    fixture.emit(.start);
+    fixture.emit(.end);
+    fixture.emit(.start);
+    fixture.emit(.abort);
+    try HookTrace.expect(&.{
+        .previous_start,
+        .handler_start,
+        .handler_end,
+        .previous_end,
+        .previous_start,
+        .handler_start,
+        .handler_abort,
+        .previous_abort,
+    });
+    try testing.expectEqual(@as(pguana.c.Datum, 123), fixture.slot);
+    try testing.expect(PreviousHook.slot_intact);
+}
+
+fn testHookOuterOrder() !void {
+    var fixture: ManualHook = try .init(.outer);
+    defer fixture.deinit();
+    var inner_slot: pguana.c.Datum = 0;
+
+    fixture.emit(.start);
+    pguana.c.fmgr_hook.?(@backingInt(pguana.FunctionEvent.start), &fixture.info, &inner_slot);
+    pguana.c.fmgr_hook.?(@backingInt(pguana.FunctionEvent.end), &fixture.info, &inner_slot);
+    fixture.emit(.end);
+    fixture.emit(.start);
+    fixture.emit(.abort);
+    try HookTrace.expect(&.{
+        .handler_start,
+        .previous_start,
+        .handler_start,
+        .previous_start,
+        .previous_end,
+        .handler_end,
+        .previous_end,
+        .handler_end,
+        .handler_start,
+        .previous_start,
+        .previous_abort,
+        .handler_abort,
+    });
+    try testing.expectEqual(@as(pguana.c.Datum, 123), fixture.slot);
+    try testing.expectEqual(@as(pguana.c.Datum, 123), inner_slot);
+    try testing.expect(PreviousHook.slot_intact);
+}
+
+fn testHookOuterPreviousErrors() !void {
+    var fixture: ManualHook = try .init(.outer);
+    defer fixture.deinit();
+    PreviousHook.fail_on = .start;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(ManualEvent{ .fixture = &fixture, .event = .start }),
+    );
+    var report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    try testing.expectEqualStrings("previous hook failed", report.message);
+    try testing.expectEqualStrings("previous detail", report.detail);
+    try testing.expectEqualStrings("previous hint", report.hint);
+    pguana.clearError();
+    try HookTrace.expect(&.{ .handler_start, .previous_start, .handler_abort });
+    try testing.expect(PreviousHook.slot_intact);
+
+    HookTrace.clear();
+    fixture.emit(.end);
+    try HookTrace.expect(&.{.previous_end});
+
+    HookTrace.clear();
+    fixture.emit(.start);
+    PreviousHook.fail_on = .end;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(ManualEvent{ .fixture = &fixture, .event = .end }),
+    );
+    report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    try testing.expectEqualStrings("previous hook failed", report.message);
+    try testing.expectEqualStrings("previous detail", report.detail);
+    try testing.expectEqualStrings("previous hint", report.hint);
+    pguana.clearError();
+    try HookTrace.expect(&.{
+        .handler_start,
+        .previous_start,
+        .previous_end,
+        .handler_abort,
+    });
+    try testing.expect(PreviousHook.slot_intact);
+
+    HookTrace.clear();
+    fixture.emit(.end);
+    try HookTrace.expect(&.{.previous_end});
+}
+
+fn testHookInnerPreviousErrors() !void {
+    var fixture: ManualHook = try .init(null);
+    defer fixture.deinit();
+    PreviousHook.fail_on = .start;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(ManualEvent{ .fixture = &fixture, .event = .start }),
+    );
+    pguana.clearError();
+    try HookTrace.expect(&.{.previous_start});
+
+    fixture.emit(.start);
+    PreviousHook.fail_on = .end;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(ManualEvent{ .fixture = &fixture, .event = .end }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    try testing.expectEqualStrings("previous hook failed", report.message);
+    pguana.clearError();
+    try HookTrace.expect(&.{
+        .previous_start,
+        .previous_start,
+        .handler_start,
+        .handler_end,
+        .previous_end,
+    });
+}
+
+fn testHookAbort() !void {
+    const oid = blk: {
+        var conn = try pguana.spi.connect();
+        defer conn.finish();
+        break :blk (try conn.queryOne(
+            pguana.Oid,
+            "SELECT 'hook_target(boolean)'::regprocedure::oid",
+            .{},
+        )).?;
+    };
+    const old = pguana.c.fmgr_hook;
+    defer pguana.c.fmgr_hook = old;
+    HookTrace.clear();
+    PreviousHook.reset();
+    ObservedHook.reset();
+    ObservedHook.watched_oid = oid;
+    pguana.c.fmgr_hook = PreviousHook.hook;
+    pguana.hooks.fmgr.set(.{
+        .needs = ObservedHook.needs,
+        .hook = ObservedHook.hook,
+        .order = .outer,
+    });
+    defer pguana.hooks.fmgr.remove();
+
+    var value: ?i32 = null;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(RunHookTarget{ .fail = true, .value = &value }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    try testing.expectEqualStrings("hook target failed", report.message);
+    try testing.expectEqualStrings("hook target detail", report.detail);
+    try testing.expectEqualStrings("hook target hint", report.hint);
+    pguana.clearError();
+    try HookTrace.expect(&.{
+        .handler_start,
+        .previous_start,
+        .previous_abort,
+        .handler_abort,
+    });
+    try testing.expect(PreviousHook.slot_intact);
+
+    HookTrace.clear();
+    try pguana.subtransaction(RunHookTarget{ .fail = false, .value = &value });
+    try testing.expectEqual(@as(?i32, 7), value);
+    try HookTrace.expect(&.{
+        .handler_start,
+        .previous_start,
+        .previous_end,
+        .handler_end,
+    });
+    try testing.expect(PreviousHook.slot_intact);
 }
 
 const ExecutorPrevious = struct {

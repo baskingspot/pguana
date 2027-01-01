@@ -1207,7 +1207,15 @@ Set `tracked` to a function OID before Postgres prepares the call. Postgres chec
 
 `getOrInit` allocates once in the call site's context. Use the same type with `args.state(T)` on later events. Each call site has separate storage. The previous hook keeps its own private slot.
 
-On success, Postgres sends `.end`. On error, it sends `.abort` while the original error is still active. Do not allocate, panic or raise errors in the abort callback. A second error can replace the first.
+By default the previous hook wraps the handler: it receives `.start` first and `.end` or `.abort` last. Set `.order = .outer` to wrap the previous hook instead:
+
+```zig
+pguana.hooks.fmgr.set(.{ .needs = needsHook, .hook = countCall, .order = .outer });
+```
+
+An outer handler receives `.start` before the previous hook and `.end` or `.abort` after it, so a timer covers the previous hook. If the previous hook raises on `.start` or `.end`, the outer handler receives a balancing `.abort` and the original error report propagates. `pguana.FunctionHookOrder` names the order type.
+
+On success, Postgres sends `.end`. On error, it sends `.abort` while the original error is still active. Do not allocate, panic or raise errors in the abort callback. A second error can replace the first. A previous hook that raises from `.abort` can replace the original error and skip the outer handler's `.abort`.
 
 Install, replace or remove handlers only between calls. `pguana.hooks.fmgr.remove()` disables the handler. It restores the previous hook if no later hook wraps it.
 

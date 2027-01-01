@@ -9,6 +9,8 @@ pub const benchmarks = .{
     pguana.benchmark("AddCall", impl.benchAddCall),
     pguana.benchmark("AllocPrint", impl.benchAllocPrint),
     pguana.benchmark("GuardCall", impl.benchGuardCall),
+    pguana.benchmark("FmgrCalls32", impl.benchFmgrCalls),
+    pguana.benchmark("FmgrCalls32Outer", impl.benchFmgrCallsOuter),
     pguana.benchmark("SpiExec", impl.benchSpiExec),
     pguana.benchmark("SpiQuery", impl.benchSpiQuery),
     pguana.benchmark("SpiPrepared", impl.benchSpiPrepared),

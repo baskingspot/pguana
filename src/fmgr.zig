@@ -6,7 +6,9 @@
 //! returns, and `.abort` when PostgreSQL unwinds the call with an error. The
 //! wrapper chains the hook that was installed before it and leaves that hook's
 //! private slot untouched; this handler's own slot lives separately per call
-//! site.
+//! site. The previous hook wraps this handler by default; `Handler.order`
+//! selects the outer order for instrumentation that must cover the previous
+//! hook.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -68,7 +70,18 @@ pub const Args = struct {
     }
 };
 
+/// How this handler nests with the hook that was installed before it.
+pub const Order = enum {
+    /// Default: the previous hook sees `.start` first and `.end` or `.abort`
+    /// last, so it wraps this handler.
+    inner,
+    /// This handler sees `.start` first and `.end` or `.abort` last, so it
+    /// wraps the previous hook.
+    outer,
+};
+
 /// The pair of callbacks installed over `needs_fmgr_hook` and `fmgr_hook`.
+// ast-grep-ignore: public-struct-field-default -- options bag for pguana.hooks.fmgr.set
 pub const Handler = struct {
     /// Called for each function OID when PostgreSQL builds call information.
     /// Return true when calls to that OID must be routed through the hook.
@@ -77,13 +90,22 @@ pub const Handler = struct {
     needs: *const fn (oid: Oid) bool,
     /// Called for each start, end, and abort event of a routed call. A
     /// PostgreSQL error raised here on `.start` or `.end` propagates with its
-    /// original report after the chain is unwound. If `.start` raises, the
-    /// previous hook receives a balancing `.abort`. On `.abort`, PostgreSQL is
+    /// original report after the chain is unwound. In `.inner` order, if
+    /// `.start` raises, the previous hook receives a balancing `.abort`; in
+    /// `.outer` order, if the previous hook raises on `.start` or `.end`, this
+    /// handler receives a balancing `.abort`. On `.abort`, PostgreSQL is
     /// already handling the target's error: the callback must not raise,
     /// panic, or allocate from `CurrentMemoryContext`; a second error would
     /// replace the target's error. Use the slot and `args.context` only for
     /// bookkeeping.
     hook: *const fn (args: *const Args) void,
+    /// Event order relative to the previous hook. `.inner` keeps the default:
+    /// the previous hook receives `.start` first and `.end` or `.abort` last.
+    /// `.outer` calls this handler's `.start` first and its `.end` or `.abort`
+    /// last, so a timer covers the previous hook. If the previous hook raises
+    /// on `.start` or `.end` in `.outer` order, this handler receives a
+    /// balancing `.abort` and the previous hook's report propagates.
+    order: Order = .inner,
 };
 
 const Chain = struct {
@@ -213,6 +235,38 @@ fn forward(previous: c.fmgr_hook_type, event: c_event, flinfo: c_fmgr_info, arg:
     if (previous) |prev| prev(event, flinfo, arg);
 }
 
+fn callPrevious(
+    previous: c.fmgr_hook_type,
+    event: c_event,
+    flinfo: c_fmgr_info,
+    arg: c_arg,
+) err.Error!void {
+    if (previous == null) return;
+    const was_poisoned = guard.isPoisoned();
+    guard.call(forward, .{ previous, event, flinfo, arg }) catch |e| {
+        shim.pguana_set_poisoned(was_poisoned);
+        return e;
+    };
+}
+
+fn callAbort(handler: Handler, info: *c.FmgrInfo, state: *CallState) void {
+    const args = makeArgs(.abort, info, state);
+    // PostgreSQL calls the abort event inside its PG_CATCH frame, and the
+    // outer order synthesizes one when the previous hook raises on start or
+    // end. Catch nothing here: a guard would flush the saved error state, and
+    // a second error would mask the original error. The handler only touches
+    // bookkeeping; keep the backend context too.
+    const saved_context: c.MemoryContext = c.CurrentMemoryContext;
+    handler.hook(&args);
+    _ = c.MemoryContextSwitchTo(saved_context);
+}
+
+fn abortActiveCall(handler: Handler, info: *c.FmgrInfo, state: *CallState) void {
+    if (state.active_calls == 0) return;
+    state.active_calls -= 1;
+    callAbort(handler, info, state);
+}
+
 fn handleStart(
     chain: Chain,
     handler: Handler,
@@ -266,20 +320,65 @@ fn handleAbort(
 ) void {
     const info: *c.FmgrInfo = @ptrCast(@alignCast(flinfo));
     const arg_ptr: *c.Datum = @ptrCast(@alignCast(arg));
-    if (states.get(stateKey(arg_ptr))) |state| {
-        if (state.active_calls > 0) {
-            state.active_calls -= 1;
-            const args = makeArgs(.abort, info, state);
-            // PostgreSQL calls the abort event inside its PG_CATCH frame.
-            // Catch nothing here: a guard would flush the target's error
-            // state, and a second error would mask the original error. The
-            // handler only touches bookkeeping; keep the backend context too.
-            const saved_context: c.MemoryContext = c.CurrentMemoryContext;
-            handler.hook(&args);
-            _ = c.MemoryContextSwitchTo(saved_context);
-        }
-    }
+    if (states.get(stateKey(arg_ptr))) |state| abortActiveCall(handler, info, state);
     forward(chain.previous_hook, event_raw, flinfo, arg);
+}
+
+fn handleStartOuter(
+    chain: Chain,
+    handler: Handler,
+    event_raw: c_event,
+    flinfo: c_fmgr_info,
+    arg: c_arg,
+) void {
+    const info: *c.FmgrInfo = @ptrCast(@alignCast(flinfo));
+    const arg_ptr: *c.Datum = @ptrCast(@alignCast(arg));
+    const state = stateFor(info, arg_ptr) catch |e| err.rethrow(e);
+
+    const args = makeArgs(.start, info, state);
+    callHandler(handler, &args) catch |e| err.rethrow(e);
+    state.active_calls +|= 1;
+    callPrevious(chain.previous_hook, event_raw, flinfo, arg) catch |e| {
+        if (states.get(stateKey(arg_ptr))) |current| abortActiveCall(handler, info, current);
+        err.rethrow(e);
+    };
+}
+
+fn handleEndOuter(
+    chain: Chain,
+    handler: Handler,
+    event_raw: c_event,
+    flinfo: c_fmgr_info,
+    arg: c_arg,
+) void {
+    const info: *c.FmgrInfo = @ptrCast(@alignCast(flinfo));
+    const arg_ptr: *c.Datum = @ptrCast(@alignCast(arg));
+    callPrevious(chain.previous_hook, event_raw, flinfo, arg) catch |e| {
+        if (states.get(stateKey(arg_ptr))) |state| abortActiveCall(handler, info, state);
+        err.rethrow(e);
+    };
+    const state = states.get(stateKey(arg_ptr)) orelse return;
+    if (state.active_calls == 0) return;
+    state.active_calls -= 1;
+    const args = makeArgs(.end, info, state);
+    callHandler(handler, &args) catch |e| err.rethrow(e);
+}
+
+fn handleAbortOuter(
+    chain: Chain,
+    handler: Handler,
+    event_raw: c_event,
+    flinfo: c_fmgr_info,
+    arg: c_arg,
+) void {
+    const info: *c.FmgrInfo = @ptrCast(@alignCast(flinfo));
+    const arg_ptr: *c.Datum = @ptrCast(@alignCast(arg));
+    // The previous hook ends before this outer handler. Abort callbacks must
+    // not raise; a guard here would flush the target's error state.
+    const saved_context: c.MemoryContext = c.CurrentMemoryContext;
+    forward(chain.previous_hook, event_raw, flinfo, arg);
+    _ = c.MemoryContextSwitchTo(saved_context);
+    if (states.get(stateKey(arg_ptr))) |state| abortActiveCall(handler, info, state);
 }
 
 fn needsTrampoline(fn_oid: c.Oid) callconv(.c) bool {
@@ -308,9 +407,18 @@ fn fmgrTrampoline(event_raw: c_event, flinfo: c_fmgr_info, arg: c_arg) callconv(
     }
     const event: Event = @fromBackingInt(event_raw);
     switch (event) {
-        .start => handleStart(chain, handler, event_raw, flinfo, arg),
-        .end => handleEnd(chain, handler, event_raw, flinfo, arg),
-        .abort => handleAbort(chain, handler, event_raw, flinfo, arg),
+        .start => switch (handler.order) {
+            .inner => handleStart(chain, handler, event_raw, flinfo, arg),
+            .outer => handleStartOuter(chain, handler, event_raw, flinfo, arg),
+        },
+        .end => switch (handler.order) {
+            .inner => handleEnd(chain, handler, event_raw, flinfo, arg),
+            .outer => handleEndOuter(chain, handler, event_raw, flinfo, arg),
+        },
+        .abort => switch (handler.order) {
+            .inner => handleAbort(chain, handler, event_raw, flinfo, arg),
+            .outer => handleAbortOuter(chain, handler, event_raw, flinfo, arg),
+        },
         _ => forward(chain.previous_hook, event_raw, flinfo, arg),
     }
 }

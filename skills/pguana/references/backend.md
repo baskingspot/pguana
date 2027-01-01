@@ -54,7 +54,7 @@ For utility statements, inspect `args.statement()` or `query.utility()`. Use `no
 
 For `EXECUTE`, `try stmt.resolve(index)` analyzes a copy of an argument. Analysis can call type input functions. For analyzed literals, use `node.cast(pguana.Constant)`. Check `typeOid()` before you interpret an object ID.
 
-For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` even if `needs` selects one function. Use `args.getOrInit(T, initial)` on `.start` and `args.state(T)` on `.end` or `.abort`. Never raise or allocate on `.abort`.
+For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` even if `needs` selects one function. Use `args.getOrInit(T, initial)` on `.start` and `args.state(T)` on `.end` or `.abort`. Set `.order = .outer` to see `.start` before the previous hook and `.end` or `.abort` after it. Never raise or allocate on `.abort`.
 
 For a rewrite, use `const copy = try args.copyForRewrite();`. Edit only nodes from `copy.statement()`. Forward the copy instead of the original.
 

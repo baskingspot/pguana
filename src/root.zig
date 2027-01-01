@@ -35,6 +35,7 @@ pub const ExecutorCheckPermsArgs = hooks.executor_check_perms.Args;
 pub const ExecutorCheckPermsHandler = hooks.executor_check_perms.Handler;
 pub const FunctionEvent = hooks.fmgr.Event;
 pub const FunctionHookArgs = hooks.fmgr.Args;
+pub const FunctionHookOrder = hooks.fmgr.Order;
 pub const PermissionDecision = hooks.executor_check_perms.Decision;
 pub const PermissionEvent = hooks.executor_check_perms.Event;
 pub const PermissionInfo = hooks.executor_check_perms.PermissionInfo;

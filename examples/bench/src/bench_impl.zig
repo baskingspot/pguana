@@ -105,3 +105,40 @@ pub fn benchSpiArrayParam(b: *pguana.Bench) !void {
         }
     }
 }
+
+const Counter = struct {
+    var target: pguana.Oid = .invalid;
+    var calls: usize = 0;
+
+    fn needs(oid: pguana.Oid) bool {
+        return oid.value == target.value;
+    }
+
+    fn hook(args: *const pguana.FunctionHookArgs) void {
+        if (args.event == .start and needs(args.oid)) calls += 1;
+    }
+};
+
+/// One prepared query per iteration. A variable argument prevents folding.
+pub fn benchFmgrCalls(b: *pguana.Bench) !void {
+    try countCalls(b, .inner);
+}
+
+pub fn benchFmgrCallsOuter(b: *pguana.Bench) !void {
+    try countCalls(b, .outer);
+}
+
+fn countCalls(b: *pguana.Bench, order: pguana.FunctionHookOrder) !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    Counter.target = try pguana.functionOid(.{ .unqualified = "add" }, &.{ .int4, .int4 });
+    pguana.hooks.fmgr.set(.{ .needs = Counter.needs, .hook = Counter.hook, .order = order });
+    defer pguana.hooks.fmgr.remove();
+    var stmt = try conn.prepare("SELECT add(i, 1) FROM generate_series(1, 32) AS i", .{});
+    defer stmt.free();
+    while (b.loop()) {
+        Counter.calls = 0;
+        _ = try stmt.exec(.{});
+        if (Counter.calls != 32) return error.WrongCallCount;
+    }
+}
