@@ -63,10 +63,10 @@ comptime {
 }
 
 pub const Fork = enum(u8) {
-    main = 0,
-    fsm = 1,
-    vm = 2,
-    init = 3,
+    main = c.MAIN_FORKNUM,
+    fsm = c.FSM_FORKNUM,
+    vm = c.VISIBILITYMAP_FORKNUM,
+    init = c.INIT_FORKNUM,
     _,
 };
 
@@ -83,16 +83,15 @@ pub const Image = struct {
     bimg_info: u8,
 
     pub fn hasHole(self: Image) bool {
-        return (@as(c_int, self.bimg_info) & c.BKPIMAGE_HAS_HOLE) != 0;
+        return (self.bimg_info & c.BKPIMAGE_HAS_HOLE) != 0;
     }
 
     pub const Compression = enum { none, pglz, lz4, zstd };
 
     pub fn compression(self: Image) Compression {
-        const info: c_int = self.bimg_info;
-        if ((info & c.BKPIMAGE_COMPRESS_PGLZ) != 0) return .pglz;
-        if ((info & c.BKPIMAGE_COMPRESS_LZ4) != 0) return .lz4;
-        if ((info & c.BKPIMAGE_COMPRESS_ZSTD) != 0) return .zstd;
+        if ((self.bimg_info & c.BKPIMAGE_COMPRESS_PGLZ) != 0) return .pglz;
+        if ((self.bimg_info & c.BKPIMAGE_COMPRESS_LZ4) != 0) return .lz4;
+        if ((self.bimg_info & c.BKPIMAGE_COMPRESS_ZSTD) != 0) return .zstd;
         return .none;
     }
 };

@@ -287,11 +287,11 @@ pub const Transaction = struct {
     raw: *c.ReorderBufferTXN,
 
     pub fn xid(self: Transaction) Xid {
-        return .{ .value = @intCast(self.raw.xid) };
+        return .{ .value = self.raw.xid };
     }
 
     pub fn topLevelXid(self: Transaction) Xid {
-        return .{ .value = @intCast(self.raw.toplevel_xid) };
+        return .{ .value = self.raw.toplevel_xid };
     }
 
     pub fn gid(self: Transaction) ?[]const u8 {
@@ -301,23 +301,23 @@ pub const Transaction = struct {
     }
 
     pub fn firstLsn(self: Transaction) Lsn {
-        return .{ .value = @intCast(self.raw.first_lsn) };
+        return .{ .value = self.raw.first_lsn };
     }
 
     pub fn finalLsn(self: Transaction) Lsn {
-        return .{ .value = @intCast(self.raw.final_lsn) };
+        return .{ .value = self.raw.final_lsn };
     }
 
     pub fn endLsn(self: Transaction) Lsn {
-        return .{ .value = @intCast(self.raw.end_lsn) };
+        return .{ .value = self.raw.end_lsn };
     }
 
     pub fn originId(self: Transaction) u32 {
-        return @intCast(self.raw.origin_id);
+        return self.raw.origin_id;
     }
 
     pub fn originLsn(self: Transaction) Lsn {
-        return .{ .value = @intCast(self.raw.origin_lsn) };
+        return .{ .value = self.raw.origin_lsn };
     }
 
     /// Commit or prepare time; only meaningful in commit and prepare callbacks.
@@ -963,7 +963,7 @@ pub fn outputPlugin(comptime State: type, comptime config: anytype) type {
             const payload: []const u8 = if (message == null or message_size == 0)
                 &.{}
             else
-                @as([*]const u8, @ptrCast(message))[0..@intCast(message_size)];
+                @as([*]const u8, @ptrCast(message))[0..message_size];
             const value: Message = .{
                 .lsn = .{ .value = message_lsn },
                 .transactional = transactional,

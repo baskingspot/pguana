@@ -16,15 +16,13 @@ pub const Context = enum(c.GucContext) {
     backend = c.PGC_BACKEND,
     suset = c.PGC_SUSET,
     userset = c.PGC_USERSET,
-
-    fn cValue(self: Context) c.GucContext {
-        return @backingInt(self);
-    }
 };
 
 fn cstr(comptime s: []const u8) [*:0]const u8 {
-    const buf = comptime s ++ "\x00";
-    return buf[0..s.len :0].ptr;
+    comptime {
+        const buf = s ++ "\x00";
+        return buf[0..s.len :0].ptr;
+    }
 }
 
 // ast-grep-ignore: public-struct-field-default -- options bag for pguana.guc.boolean
@@ -47,16 +45,20 @@ pub fn boolean(comptime options: BoolOptions) type {
         var storage: bool = options.default;
         var defined: bool = false;
 
+        const name = cstr(options.name);
+        const short = cstr(options.short);
+        const long = cstr(options.long);
+
         pub fn define() void {
             if (defined) return;
             defined = true;
             c.DefineCustomBoolVariable(
-                comptime cstr(options.name),
-                comptime cstr(options.short),
-                comptime cstr(options.long),
+                name,
+                short,
+                long,
                 &storage,
                 options.default,
-                comptime options.context.cValue(),
+                @backingInt(options.context),
                 options.flags,
                 null,
                 null,
@@ -101,18 +103,22 @@ pub fn integer(comptime options: IntOptions) type {
         var storage: c_int = options.default;
         var defined: bool = false;
 
+        const name = cstr(options.name);
+        const short = cstr(options.short);
+        const long = cstr(options.long);
+
         pub fn define() void {
             if (defined) return;
             defined = true;
             c.DefineCustomIntVariable(
-                comptime cstr(options.name),
-                comptime cstr(options.short),
-                comptime cstr(options.long),
+                name,
+                short,
+                long,
                 &storage,
                 options.default,
                 options.min,
                 options.max,
-                comptime options.context.cValue(),
+                @backingInt(options.context),
                 options.flags,
                 null,
                 null,
@@ -125,7 +131,7 @@ pub fn integer(comptime options: IntOptions) type {
         }
 
         pub fn get() i32 {
-            return @intCast(storage);
+            return storage;
         }
     };
 }
@@ -157,18 +163,22 @@ pub fn real(comptime options: RealOptions) type {
         var storage: f64 = options.default;
         var defined: bool = false;
 
+        const name = cstr(options.name);
+        const short = cstr(options.short);
+        const long = cstr(options.long);
+
         pub fn define() void {
             if (defined) return;
             defined = true;
             c.DefineCustomRealVariable(
-                comptime cstr(options.name),
-                comptime cstr(options.short),
-                comptime cstr(options.long),
+                name,
+                short,
+                long,
                 &storage,
                 options.default,
                 options.min,
                 options.max,
-                comptime options.context.cValue(),
+                @backingInt(options.context),
                 options.flags,
                 null,
                 null,
@@ -207,16 +217,21 @@ pub fn string(comptime options: StringOptions) type {
         var storage: @typeInfo(string_slot).pointer.child = null;
         var defined: bool = false;
 
+        const name = cstr(options.name);
+        const short = cstr(options.short);
+        const long = cstr(options.long);
+        const default = cstr(options.default);
+
         pub fn define() void {
             if (defined) return;
             defined = true;
             c.DefineCustomStringVariable(
-                comptime cstr(options.name),
-                comptime cstr(options.short),
-                comptime cstr(options.long),
+                name,
+                short,
+                long,
                 &storage,
-                comptime cstr(options.default),
-                comptime options.context.cValue(),
+                default,
+                @backingInt(options.context),
                 options.flags,
                 null,
                 null,
@@ -286,17 +301,21 @@ pub fn enumType(comptime T: type, comptime options: EnumOptions(T)) type {
         var storage: c_int = @backingInt(options.default);
         var defined: bool = false;
 
+        const name = cstr(options.name);
+        const short = cstr(options.short);
+        const long = cstr(options.long);
+
         pub fn define() void {
             if (defined) return;
             defined = true;
             c.DefineCustomEnumVariable(
-                comptime cstr(options.name),
-                comptime cstr(options.short),
-                comptime cstr(options.long),
+                name,
+                short,
+                long,
                 &storage,
                 @backingInt(options.default),
                 @ptrCast(&entries),
-                comptime options.context.cValue(),
+                @backingInt(options.context),
                 options.flags,
                 null,
                 null,

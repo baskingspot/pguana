@@ -62,16 +62,16 @@ inline fn assertConnLive(id: ConnToken) void {
 /// A PostgreSQL type for an explicitly tagged `param`. Use it when the Zig
 /// value's inferred type is not the type the statement needs, or for a NULL
 /// whose type cannot be inferred from a bare `null`.
-pub const ParamKind = enum {
-    bool,
-    int2,
-    int4,
-    int8,
-    float4,
-    float8,
-    text,
-    bytea,
-    oid,
+pub const ParamKind = enum(c.Oid) {
+    bool = c.BOOLOID,
+    int2 = c.INT2OID,
+    int4 = c.INT4OID,
+    int8 = c.INT8OID,
+    float4 = c.FLOAT4OID,
+    float8 = c.FLOAT8OID,
+    text = c.TEXTOID,
+    bytea = c.BYTEAOID,
+    oid = c.OIDOID,
 };
 
 /// An explicitly typed bind parameter built by `pguana.param`.
@@ -91,7 +91,7 @@ pub const Param = struct {
 ///
 /// `null` and `?T` with a null payload bind a NULL of the named type.
 pub fn param(comptime kind: ParamKind, value: anytype) Error!Param {
-    const oid = oidForKind(kind);
+    const oid = @backingInt(kind);
     if (@TypeOf(value) == @TypeOf(null)) {
         return .{ .datum = 0, .isnull = true, .oid = oid };
     }
@@ -170,20 +170,6 @@ fn coerceBytes(value: anytype) []const u8 {
         }
     }
     @compileError("pguana: a text or bytea param expects a byte slice or string literal");
-}
-
-fn oidForKind(kind: ParamKind) c.Oid {
-    return switch (kind) {
-        .bool => c.BOOLOID,
-        .int2 => c.INT2OID,
-        .int4 => c.INT4OID,
-        .int8 => c.INT8OID,
-        .float4 => c.FLOAT4OID,
-        .float8 => c.FLOAT8OID,
-        .text => c.TEXTOID,
-        .bytea => c.BYTEAOID,
-        .oid => c.OIDOID,
-    };
 }
 
 const CursorSlot = struct {
@@ -424,7 +410,7 @@ pub fn Conn(comptime Registry: type) type {
                 if (@TypeOf(item) == type) {
                     oids[i] = try types.oidForWith(item, Registry);
                 } else if (@TypeOf(item) == ParamKind) {
-                    oids[i] = oidForKind(item);
+                    oids[i] = @backingInt(item);
                 } else {
                     @compileError(
                         "pguana: prepare argument types must be Zig types " ++

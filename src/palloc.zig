@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const c_allocator = std.heap.c_allocator;
 const Alignment = std.mem.Alignment;
 const Allocator = std.mem.Allocator;
 
@@ -14,8 +15,6 @@ const runtime_safety = @import("builtin").mode.runtimeSafety();
 pub const MemoryContext = c.MemoryContext;
 
 const Tracker = if (runtime_safety) struct {
-    const c_allocator = std.heap.c_allocator;
-
     const Entry = struct {
         len: usize,
         alignment: Alignment,
