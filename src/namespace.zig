@@ -105,6 +105,12 @@ pub const RangeVar = struct {
         return spanZ(self.raw.relname) orelse "";
     }
 
+    /// True when the relation includes inheritance children: the default and
+    /// an explicit `*`. False for `ONLY`. Borrows the node.
+    pub fn inherits(self: RangeVar) bool {
+        return self.raw.inh;
+    }
+
     /// The name as a `QualifiedName`, or null when the node names a catalog.
     pub fn qualifiedName(self: RangeVar) ?QualifiedName {
         if (self.catalogName() != null) return null;

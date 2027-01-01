@@ -212,6 +212,7 @@ pub const NodeTag = enum(u32) {
     unlisten = c.T_UnlistenStmt,
     update = c.T_UpdateStmt,
     vacuum = c.T_VacuumStmt,
+    vacuum_relation = c.T_VacuumRelation,
     variable_set = c.T_VariableSetStmt,
     variable_show = c.T_VariableShowStmt,
     view = c.T_ViewStmt,
@@ -1562,6 +1563,12 @@ pub const Constraint = struct {
         return spanText(self.raw.conname);
     }
 
+    /// The existing index name from `ALTER TABLE ... ADD CONSTRAINT ... USING
+    /// INDEX`, or null. Borrows the node.
+    pub fn existingIndex(self: Constraint) ?[]const u8 {
+        return spanText(self.raw.indexname);
+    }
+
     /// The raw CHECK, DEFAULT or generated expression, or null. The node may
     /// contain any raw expression; cast it with `Node.cast` when its tag is
     /// known.
@@ -1980,6 +1987,13 @@ pub const AlterTableStmt = struct {
     raw: *c.AlterTableStmt,
     pub const node_tag: NodeTag = .alter_table;
 
+    /// The kind of object altered: `.table`, `.index`, `.sequence`, `.view`,
+    /// `.matview`, `.foreign_table`, or `.type` for ALTER TYPE attribute
+    /// changes.
+    pub fn objectType(self: AlterTableStmt) ObjectType {
+        return @fromBackingInt(self.raw.objtype);
+    }
+
     /// The strongest lock requested by the subcommands. Acquires no lock.
     pub fn lockMode(self: AlterTableStmt) err.Error!LockMode {
         const mode = try guard.call(c.AlterTableGetLockLevel, .{self.raw.cmds});
@@ -2385,14 +2399,16 @@ fn kindFor(comptime T: type) ListKind {
     @compileError("pguana: unsupported List element type " ++ @typeName(T));
 }
 
-/// A borrowed column name from a publication table's column list.
-pub const PublicationColumn = struct {
+pub const PublicationColumn = ColumnName;
+
+/// A borrowed column name from a PostgreSQL list of identifiers.
+pub const ColumnName = struct {
     raw: *c.String,
     pub const node_tag: NodeTag = .string;
 
     /// The column name. Borrows the parse tree.
-    pub fn name(self: PublicationColumn) err.Error![]const u8 {
-        return requiredText(self.raw.sval, "PostgreSQL publication column has no name");
+    pub fn name(self: ColumnName) err.Error![]const u8 {
+        return requiredText(self.raw.sval, "PostgreSQL column has no name");
     }
 };
 
@@ -2721,5 +2737,280 @@ pub const CreateStatsStmt = struct {
     pub fn owner(self: CreateStatsStmt) ?types.Oid {
         if (self.raw.owner == c.InvalidOid) return null;
         return .{ .value = self.raw.owner };
+    }
+};
+
+/// The dependency behavior of a `DROP` statement. Non-exhaustive: a value
+/// added by a later server still decodes.
+pub const DropBehavior = enum(u32) {
+    restrict = c.DROP_RESTRICT,
+    cascade = c.DROP_CASCADE,
+    _,
+};
+
+/// A raw `DROP` statement. Its targets borrow the parse tree and are decoded
+/// according to `objectType()`; no catalog lookup runs.
+pub const DropStmt = struct {
+    raw: *c.DropStmt,
+    pub const node_tag: NodeTag = .drop;
+
+    /// The kind of object being dropped (`removeType`).
+    pub fn objectType(self: DropStmt) ObjectType {
+        return @fromBackingInt(self.raw.removeType);
+    }
+
+    /// The RESTRICT or CASCADE behavior. The raw parser defaults to RESTRICT.
+    pub fn behavior(self: DropStmt) DropBehavior {
+        return @fromBackingInt(self.raw.behavior);
+    }
+
+    /// True for `IF EXISTS`.
+    pub fn missingOk(self: DropStmt) bool {
+        return self.raw.missing_ok;
+    }
+
+    /// True for `DROP INDEX ... CONCURRENTLY`.
+    pub fn concurrently(self: DropStmt) bool {
+        return self.raw.concurrent;
+    }
+
+    /// The target list in source order. Each target is decoded as an
+    /// `ObjectRef` against `objectType()`; qualified name lists and single
+    /// unqualified name strings both decode as `.name` (`NameParts`). A
+    /// policy, rule, or trigger target is a flat name list whose final part
+    /// is the object name after the relation parts. Borrows the parse tree.
+    pub fn targets(self: DropStmt) err.Error!DropTargets {
+        return .init(self.objectType(), @ptrCast(self.raw.objects));
+    }
+};
+
+/// A borrowed list of `DROP` targets, checked against the statement's
+/// `ObjectType`. `get()` and `Iterator.next()` can raise `internal_error` when a
+/// raw target has a shape PostgreSQL does not produce for that object type.
+pub const DropTargets = struct {
+    kind: ObjectType,
+    list: List(Node),
+
+    /// Wrap the borrowed target list and check its PostgreSQL list tag.
+    pub fn init(kind: ObjectType, raw: ?*c.List) err.Error!DropTargets {
+        const list: List(Node) = try .init(raw);
+        return .{ .kind = kind, .list = list };
+    }
+
+    pub fn len(self: DropTargets) usize {
+        return self.list.len();
+    }
+
+    pub fn isEmpty(self: DropTargets) bool {
+        return self.list.isEmpty();
+    }
+
+    /// Decode the target at a zero-based index. Returns null when the index is
+    /// out of range or the list cell is null. Borrows the parse tree; the
+    /// returned `ObjectRef` is accepted by `resolveObjectRef` and
+    /// `findObjectRef`.
+    pub fn get(self: DropTargets, index: usize) err.Error!?ObjectRef {
+        const node = self.list.get(index) orelse return null;
+        const target = try decodeDropTarget(self.kind, node);
+        return target;
+    }
+
+    /// Iterate the targets in source order, skipping null list cells.
+    pub fn iterator(self: DropTargets) Iterator {
+        return .{ .targets = self, .index = 0 };
+    }
+
+    pub const Iterator = struct {
+        targets: DropTargets,
+        index: usize,
+
+        pub fn next(self: *Iterator) err.Error!?ObjectRef {
+            while (self.index < self.targets.len()) {
+                const index = self.index;
+                self.index += 1;
+                if (try self.targets.get(index)) |target| return target;
+            }
+            return null;
+        }
+    };
+};
+
+fn decodeDropTarget(kind: ObjectType, node: Node) err.Error!ObjectRef {
+    const tag = node.tag();
+    const matches = switch (kind) {
+        .table,
+        .sequence,
+        .view,
+        .matview,
+        .index,
+        .foreign_table,
+        .collation,
+        .conversion,
+        .statistic_ext,
+        .tsparser,
+        .tsdictionary,
+        .tstemplate,
+        .tsconfiguration,
+        .policy,
+        .rule,
+        .trigger,
+        .opclass,
+        .opfamily,
+        .cast,
+        .transform,
+        => tag == .list,
+        .access_method,
+        .database,
+        .event_trigger,
+        .extension,
+        .fdw,
+        .language,
+        .publication,
+        .schema,
+        .foreign_server,
+        .role,
+        .subscription,
+        .tablespace,
+        => tag == .string,
+        .type, .domain => tag == .type_name,
+        .function, .procedure, .routine, .aggregate, .operator => tag == .object_with_args,
+        .large_object => tag == .integer or tag == .float,
+        else => false,
+    };
+    if (!matches) {
+        return err.raise(
+            .internal_error,
+            "PostgreSQL DROP target does not match its object type",
+            .{},
+        );
+    }
+    return ObjectRef.init(@backingInt(kind), null, @ptrCast(node.raw));
+}
+
+/// A typed PostgreSQL `VacuumRelation`: one target of VACUUM or ANALYZE.
+pub const VacuumRelation = struct {
+    raw: *c.VacuumRelation,
+    pub const node_tag: NodeTag = .vacuum_relation;
+
+    /// The target relation, or null for an internal OID-only entry. Borrows
+    /// the node.
+    pub fn relation(self: VacuumRelation) ?RangeVar {
+        return castNode(RangeVar, self.raw.relation);
+    }
+
+    /// The resolved relation OID, or null when it has not been looked up. The
+    /// raw parser leaves it unresolved.
+    pub fn oid(self: VacuumRelation) ?types.Oid {
+        if (self.raw.oid == c.InvalidOid) return null;
+        return .{ .value = @intCast(self.raw.oid) };
+    }
+
+    /// The target column list, checked as `ColumnName` nodes. Empty means
+    /// every column. Borrows the parse tree.
+    pub fn columns(self: VacuumRelation) err.Error!List(ColumnName) {
+        return List(ColumnName).init(@ptrCast(self.raw.va_cols));
+    }
+};
+
+/// A raw `VACUUM` or `ANALYZE` statement. Options use the shared `DefElem`
+/// view and targets are checked `VacuumRelation` nodes.
+pub const VacuumStmt = struct {
+    raw: *c.VacuumStmt,
+    pub const node_tag: NodeTag = .vacuum;
+
+    /// The options (`FULL`, `FREEZE`, `VERBOSE`, `ANALYZE`, ...), checked as
+    /// `DefElem` nodes. Borrows the parse tree.
+    pub fn options(self: VacuumStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+
+    /// The target relations, checked as `VacuumRelation` nodes. Empty means
+    /// all relations. Borrows the parse tree.
+    pub fn relations(self: VacuumStmt) err.Error!List(VacuumRelation) {
+        return List(VacuumRelation).init(@ptrCast(self.raw.rels));
+    }
+
+    /// True for `VACUUM`; false for `ANALYZE`.
+    pub fn isVacuum(self: VacuumStmt) bool {
+        return self.raw.is_vacuumcmd;
+    }
+};
+
+/// The kind of object a `REINDEX` statement targets. Non-exhaustive: a value
+/// added by a later server still decodes.
+pub const ReindexObjectType = enum(u32) {
+    index = c.REINDEX_OBJECT_INDEX,
+    table = c.REINDEX_OBJECT_TABLE,
+    schema = c.REINDEX_OBJECT_SCHEMA,
+    system = c.REINDEX_OBJECT_SYSTEM,
+    database = c.REINDEX_OBJECT_DATABASE,
+    _,
+};
+
+/// A raw `REINDEX` statement. Its `params` list uses the shared `DefElem`
+/// view; `CONCURRENTLY` is appended there as a bare `concurrently` option.
+pub const ReindexStmt = struct {
+    raw: *c.ReindexStmt,
+    pub const node_tag: NodeTag = .reindex;
+
+    /// The kind of target: `.index`, `.table`, `.schema`, `.system`, or
+    /// `.database`.
+    pub fn kind(self: ReindexStmt) ReindexObjectType {
+        return @fromBackingInt(self.raw.kind);
+    }
+
+    /// The table or index to reindex for `.index` and `.table`; null for
+    /// `.schema`, `.system`, and `.database`, whose name is in `name()`.
+    /// Borrows the node.
+    pub fn relation(self: ReindexStmt) ?RangeVar {
+        return castNode(RangeVar, self.raw.relation);
+    }
+
+    /// The schema or database name for `.schema` and `.database`, or null for
+    /// other kinds and when `REINDEX DATABASE` omitted the current database
+    /// name. Borrows the node.
+    pub fn name(self: ReindexStmt) ?[]const u8 {
+        return spanText(self.raw.name);
+    }
+
+    /// The option list, checked as `DefElem` nodes. `CONCURRENTLY` is added
+    /// here as a `concurrently` option.
+    pub fn options(self: ReindexStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.params));
+    }
+
+    /// True when the option list enables `concurrently`. Reads the options
+    /// with `DefElem.boolean()` semantics; an absent option is false.
+    pub fn concurrently(self: ReindexStmt) err.Error!bool {
+        // ExecReindex reads options in order. The last occurrence wins.
+        var options_it = (try self.options()).iterator();
+        var enabled = false;
+        while (options_it.next()) |option| {
+            if (std.mem.eql(u8, try option.name(), "concurrently")) {
+                enabled = try option.boolean();
+            }
+        }
+        return enabled;
+    }
+};
+
+/// A raw `REFRESH MATERIALIZED VIEW` statement.
+pub const RefreshMatViewStmt = struct {
+    raw: *c.RefreshMatViewStmt,
+    pub const node_tag: NodeTag = .refresh_mat_view;
+
+    /// The materialized view to refresh. Borrows the node.
+    pub fn relation(self: RefreshMatViewStmt) err.Error!RangeVar {
+        return requiredRangeVar(self.raw.relation);
+    }
+
+    /// True for `REFRESH MATERIALIZED VIEW CONCURRENTLY`.
+    pub fn concurrently(self: RefreshMatViewStmt) bool {
+        return self.raw.concurrent;
+    }
+
+    /// True for `WITH NO DATA`; false for `WITH DATA` and the default.
+    pub fn skipData(self: RefreshMatViewStmt) bool {
+        return self.raw.skipData;
     }
 };

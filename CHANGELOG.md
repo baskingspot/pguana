@@ -10,6 +10,8 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Read `DropStmt.targets()` as typed object references. Inspect `VacuumStmt`, `ReindexStmt` and `RefreshMatViewStmt` without a catalog lookup.
+- Read `RangeVar.inherits()`, `AlterTableStmt.objectType()` and `Constraint.existingIndex()` from the parse tree.
 - Handle backend interrupts with `pguana.checkForInterrupts()`. Read the server path and data page size with `pguana.dataDirectory()` and `pguana.block_size`.
 - Inspect each analyzed query with `Query.hasWhereClause()`, including queries inside a `WITH` clause.
 - Inspect the transaction block with `pguana.inTransactionBlock()` and relation storage with `Relation.persistence()` and `Relation.createdOrRewritten()`.

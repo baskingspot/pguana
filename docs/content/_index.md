@@ -1156,6 +1156,26 @@ fn eventTriggerTags(sql: []const u8) !?[]const u8 {
 }
 ```
 
+## Inspect maintenance commands
+
+`DropStmt.targets()` returns borrowed object references in source order. PostgreSQL stores a schema name as one string and a table name as a list of identifiers. Both yield the `.name` variant of `ObjectRef.target`. A function signature yields `.routine`.
+
+```zig
+fn inspectDrop(drop: pguana.DropStmt) !void {
+    var targets = (try drop.targets()).iterator();
+    while (try targets.next()) |ref| {
+        switch (ref.target) {
+            .name => |parts| pguana.log.notice("name has {d} parts", .{parts.len()}),
+            else => continue,
+        }
+    }
+}
+```
+
+`VacuumStmt.isVacuum()` distinguishes `VACUUM` from a standalone `ANALYZE`. Both expose `options()` and `relations()`. An empty list of relations means all eligible relations.
+
+`ReindexStmt.kind()` identifies the target. For an index or table, read `relation()`. For a schema or database, read `name()`. Use `try stmt.concurrently()` for `REINDEX` and `stmt.concurrently()` for `REFRESH MATERIALIZED VIEW`.
+
 ## Hooks
 
 Install the common hooks from `_PG_init` with the typed wrappers. Call `args.next()` to forward to the previous hook (or, for `process_utility`, PostgreSQL's `standard_ProcessUtility` when no previous hook exists):

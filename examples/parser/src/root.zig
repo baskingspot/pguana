@@ -761,6 +761,11 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects partition bounds", testPartitionBounds, .{}),
         pguana.case("resolves partition expressions before evaluation", testBoundValues, .{}),
         pguana.case("inspects ALTER TABLE subcommands", testAlterTable, .{}),
+        pguana.case("inspects ALTER TABLE kinds and constraints", testAlterTableDetails, .{}),
+        pguana.case("inspects DROP statements and target kinds", testDropStmt, .{}),
+        pguana.case("inspects VACUUM and ANALYZE", testVacuumStmt, .{}),
+        pguana.case("inspects REINDEX targets and options", testReindexStmt, .{}),
+        pguana.case("inspects REFRESH MATERIALIZED VIEW", testRefreshMatView, .{}),
         pguana.case("resolves USING before type coercion", testAlterUsing, .{}),
         pguana.case("finds relation targets across table DDL", testDdlTargets, .{}),
         pguana.case("runs the public table DDL helpers", testDdlHelpers, .{}),
@@ -1906,6 +1911,320 @@ fn testAlterTable() !void {
     try testing.expect(drop_cmd.definition() == null);
     try testing.expect(drop_cmd.parent() == null);
     try testing.expect(commands.next() == null);
+}
+
+fn testAlterTableDetails() !void {
+    const table = (try statement("ALTER TABLE app.events ADD COLUMN x int4"))
+        .cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    try testing.expect(table.objectType() == .table);
+    try testing.expect((try table.relation()).inherits());
+
+    const only = (try statement("ALTER TABLE ONLY app.events ADD COLUMN x int4"))
+        .cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    try testing.expect(!(try only.relation()).inherits());
+
+    const star = (try statement("ALTER TABLE app.events * ADD COLUMN x int4"))
+        .cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    try testing.expect((try star.relation()).inherits());
+
+    const kinds = [_]struct {
+        sql: []const u8,
+        kind: pguana.ObjectType,
+    }{
+        .{ .sql = "ALTER INDEX app.events_idx SET (fillfactor = 90)", .kind = .index },
+        .{
+            .sql = "ALTER VIEW app.events_view SET (security_barrier = true)",
+            .kind = .view,
+        },
+        .{
+            .sql = "ALTER MATERIALIZED VIEW app.events_mat SET (fillfactor = 90)",
+            .kind = .matview,
+        },
+        .{
+            .sql = "ALTER SEQUENCE app.events_seq SET (fillfactor = 90)",
+            .kind = .sequence,
+        },
+        .{
+            .sql = "ALTER FOREIGN TABLE app.events_ft ADD COLUMN x int4",
+            .kind = .foreign_table,
+        },
+        .{
+            .sql = "ALTER TYPE public.mood ADD ATTRIBUTE extra int4",
+            .kind = .type,
+        },
+    };
+    for (kinds) |case| {
+        const alter = (try statement(case.sql)).cast(pguana.AlterTableStmt) orelse
+            return error.ExpectedAlterTable;
+        try testing.expectEqual(case.kind, alter.objectType());
+    }
+
+    const existing = (try statement(
+        "ALTER TABLE app.events ADD CONSTRAINT events_pk PRIMARY KEY USING INDEX events_idx",
+    )).cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    const command = (try existing.commands()).get(0) orelse return error.ExpectedCommand;
+    const primary = command.constraint() orelse return error.ExpectedConstraint;
+    try testing.expect(primary.kind() == .primary);
+    try testing.expectEqualStrings("events_pk", primary.name().?);
+    try testing.expectEqualStrings("events_idx", primary.existingIndex().?);
+
+    const check = (try statement(
+        "ALTER TABLE app.events ADD CONSTRAINT events_check CHECK (id > 0)",
+    )).cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    const check_cmd = (try check.commands()).get(0) orelse return error.ExpectedCommand;
+    try testing.expect(check_cmd.constraint().?.existingIndex() == null);
+}
+
+fn testDropStmt() !void {
+    const table_node = try statement("DROP TABLE IF EXISTS app.events, other CASCADE");
+    const table = table_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(table.objectType() == .table);
+    try testing.expect(table.behavior() == .cascade);
+    try testing.expect(table.missingOk());
+    try testing.expect(!table.concurrently());
+    const table_targets = try table.targets();
+    try testing.expectEqual(@as(usize, 2), table_targets.len());
+    const first = (try table_targets.get(0)) orelse return error.MissingTarget;
+    try testing.expect(first.kind == .table);
+    const first_name = switch (first.target) {
+        .name => |name| name,
+        else => return error.ExpectedName,
+    };
+    try expectNameParts(first_name, &.{ "app", "events" });
+    const first_qualified = first_name.qualifiedName() orelse return error.ExpectedQualifiedName;
+    try testing.expectEqualStrings("app", first_qualified.schemaName().?);
+    try testing.expectEqualStrings("events", first_qualified.objectName());
+    const second = (try table_targets.get(1)) orelse return error.MissingTarget;
+    const second_name = switch (second.target) {
+        .name => |name| name,
+        else => return error.ExpectedName,
+    };
+    try expectNameParts(second_name, &.{"other"});
+    try testing.expect(second_name.qualifiedName().?.schemaName() == null);
+    try testing.expect(try table_targets.get(2) == null);
+    var count: usize = 0;
+    var iterator = table_targets.iterator();
+    while (try iterator.next()) |_| : (count += 1) {}
+    try testing.expectEqual(@as(usize, 2), count);
+
+    const schema_node = try statement("DROP SCHEMA IF EXISTS demo, \"Mixed.Case\" RESTRICT");
+    const schema = schema_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(schema.objectType() == .schema);
+    try testing.expect(schema.behavior() == .restrict);
+    try testing.expect(schema.missingOk());
+    const schema_targets = try schema.targets();
+    const plain = (try schema_targets.get(0)) orelse return error.MissingTarget;
+    try testing.expect(plain.kind == .schema);
+    const plain_name = switch (plain.target) {
+        .name => |name| name,
+        else => return error.ExpectedName,
+    };
+    try expectNameParts(plain_name, &.{"demo"});
+    try testing.expect(plain_name.qualifiedName().?.schemaName() == null);
+    const quoted = (try schema_targets.get(1)) orelse return error.MissingTarget;
+    const quoted_name = switch (quoted.target) {
+        .name => |name| name,
+        else => return error.ExpectedName,
+    };
+    try expectNameParts(quoted_name, &.{"Mixed.Case"});
+    try testing.expect(quoted_name.qualifiedName().?.schemaName() == null);
+    try testing.expectEqualStrings("Mixed.Case", quoted_name.qualifiedName().?.objectName());
+
+    const index_node = try statement("DROP INDEX CONCURRENTLY IF EXISTS app.events_idx");
+    const index = index_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(index.objectType() == .index);
+    try testing.expect(index.concurrently());
+    try testing.expect(index.missingOk());
+    try testing.expect(index.behavior() == .restrict);
+    const index_target = (try (try index.targets()).get(0)) orelse return error.MissingTarget;
+    const index_name = switch (index_target.target) {
+        .name => |name| name,
+        else => return error.ExpectedName,
+    };
+    try expectNameParts(index_name, &.{ "app", "events_idx" });
+
+    const function_node = try statement("DROP FUNCTION public.demo_fn(int4, text)");
+    const function = function_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(function.objectType() == .function);
+    const routine_target = (try (try function.targets()).get(0)) orelse
+        return error.MissingTarget;
+    const routine = switch (routine_target.target) {
+        .routine => |value| value,
+        else => return error.ExpectedRoutine,
+    };
+    try expectNameParts(try routine.name(), &.{ "public", "demo_fn" });
+    const arguments = try routine.arguments();
+    try testing.expectEqual(@as(usize, 2), arguments.len());
+    try expectTypeName(arguments.get(0).?, "int4");
+    try expectTypeName(arguments.get(1).?, "text");
+
+    const type_node = try statement("DROP TYPE public.mood");
+    const type_drop = type_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(type_drop.objectType() == .type);
+    const type_target = (try (try type_drop.targets()).get(0)) orelse return error.MissingTarget;
+    const type_name = switch (type_target.target) {
+        .type_name => |value| value,
+        else => return error.ExpectedTypeName,
+    };
+    try expectTypeName(type_name, "public.mood");
+
+    const opclass_node = try statement("DROP OPERATOR CLASS public.demo_ops USING btree");
+    const opclass_drop = opclass_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(opclass_drop.objectType() == .opclass);
+    const opclass_target = (try (try opclass_drop.targets()).get(0)) orelse
+        return error.MissingTarget;
+    const access_method = switch (opclass_target.target) {
+        .access_method => |value| value,
+        else => return error.ExpectedAccessMethod,
+    };
+    try testing.expectEqualStrings("btree", access_method.method);
+    try expectNameParts(access_method.name, &.{ "public", "demo_ops" });
+
+    const cast_node = try statement("DROP CAST (int4 AS text)");
+    const cast_drop = cast_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(cast_drop.objectType() == .cast);
+    const cast_target = (try (try cast_drop.targets()).get(0)) orelse return error.MissingTarget;
+    const cast = switch (cast_target.target) {
+        .cast => |value| value,
+        else => return error.ExpectedCast,
+    };
+    try expectTypeName(cast.source, "int4");
+    try expectTypeName(cast.target, "text");
+
+    const transform_node = try statement("DROP TRANSFORM FOR public.mood LANGUAGE plpgsql");
+    const transform_drop = transform_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(transform_drop.objectType() == .transform);
+    const transform_target = (try (try transform_drop.targets()).get(0)) orelse
+        return error.MissingTarget;
+    const transform = switch (transform_target.target) {
+        .transform => |value| value,
+        else => return error.ExpectedTransform,
+    };
+    try expectTypeName(transform.type_name, "public.mood");
+    try testing.expectEqualStrings("plpgsql", transform.language);
+
+    const trigger_node = try statement("DROP TRIGGER audit_trg ON app.events");
+    const trigger = trigger_node.cast(pguana.DropStmt) orelse return error.ExpectedDrop;
+    try testing.expect(trigger.objectType() == .trigger);
+    const trigger_target = (try (try trigger.targets()).get(0)) orelse return error.MissingTarget;
+    const trigger_name = switch (trigger_target.target) {
+        .name => |name| name,
+        else => return error.ExpectedName,
+    };
+    try expectNameParts(trigger_name, &.{ "app", "events", "audit_trg" });
+}
+
+fn testVacuumStmt() !void {
+    const vacuum_node = try statement(
+        "VACUUM (FULL, FREEZE, VERBOSE, ANALYZE) app.events (id, label), app.other",
+    );
+    const vacuum = vacuum_node.cast(pguana.VacuumStmt) orelse return error.ExpectedVacuum;
+    try testing.expect(vacuum.isVacuum());
+    const options = try vacuum.options();
+    try testing.expectEqual(@as(usize, 4), options.len());
+    try testing.expect(try (try options.find("full")).?.boolean());
+    try testing.expect(try (try options.find("freeze")).?.boolean());
+    try testing.expect(try (try options.find("verbose")).?.boolean());
+    try testing.expect(try (try options.find("analyze")).?.boolean());
+    const relations = try vacuum.relations();
+    try testing.expectEqual(@as(usize, 2), relations.len());
+    const first = relations.get(0) orelse return error.MissingRelation;
+    try expectRelation(first.relation().?, "app", "events");
+    try testing.expect(first.oid() == null);
+    const columns = try first.columns();
+    try testing.expectEqual(@as(usize, 2), columns.len());
+    try testing.expectEqualStrings("id", try columns.get(0).?.name());
+    try testing.expectEqualStrings("label", try columns.get(1).?.name());
+    const second = relations.get(1) orelse return error.MissingRelation;
+    try expectRelation(second.relation().?, "app", "other");
+    try testing.expect((try second.columns()).isEmpty());
+
+    const only_node = try statement("VACUUM ONLY app.events");
+    const only = only_node.cast(pguana.VacuumStmt) orelse return error.ExpectedVacuum;
+    const only_relation = (try only.relations()).get(0) orelse return error.MissingRelation;
+    try testing.expect(!only_relation.relation().?.inherits());
+
+    const analyze_node = try statement("ANALYZE VERBOSE app.events (id)");
+    const analyze = analyze_node.cast(pguana.VacuumStmt) orelse return error.ExpectedVacuum;
+    try testing.expect(!analyze.isVacuum());
+    try testing.expect(try (try (try analyze.options()).find("verbose")).?.boolean());
+    const analyze_relations = try analyze.relations();
+    try testing.expectEqual(@as(usize, 1), analyze_relations.len());
+    const analyze_relation = analyze_relations.get(0) orelse return error.MissingRelation;
+    try expectRelation(analyze_relation.relation().?, "app", "events");
+    const analyze_columns = try analyze_relation.columns();
+    try testing.expectEqual(@as(usize, 1), analyze_columns.len());
+    try testing.expectEqualStrings("id", try analyze_columns.get(0).?.name());
+
+    const bare_node = try statement("VACUUM");
+    const bare = bare_node.cast(pguana.VacuumStmt) orelse return error.ExpectedVacuum;
+    try testing.expect(bare.isVacuum());
+    try testing.expect((try bare.options()).isEmpty());
+    try testing.expect((try bare.relations()).isEmpty());
+}
+
+fn testReindexStmt() !void {
+    const index_node = try statement("REINDEX INDEX CONCURRENTLY app.events_idx");
+    const index = index_node.cast(pguana.ReindexStmt) orelse return error.ExpectedReindex;
+    try testing.expect(index.kind() == .index);
+    try expectRelation(index.relation().?, "app", "events_idx");
+    try testing.expect(index.name() == null);
+    try testing.expect(try index.concurrently());
+    const index_options = try index.options();
+    try testing.expectEqual(@as(usize, 1), index_options.len());
+    try testing.expectEqualStrings("concurrently", try (index_options.get(0).?).name());
+
+    const repeated = try statement("REINDEX (concurrently false) INDEX CONCURRENTLY app.idx");
+    const last = repeated.cast(pguana.ReindexStmt) orelse return error.ExpectedReindex;
+    try testing.expect(try last.concurrently());
+
+    const table_node = try statement("REINDEX (VERBOSE) TABLE app.events");
+    const table = table_node.cast(pguana.ReindexStmt) orelse return error.ExpectedReindex;
+    try testing.expect(table.kind() == .table);
+    try expectRelation(table.relation().?, "app", "events");
+    try testing.expect(table.name() == null);
+    try testing.expect(!try table.concurrently());
+    const table_options = try table.options();
+    try testing.expectEqual(@as(usize, 1), table_options.len());
+    try testing.expectEqualStrings("verbose", try (table_options.get(0).?).name());
+
+    const schema_node = try statement("REINDEX SCHEMA app");
+    const schema = schema_node.cast(pguana.ReindexStmt) orelse return error.ExpectedReindex;
+    try testing.expect(schema.kind() == .schema);
+    try testing.expect(schema.relation() == null);
+    try testing.expectEqualStrings("app", schema.name().?);
+    try testing.expect((try schema.options()).isEmpty());
+    try testing.expect(!try schema.concurrently());
+
+    const database_node = try statement("REINDEX DATABASE appdb");
+    const database = database_node.cast(pguana.ReindexStmt) orelse return error.ExpectedReindex;
+    try testing.expect(database.kind() == .database);
+    try testing.expect(database.relation() == null);
+    try testing.expectEqualStrings("appdb", database.name().?);
+
+    const system_node = try statement("REINDEX SYSTEM");
+    const system = system_node.cast(pguana.ReindexStmt) orelse return error.ExpectedReindex;
+    try testing.expect(system.kind() == .system);
+    try testing.expect(system.relation() == null);
+    try testing.expect(system.name() == null);
+}
+
+fn testRefreshMatView() !void {
+    const plain_node = try statement("REFRESH MATERIALIZED VIEW app.metrics");
+    const plain = plain_node.cast(pguana.RefreshMatViewStmt) orelse
+        return error.ExpectedRefreshMatView;
+    try expectRelation(try plain.relation(), "app", "metrics");
+    try testing.expect(!plain.concurrently());
+    try testing.expect(!plain.skipData());
+
+    const concurrent_node = try statement(
+        "REFRESH MATERIALIZED VIEW CONCURRENTLY app.metrics WITH NO DATA",
+    );
+    const concurrent = concurrent_node.cast(pguana.RefreshMatViewStmt) orelse
+        return error.ExpectedRefreshMatView;
+    try expectRelation(try concurrent.relation(), "app", "metrics");
+    try testing.expect(concurrent.concurrently());
+    try testing.expect(concurrent.skipData());
 }
 
 fn testDdlTargets() !void {
