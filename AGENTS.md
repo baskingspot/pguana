@@ -37,11 +37,11 @@ doc-deploy` publishes it with wrangler. The site is registered in
 
 ## API shape
 
-`pguana.c` is the translated PostgreSQL C header surface (18 or 19). It is the escape
-hatch, not the product: treat every use of `pguana.c` in an example or in
-extension code as a gap in pguana's idiomatic Zig API. When a pattern repeats,
-add the wrapper and remove the direct C call. A reader should be able to write an
-extension without touching `pguana.c`.
+The acceptance criterion for examples and handwritten extension code is zero uses of `pguana.c`. A single use exposes a gap in the public API, even if all tests pass. This includes C types, constants, and calls through aliases.
+
+Keep `pguana.c` available for exceptional cases and to identify gaps. If a port needs it, report the missing operation separately from functional test results. Do not hide the dependency behind a local shim, a hardcoded number, or a renamed C import.
+
+Expose Zig types such as `pguana.Oid` and typed names for PostgreSQL constants. Keep `[*c]` pointers inside the library. Give each operation an explicit error and lifetime contract.
 
 ## Rules
 
