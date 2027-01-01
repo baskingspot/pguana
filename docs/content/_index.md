@@ -817,6 +817,30 @@ fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void 
 
 `process_utility.Args` exposes the hook arguments (`pstmt`, `query_string`, `read_only_tree`, `context`, `params_list`, `query_env`, `dest`, `completion_tag`) and `utilityTag()`, `isSuperuser()`, and `next`. `post_parse_analyze.Args` exposes `pstate`, `query`, `jstate`, `commandType()`, `hasWhereClause()`, and `next`. Call `.remove()` to restore the previous hook.
 
+If your hook owns resources across the call to the next hook, use `try args.nextGuarded()` in a fallible helper. A Postgres error inside `args.next()` can skip the caller's `defer`. Rethrow at the hook boundary after the helper returns.
+
+In a `post_parse_analyze` hook, Postgres has already resolved function names. This visitor stops at the first function or operator with a known implementation:
+
+```zig
+const FirstCall = struct {
+    id: ?pguana.Oid = null,
+
+    pub fn visit(self: *FirstCall, node: pguana.nodes.Node) pguana.Error!pguana.nodes.Visit {
+        self.id = node.functionId() orelse return .descend;
+        return .stop;
+    }
+};
+
+fn firstCall(args: *const pguana.hooks.post_parse_analyze.Args) !?pguana.Oid {
+    const query = args.analyzedQuery() orelse return null;
+    var visitor: FirstCall = .{};
+    _ = try query.walk(&visitor);
+    return visitor.id;
+}
+```
+
+The walk visits the query before its children. It includes subqueries and range table entries, but skips the payload of utility statements. The nodes belong to Postgres. Keep only the copied OID after the hook returns.
+
 For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.err.fail(.raise_exception, "message", .{})` (or `pguana.err.rethrow(pguana.err.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.
 
 # Background workers

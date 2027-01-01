@@ -47,7 +47,31 @@
 #include "utils/typcache.h"
 #include "parser/parse_type.h"
 
+#include "nodes/nodeFuncs.h"
 #include "shim.h"
+
+typedef struct {
+    pguana_visit_fn visit;
+    void *ctx;
+} PguanaWalk;
+
+static bool pguana_walk_node(Node *node, void *opaque) {
+    PguanaWalk *walk = opaque;
+    if (!node) return false;
+    if (walk->visit(node, walk->ctx)) return true;
+    if (IsA(node, Query)) {
+        check_stack_depth();
+        return query_tree_walker((Query *)node, pguana_walk_node, walk, QTW_EXAMINE_RTES_BEFORE);
+    }
+    /* range_table_entry_walker descends into the entry after this callback. */
+    if (IsA(node, RangeTblEntry)) return false;
+    return expression_tree_walker(node, pguana_walk_node, walk);
+}
+
+bool pguana_walk_query(Query *query, pguana_visit_fn visit, void *ctx) {
+    PguanaWalk walk = {visit, ctx};
+    return pguana_walk_node((Node *)query, &walk);
+}
 
 #include <pthread.h>
 #include <stdint.h>

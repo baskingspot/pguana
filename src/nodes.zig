@@ -6,12 +6,19 @@
 const c = @import("pguana_c");
 
 const err = @import("err.zig");
+const guard = @import("guard.zig");
+const shim = @import("shim.zig");
 const types = @import("types.zig");
 
 /// A PostgreSQL `NodeTag`, named for the statement and raw parse node kinds
 /// pguana exposes. Non-exhaustive: tags added by a future server still decode.
 pub const NodeTag = enum(u32) {
     invalid = c.T_Invalid,
+    query = c.T_Query,
+    function_call = c.T_FuncExpr,
+    operator_call = c.T_OpExpr,
+    constant = c.T_Const,
+    range_table_entry = c.T_RangeTblEntry,
     list = c.T_List,
     int_list = c.T_IntList,
     oid_list = c.T_OidList,
@@ -151,6 +158,22 @@ pub const Node = struct {
         return @fromBackingInt(self.raw.type);
     }
 
+    /// The function that Postgres resolved for a function or operator call.
+    pub fn functionId(self: Node) ?types.Oid {
+        switch (self.tag()) {
+            .function_call => {
+                const call: *c.FuncExpr = @ptrCast(@alignCast(self.raw));
+                return .{ .value = call.funcid };
+            },
+            .operator_call => {
+                const call: *c.OpExpr = @ptrCast(@alignCast(self.raw));
+                if (call.opfuncid == c.InvalidOid) return null;
+                return .{ .value = call.opfuncid };
+            },
+            else => return null,
+        }
+    }
+
     /// True when this node is of type `T`.
     pub fn is(self: Node, comptime T: type) bool {
         if (comptime !@hasDecl(T, "node_tag")) {
@@ -167,6 +190,46 @@ pub const Node = struct {
         }
         if (self.tag() != T.node_tag) return null;
         return T.fromNode(self);
+    }
+};
+
+/// Visit a node's children or end the entire walk.
+pub const Visit = enum { descend, stop };
+
+/// A borrowed, analyzed statement. The analyzer resolves names to object IDs.
+pub const Query = struct {
+    raw: *c.Query,
+    pub const node_tag: NodeTag = .query;
+
+    fn fromNode(node: Node) Query {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    /// Visit the query and its expressions in preorder, including subqueries
+    /// and range table entries. Postgres skips utility statement payloads.
+    /// The visitor must expose `pub fn visit(self: *T, node: Node) pguana.Error!Visit`.
+    /// Return true for an early stop. Propagate visitor errors after Postgres returns.
+    pub fn walk(self: Query, visitor: anytype) err.Error!bool {
+        const State = struct {
+            target: @TypeOf(visitor),
+            failure: ?err.Error = null,
+        };
+        const Callback = struct {
+            fn visit(ptr: *c.Node, ctx: *anyopaque) callconv(.c) bool {
+                const state: *State = @ptrCast(@alignCast(ctx));
+                const action = state.target.visit(Node{ .raw = ptr }) catch |e| {
+                    state.failure = e;
+                    return true;
+                };
+                return action == .stop;
+            }
+        };
+        var state: State = .{ .target = visitor };
+        const stopped = try guard.call(shim.pguana_walk_query, .{
+            self.raw, Callback.visit, &state,
+        });
+        if (state.failure) |e| return e;
+        return stopped;
     }
 };
 

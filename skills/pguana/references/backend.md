@@ -33,6 +33,10 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 - Reserve `guard.callRecoverable` for calls known to leave transaction state intact on error. A read-only query alone does not establish that guarantee.
 - For a `void` hook, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.err.rethrow(e)` after the helper's cleanup.
 
+## Hooks
+
+Call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
+
 ## Triggers
 
 Declare tables with `pguana.sql(ddl, .{ .name = "table_name", .bootstrap = true })` in `.sql`. Put `CREATE TRIGGER` in a separate named block without `.bootstrap`, after generated functions.

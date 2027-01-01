@@ -17,6 +17,8 @@ extern uint64_t pguana_slot_owner_depth;
 extern uint64_t pguana_boundary_depth;
 
 typedef int (*pguana_thunk_fn)(void *ctx);
+typedef bool (*pguana_visit_fn)(Node *node, void *ctx);
+bool pguana_walk_query(Query *query, pguana_visit_fn visit, void *ctx);
 
 Datum pguana_heap_getattr(HeapTuple tup, int attnum, TupleDesc desc, bool *isnull);
 const char *pguana_tupdesc_attr_name(TupleDesc desc, int i);

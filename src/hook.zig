@@ -4,6 +4,8 @@
 const c = @import("pguana_c");
 
 const err = @import("err.zig");
+const guard = @import("guard.zig");
+const nodes = @import("nodes.zig");
 
 /// A statement node tag from PostgreSQL's `NodeTag`, for utility hooks.
 /// Non-exhaustive: tags added by a future server still decode.
@@ -57,6 +59,11 @@ pub const process_utility = struct {
         query_env: hook_params[5].?,
         dest: hook_params[6].?,
         completion_tag: hook_params[7].?,
+
+        /// Forward and return a Zig error so the caller's defers run on ERROR.
+        pub fn nextGuarded(self: *const Args) err.Error!void {
+            try guard.call(Args.next, .{self});
+        }
 
         /// Forward to the previously installed hook, or to
         /// `standard_ProcessUtility` when there is none.
@@ -167,9 +174,20 @@ pub const post_parse_analyze = struct {
         query: hook_params[1].?,
         jstate: hook_params[2].?,
 
+        /// Forward and return a Zig error so the caller's defers run on ERROR.
+        pub fn nextGuarded(self: *const Args) err.Error!void {
+            try guard.call(Args.next, .{self});
+        }
+
         /// Forward to the previously installed hook, if any.
         pub fn next(self: *const Args) void {
             if (previous) |prev| prev(self.pstate, self.query, self.jstate);
+        }
+
+        /// Borrow the analyzed tree for the duration of this hook.
+        pub fn analyzedQuery(self: *const Args) ?nodes.Query {
+            const query = self.query orelse return null;
+            return .{ .raw = query };
         }
 
         /// The analyzed query's statement kind, or null when there is no query.

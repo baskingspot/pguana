@@ -37,10 +37,27 @@ fn processUtilityHook(args: *const pguana.hooks.process_utility.Args) void {
     if (args.utilityTag() == .truncate and !args.isSuperuser()) {
         fail("only superusers can truncate");
     }
+    if (watch_forward) {
+        forward(args) catch |e| pguana.err.rethrow(e);
+        return;
+    }
     args.next();
 }
 
+var watch_forward = false;
+var cleaned_up = false;
+
+fn forward(args: *const pguana.hooks.process_utility.Args) !void {
+    defer cleaned_up = true;
+    try args.nextGuarded();
+}
+
 fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
+    if (probe) |visitor| {
+        if (args.analyzedQuery()) |query| {
+            visitor.stopped = query.walk(visitor) catch |e| pguana.err.rethrow(e);
+        }
+    }
     const command = args.commandType() orelse return args.next();
     if (command == .delete and !args.hasWhereClause()) {
         fail("DELETE queries must have a WHERE clause");
@@ -53,6 +70,14 @@ fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void 
 
 pub const tests = pguana.tests(.{
     .cases = .{
+        pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
+        pguana.case("walks nested queries and stops at a function", testWalk, .{}),
+        pguana.case("propagates visitor errors", testWalkError, .{
+            .expect_error = .{
+                .sqlstate = .invalid_parameter_value,
+                .message_contains = "visitor stopped",
+            },
+        }),
         pguana.case("rejects DELETE without WHERE", testDeleteNoWhere, .{
             .expect_error = .{
                 .sqlstate = .raise_exception,
@@ -76,6 +101,78 @@ pub const tests = pguana.tests(.{
         }),
     },
 });
+
+fn testForwardError() !void {
+    const Duplicate = struct {
+        const Self = @This();
+        pub fn call(_: Self) !void {
+            var conn = try pguana.spi.connect();
+            defer conn.finish();
+            _ = try conn.exec("CREATE TABLE hooks_items (id int)", .{});
+        }
+    };
+    cleaned_up = false;
+    watch_forward = true;
+    defer watch_forward = false;
+    pguana.txn.subtransaction(Duplicate{}) catch |e| {
+        if (e != error.PgError) return e;
+        if (!std.mem.eql(u8, pguana.err.current().sqlstate, "42P07")) return e;
+        pguana.err.clear();
+        return testing.expect(cleaned_up);
+    };
+    return error.ExpectedDuplicateTable;
+}
+
+var probe: ?*Probe = null;
+
+const Probe = struct {
+    queries: usize = 0,
+    functions: usize = 0,
+    relations: usize = 0,
+    stopped: bool = false,
+    mode: enum { all, first, fail } = .all,
+
+    pub fn visit(self: *Probe, node: pguana.nodes.Node) pguana.Error!pguana.nodes.Visit {
+        if (node.is(pguana.nodes.Query)) self.queries += 1;
+        if (node.tag() == .range_table_entry) self.relations += 1;
+        if (node.functionId() != null) {
+            self.functions += 1;
+            switch (self.mode) {
+                .all => {},
+                .first => return .stop,
+                .fail => return pguana.err.raise(.invalid_parameter_value, "visitor stopped", .{}),
+            }
+        }
+        return .descend;
+    }
+};
+
+fn testWalk() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var visitor: Probe = .{};
+    probe = &visitor;
+    defer probe = null;
+    const sql = "SELECT upper(lower(title)) FROM (SELECT title FROM hooks_items) AS items";
+    _ = try conn.exec(sql, .{});
+    try testing.expectEqual(@as(usize, 2), visitor.queries);
+    try testing.expectEqual(@as(usize, 2), visitor.functions);
+    try testing.expectEqual(@as(usize, 2), visitor.relations);
+    try testing.expect(!visitor.stopped);
+    visitor = .{ .mode = .first };
+    _ = try conn.exec(sql, .{});
+    try testing.expect(visitor.stopped);
+    try testing.expectEqual(@as(usize, 1), visitor.functions);
+}
+
+fn testWalkError() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var visitor: Probe = .{ .mode = .fail };
+    probe = &visitor;
+    defer probe = null;
+    _ = try conn.exec("SELECT lower('abc')", .{});
+}
 
 fn testDeleteNoWhere() !void {
     var conn = try pguana.spi.connect();
