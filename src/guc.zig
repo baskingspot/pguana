@@ -1,11 +1,19 @@
-//! Typed custom GUC declarations. Declare a GUC as a type, put it in the
-//! manifest's `.gucs`, and the generated `_PG_init` registers it before the
-//! manifest's `.init` runs.
+//! GUCs: typed custom GUC declarations and typed access to existing
+//! PostgreSQL settings. Declare a custom GUC as a type and put it in the
+//! manifest's `.gucs`; the generated `_PG_init` registers it before the
+//! manifest's `.init` runs. Read existing settings by name with `get`, and
+//! override them for a lexical scope with `Scope`.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const c = @import("pguana_c");
+
+const cstrings = @import("cstr.zig");
+const err = @import("err.zig");
+const guard = @import("guard.zig");
+const palloc = @import("palloc.zig");
 
 /// The GUC context, matching PostgreSQL's `GucContext`.
 pub const Context = enum(c.GucContext) {
@@ -245,7 +253,7 @@ pub fn string(comptime options: StringOptions) type {
 
         pub fn get() []const u8 {
             if (!defined or storage == null) return options.default;
-            return std.mem.span(@as([*:0]const u8, @ptrCast(storage)));
+            return mem.span(@as([*:0]const u8, @ptrCast(storage)));
         }
     };
 }
@@ -331,6 +339,173 @@ pub fn enumType(comptime T: type, comptime options: EnumOptions(T)) type {
             return @fromBackingInt(@intCast(storage));
         }
     };
+}
+
+const z_stack_len = 256;
+
+fn settingZ(text: []const u8, buf: *[z_stack_len]u8, what: []const u8) err.Error![:0]u8 {
+    if (mem.findScalar(u8, text, 0) != null) {
+        return err.raiseFmt(.invalid_parameter_value, "{s} contains a NUL byte", .{what});
+    }
+    if (cstrings.print(buf, text)) |z| {
+        return z;
+    } else |_| {}
+    return palloc.allocator.dupeSentinel(u8, text, 0);
+}
+
+fn releaseSettingZ(text: []const u8, z: [:0]u8) void {
+    if (text.len < z_stack_len) return;
+    if (guard.isPoisoned() or guard.cancelPending()) return;
+    palloc.allocator.free(z);
+}
+
+fn typeMismatch(name: []const u8, expected: []const u8) err.Error {
+    return err.raiseFmt(
+        .datatype_mismatch,
+        "parameter \"{s}\" is not {s}",
+        .{ name, expected },
+    );
+}
+
+/// Read an existing PostgreSQL setting by name as a Zig value.
+///
+/// `T` is `bool`, `i32`, `f64`, or `[]const u8`. Numeric settings are returned
+/// in PostgreSQL's base unit: `work_mem` in kilobytes, `statement_timeout` in
+/// milliseconds. A string result is allocated in the current memory context
+/// and is valid until that context resets.
+///
+/// An unknown name raises PostgreSQL's `undefined_object` (42704) error, and
+/// PostgreSQL's privilege checks apply. A value that does not parse as `T`
+/// raises `datatype_mismatch` (42804).
+pub fn get(comptime T: type, name: []const u8) err.Error!T {
+    var buf: [z_stack_len]u8 = undefined;
+    const z = try settingZ(name, &buf, "setting name");
+    defer releaseSettingZ(name, z);
+    const raw = try guard.call(c.GetConfigOptionByName, .{ z.ptr, null, false });
+    const text: [*:0]u8 = @ptrCast(raw orelse return err.raise(
+        .undefined_object,
+        "unknown configuration parameter",
+        .{},
+    ));
+    if (T == []const u8) return mem.span(text);
+    // ShowGUCOption returns a palloc'd copy, not a tracked Zig allocation.
+    defer c.pfree(text);
+    var result: T = undefined;
+    if (T == bool) {
+        if (!c.parse_bool(text, &result)) return typeMismatch(name, "a boolean");
+    } else if (T == i32 or T == f64) {
+        const flags = try guard.call(c.GetConfigOptionFlags, .{ z.ptr, false });
+        if (T == i32) {
+            if (!c.parse_int(text, &result, flags, null)) return typeMismatch(name, "an integer");
+        } else {
+            if (!c.parse_real(text, &result, flags, null)) return typeMismatch(name, "a real");
+        }
+    } else {
+        @compileError("guc.get supports bool, i32, f64, or []const u8, got " ++ @typeName(T));
+    }
+    return result;
+}
+
+/// A nested GUC level for overriding existing PostgreSQL settings.
+///
+/// `init` enters a PostgreSQL GUC nest level. `set` applies values with
+/// `GUC_ACTION_SAVE`, so PostgreSQL remembers each prior value on its GUC
+/// stack. `end` restores every change made at this level with
+/// `AtEOXact_GUC(false, level)`, matching PostgreSQL's own transient GUC
+/// overrides. End scopes in reverse creation order; `defer scope.end()` is the
+/// normal shape, and `end` is idempotent.
+///
+/// A scope must be used inside a transaction, such as a SQL function call or
+/// an in-backend test. An error unwinding through the Zig `defer` restores the
+/// settings before the caller sees it. A rolled-back subtransaction restores
+/// changes made within that subtransaction without disturbing an enclosing
+/// scope.
+pub const Scope = struct {
+    level: i32,
+
+    /// Enter a nested GUC level. Call `end` to leave it.
+    pub fn init() Scope {
+        const level: c_int = c.NewGUCNestLevel();
+        return .{ .level = @intCast(level) };
+    }
+
+    /// Restore the settings changed in this scope and leave its GUC level.
+    pub fn end(self: *Scope) void {
+        if (self.level == 0) return;
+        const level = self.level;
+        self.level = 0;
+        const nest_level: c_int = @intCast(level);
+        // This is PostgreSQL's abort-path restore, so it cannot raise.
+        c.AtEOXact_GUC(false, nest_level);
+    }
+
+    /// Override an existing PostgreSQL setting for the rest of this scope.
+    ///
+    /// `T` is `bool`, `i32`, `f64`, or `[]const u8`. Numeric values use the
+    /// setting's base unit, as with `get`. String values are copied during the
+    /// call, so the caller keeps ownership. Unknown names and invalid values
+    /// raise PostgreSQL's errors, with the same SQLSTATE a `SET` command
+    /// would report.
+    pub fn set(self: *Scope, comptime T: type, name: []const u8, value: T) err.Error!void {
+        if (self.level == 0) {
+            return err.raise(.object_not_in_prerequisite_state, "GUC scope has ended", .{});
+        }
+        if (T == bool) return setRaw(name, if (value) "on" else "off");
+        if (T == i32) return setIntValue(name, value);
+        if (T == f64) return setRealValue(name, value);
+        if (T == []const u8) return setRaw(name, value);
+        @compileError(
+            "pguana.guc.Scope.set supports bool, i32, f64, or []const u8, got " ++
+                @typeName(T),
+        );
+    }
+};
+
+fn setIntValue(name: []const u8, value: i32) err.Error!void {
+    var buf: [z_stack_len]u8 = undefined;
+    const text = mem.printSentinel(&buf, "{d}", .{value}, 0) catch {
+        return err.raise(.invalid_parameter_value, "integer setting value is too long", .{});
+    };
+    return setRaw(name, text);
+}
+
+fn setRealValue(name: []const u8, value: f64) err.Error!void {
+    var buf: [z_stack_len]u8 = undefined;
+    const text = mem.printSentinel(&buf, "{d}", .{value}, 0) catch {
+        return err.raise(.invalid_parameter_value, "real setting value is too long", .{});
+    };
+    return setRaw(name, text);
+}
+
+fn setRaw(name: []const u8, value: []const u8) err.Error!void {
+    var name_buf: [z_stack_len]u8 = undefined;
+    var value_buf: [z_stack_len]u8 = undefined;
+    const name_z = try settingZ(name, &name_buf, "setting name");
+    defer releaseSettingZ(name, name_z);
+    const value_z = try settingZ(value, &value_buf, "setting value");
+    defer releaseSettingZ(value, value_z);
+
+    const elevated = try guard.call(c.superuser, .{});
+    const context: c.GucContext = if (elevated) c.PGC_SUSET else c.PGC_USERSET;
+    const source: c.GucSource = @intCast(c.PGC_S_SESSION);
+    const action: c.GucAction = @intCast(c.GUC_ACTION_SAVE);
+    const result = try guard.call(c.set_config_option, .{
+        name_z.ptr,
+        value_z.ptr,
+        context,
+        source,
+        action,
+        true,
+        0,
+        false,
+    });
+    if (result != 1) {
+        return err.raiseFmt(
+            .invalid_parameter_value,
+            "parameter \"{s}\" was not applied",
+            .{name},
+        );
+    }
 }
 
 test "boolean GUC defaults to the declared value" {

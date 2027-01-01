@@ -36,7 +36,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](ht
 - [Errors](https://baskingspot.dev/pguana/#errors): ordinary Zig error unions, `pguana.err.raise`, `pguana.log`, and the exception guard.
 - [SPI and transactions](https://baskingspot.dev/pguana/#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](https://baskingspot.dev/pguana/#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
-- [GUCs](https://baskingspot.dev/pguana/#gucs): typed custom configuration variables, registered in `_PG_init`.
+- [GUCs](https://baskingspot.dev/pguana/#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
 - [WAL inspection](https://baskingspot.dev/pguana/#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](https://baskingspot.dev/pguana/#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](https://baskingspot.dev/pguana/#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.

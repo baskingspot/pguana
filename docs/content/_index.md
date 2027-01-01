@@ -31,7 +31,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [Errors](#errors): ordinary Zig error unions, `pguana.err.raise`, and the exception guard.
 - [SPI and transactions](#spi-and-transactions): queries, one-row helpers, prepared plans, cursors, and subtransactions.
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
-- [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`.
+- [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
 - [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
@@ -641,6 +641,30 @@ fn currentMode() Mode {
 `boolean`, `integer`, `real`, `string`, and `enumType` share `.name`, `.short`, `.long` (default empty), `.context` (default `.userset`; also `.internal`, `.postmaster`, `.sighup`, `.su_backend`, `.backend`, `.suset`), and `.flags` (raw PostgreSQL `GUC_*` bits, default `0`). `integer` and `real` require `.min` and `.max`; `string` defaults to empty and returns a borrowed slice from `get()`; `enumType` uses the enum tag names as the SQL setting values. Names follow PostgreSQL syntax: a segment that is a keyword such as `limit` or `verbose` needs quoting in `SET` (`SET myext."limit" = 10`). For a custom check, assign, or show hook, use `pguana.c.DefineCustom*Variable` directly.
 
 `examples/gucs` declares one of each kind, reads them from a SQL function, and exercises both defaults and `SET`.
+
+## Read and override existing settings
+
+`pguana.guc.get(T, name)` reads an existing PostgreSQL setting by name. `T` is `bool`, `i32`, `f64`, or `[]const u8`. Numeric values use PostgreSQL's base unit: `work_mem` returns kilobytes and `statement_timeout` returns milliseconds. A string result is allocated in the current memory context, like `pguana.allocator`.
+
+```zig
+const work_mem = try pguana.guc.get(i32, "work_mem");
+const search_path = try pguana.guc.get([]const u8, "search_path");
+```
+
+An unknown name raises PostgreSQL's `unrecognized configuration parameter` error with SQLSTATE `42704` (`undefined_object`), and PostgreSQL's privilege checks apply. A value that does not parse as `T` raises `datatype_mismatch` (`42804`).
+
+Override existing settings for a lexical scope with `pguana.guc.Scope`:
+
+```zig
+var scope: pguana.guc.Scope = .init();
+defer scope.end();
+try scope.set(i32, "work_mem", 8192);
+try scope.set([]const u8, "search_path", "pg_catalog");
+```
+
+Use a scope inside a transaction. End nested scopes in reverse order. Each scope restores **all** settings changed at its Postgres nest level, even changes from SQL. A subtransaction rollback leaves overrides from the outer scope intact.
+
+Postgres checks privileges as it does for `SET`. It accepts unknown dotted names as custom placeholders. See [examples/gucs](https://github.com/baskingspot/pguana/tree/main/examples/gucs) for nested scopes and rollback.
 
 # WAL inspection
 

@@ -1,0 +1,22 @@
+SET work_mem = '4MB';
+SET search_path = public;
+SELECT guc_int('work_mem');
+ guc_int 
+---------
+    4096
+(1 row)
+
+SELECT guc_text('search_path');
+ guc_text 
+----------
+ public
+(1 row)
+
+SELECT guc_scoped_work_mem(8192);
+   guc_scoped_work_mem    
+--------------------------
+ 4096|8192|9216|8192|4096
+(1 row)
+
+SELECT guc_int('no_such_setting');
+psql:sql/settings.sql:6: ERROR:  unrecognized configuration parameter "no_such_setting"
