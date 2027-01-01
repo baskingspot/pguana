@@ -67,8 +67,8 @@ doc-deploy: doc
 [group("lint")]
 lint:
     ziglint
-    baskingspot-lint src examples
-    ziglint fmt --check src build.zig examples
+    baskingspot-lint src examples starter
+    ziglint fmt --check src build.zig examples starter
     clang-format --dry-run --Werror src/shim.c src/shim.h include/pguana.h
     clang-tidy --verify-config
     clang-tidy src/shim.c -- -D_GNU_SOURCE=1 -I include -isystem $(pg_config --includedir-server) -isystem $(pg_config --includedir)
@@ -82,7 +82,7 @@ lint:
 [doc("Format everything lint checks")]
 [group("lint")]
 fmt:
-    ziglint fmt src build.zig examples
+    ziglint fmt src build.zig examples starter
     clang-format -i src/shim.c src/shim.h include/pguana.h
     nix fmt
     oxfmt README.md AGENTS.md docs/content docs/config.toml wrangler.jsonc .github
