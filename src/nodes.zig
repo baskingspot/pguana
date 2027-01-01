@@ -81,9 +81,9 @@ pub const NodeTag = enum(u32) {
     partition_cmd = c.T_PartitionCmd,
     alter_table_cmd = c.T_AlterTableCmd,
     def_elem = c.T_DefElem,
-    type_name = c.T_TypeName,
     string = c.T_String,
     object_with_args = c.T_ObjectWithArgs,
+    type_name = c.T_TypeName,
     role_spec = c.T_RoleSpec,
     range_table_entry = c.T_RangeTblEntry,
     range_table_permission_info = c.T_RTEPermissionInfo,
@@ -437,7 +437,6 @@ pub const RawConstant = struct {
     pub const node_tag: NodeTag = .a_const;
 
     pub const Value = union(enum) {
-        null_value,
         integer: i32,
         float: []const u8,
         boolean: bool,
@@ -452,8 +451,8 @@ pub const RawConstant = struct {
 
     /// The literal's value. A literal kind PostgreSQL does not produce from
     /// the raw parser raises `internal_error`.
-    pub fn value(self: RawConstant) err.Error!Value {
-        if (self.raw.isnull) return .null_value;
+    pub fn value(self: RawConstant) err.Error!?Value {
+        if (self.raw.isnull) return null;
         const kind: NodeTag = @fromBackingInt(self.raw.val.node.type);
         return switch (kind) {
             .integer => .{ .integer = @intCast(self.raw.val.ival.ival) },
@@ -949,37 +948,6 @@ pub const ObjectRef = struct {
     }
 };
 
-/// A borrowed `RoleSpec` from an ALTER ... OWNER TO clause. It names a role
-/// without resolving its OID.
-pub const RoleSpec = struct {
-    raw: *c.RoleSpec,
-    pub const node_tag: NodeTag = .role_spec;
-
-    pub const Kind = enum(u32) {
-        name = c.ROLESPEC_CSTRING,
-        current_role = c.ROLESPEC_CURRENT_ROLE,
-        current_user = c.ROLESPEC_CURRENT_USER,
-        session_user = c.ROLESPEC_SESSION_USER,
-        public = c.ROLESPEC_PUBLIC,
-        _,
-    };
-
-    pub fn kind(self: RoleSpec) Kind {
-        return @fromBackingInt(self.raw.roletype);
-    }
-
-    /// The explicit role name, or null for CURRENT_ROLE, CURRENT_USER,
-    /// SESSION_USER and PUBLIC.
-    pub fn name(self: RoleSpec) ?[]const u8 {
-        return spanText(self.raw.rolename);
-    }
-
-    /// Byte offset of the role in the SQL string, or -1 when unknown.
-    pub fn location(self: RoleSpec) i32 {
-        return self.raw.location;
-    }
-};
-
 fn requireNode(comptime T: type, node: Node) err.Error!T {
     return node.cast(T) orelse err.raise(
         .internal_error,
@@ -1067,6 +1035,215 @@ fn resolveExpression(node: Node, context: ExpressionContext) err.Error!Expressio
         "Postgres returned no expression",
         .{},
     ) };
+}
+/// The kind of a raw `SET` or `RESET` statement.
+pub const VariableSetKind = enum(u32) {
+    set_value = c.VAR_SET_VALUE,
+    set_default = c.VAR_SET_DEFAULT,
+    set_current = c.VAR_SET_CURRENT,
+    set_multi = c.VAR_SET_MULTI,
+    reset = c.VAR_RESET,
+    reset_all = c.VAR_RESET_ALL,
+    _,
+};
+
+/// The lifetime of a setting assignment. `SET LOCAL` is local; `SET` and
+/// `SET SESSION` are session.
+pub const SetScope = enum { session, local };
+
+/// A raw `SET`, `SET LOCAL` or `RESET` statement.
+pub const VariableSetStmt = struct {
+    raw: *c.VariableSetStmt,
+    pub const node_tag: NodeTag = .variable_set;
+
+    /// The assignment or reset kind.
+    pub fn kind(self: VariableSetStmt) VariableSetKind {
+        return @fromBackingInt(self.raw.kind);
+    }
+
+    /// Whether the setting applies only to the current transaction.
+    pub fn scope(self: VariableSetStmt) SetScope {
+        return if (self.raw.is_local) .local else .session;
+    }
+
+    /// The setting name, or null for `RESET ALL`.
+    pub fn name(self: VariableSetStmt) ?[]const u8 {
+        const ptr = self.raw.name;
+        if (ptr == null) return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+    }
+
+    /// The raw value nodes in source order. `SET` values are usually
+    /// `RawConstant` nodes; `SET TIME ZONE` can also use a `TypeCast`. The list
+    /// borrows the parse tree.
+    pub fn values(self: VariableSetStmt) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.args));
+    }
+
+    /// Format the assigned value through PostgreSQL's
+    /// `ExtractSetVariableArgs`, applying GUC list quoting and joining list
+    /// values. Returns null for statements without a server value (`DEFAULT`,
+    /// `RESET`, `RESET ALL`, and `SET TRANSACTION`). Raises a
+    /// PostgreSQL error when a non-list setting receives multiple values, or
+    /// when `FROM CURRENT` names an unknown setting.
+    pub fn formatted(self: VariableSetStmt) err.Error!?[]const u8 {
+        const assignment = self.kind();
+        if (assignment != .set_value and assignment != .set_current) return null;
+        const ptr = try guard.call(c.ExtractSetVariableArgs, .{self.raw});
+        if (ptr == null) return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+    }
+};
+
+/// The kind of a `RoleSpec` target.
+pub const RoleSpecKind = enum(u32) {
+    name = c.ROLESPEC_CSTRING,
+    current_role = c.ROLESPEC_CURRENT_ROLE,
+    current_user = c.ROLESPEC_CURRENT_USER,
+    session_user = c.ROLESPEC_SESSION_USER,
+    public = c.ROLESPEC_PUBLIC,
+    _,
+};
+
+/// A borrowed role target from a statement such as `ALTER ROLE`.
+pub const RoleSpec = struct {
+    raw: *c.RoleSpec,
+    pub const node_tag: NodeTag = .role_spec;
+
+    pub const Kind = RoleSpecKind;
+
+    /// The byte offset in the SQL text, or -1 if unknown.
+    pub fn location(self: RoleSpec) i32 {
+        return self.raw.location;
+    }
+
+    pub fn kind(self: RoleSpec) RoleSpecKind {
+        return @fromBackingInt(self.raw.roletype);
+    }
+
+    /// The written role name, or null for a special role specification.
+    pub fn name(self: RoleSpec) ?[]const u8 {
+        if (self.kind() != .name) return null;
+        const ptr = self.raw.rolename;
+        if (ptr == null) return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+    }
+
+    /// Resolve the role ID through PostgreSQL's `get_rolespec_oid`. Returns
+    /// null when an explicit role does not exist or the target is `PUBLIC`,
+    /// without setting a pending error. `CURRENT_USER` and `CURRENT_ROLE`
+    /// resolve to the effective user; `SESSION_USER` resolves to the session
+    /// user.
+    pub fn find(self: RoleSpec) err.Error!?types.Oid {
+        switch (self.kind()) {
+            .public => return null,
+            .name => if (self.name() == null) {
+                return err.raise(
+                    .internal_error,
+                    "PostgreSQL role specification has no name",
+                    .{},
+                );
+            },
+            .current_role, .current_user, .session_user => {},
+            else => return err.raise(
+                .internal_error,
+                "unrecognized PostgreSQL role specification",
+                .{},
+            ),
+        }
+        const raw = try guard.call(c.get_rolespec_oid, .{ self.raw, true });
+        if (raw == c.InvalidOid) return null;
+        return .{ .value = raw };
+    }
+
+    /// Resolve the role ID through PostgreSQL, raising `undefined_object`
+    /// when an explicit role does not exist or the target is `PUBLIC`.
+    pub fn oid(self: RoleSpec) err.Error!types.Oid {
+        if (try self.find()) |role| return role;
+        if (self.name()) |role_name| {
+            return err.raiseFmt(.undefined_object, "role \"{s}\" does not exist", .{role_name});
+        }
+        if (self.kind() == .public) {
+            return err.raise(.undefined_object, "role \"public\" does not exist", .{});
+        }
+        return err.raise(
+            .internal_error,
+            "PostgreSQL returned no role for this role specification",
+            .{},
+        );
+    }
+};
+
+/// A raw `ALTER ROLE` or `ALTER USER` statement with role attributes.
+pub const AlterRoleStmt = struct {
+    raw: *c.AlterRoleStmt,
+    pub const node_tag: NodeTag = .alter_role;
+
+    /// The role being altered.
+    pub fn role(self: AlterRoleStmt) err.Error!RoleSpec {
+        const raw = self.raw.role;
+        if (raw == null) {
+            return err.raise(.internal_error, "PostgreSQL ALTER ROLE has no role", .{});
+        }
+        return roleSpecFromRaw(@ptrCast(raw));
+    }
+
+    /// The role attribute options, checked as DefElems. `CONNECTION LIMIT` is
+    /// the `connectionlimit` option.
+    pub fn options(self: AlterRoleStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+};
+
+/// A raw `ALTER ROLE ... SET` or `ALTER ROLE ... RESET` statement.
+pub const AlterRoleSetStmt = struct {
+    raw: *c.AlterRoleSetStmt,
+    pub const node_tag: NodeTag = .alter_role_set;
+
+    /// The role whose settings change, or null for `ALTER ROLE ALL`.
+    pub fn role(self: AlterRoleSetStmt) err.Error!?RoleSpec {
+        const raw = self.raw.role;
+        if (raw == null) return null;
+        const spec = try roleSpecFromRaw(@ptrCast(raw));
+        return spec;
+    }
+
+    /// The database name, or null when the setting applies to all databases.
+    pub fn database(self: AlterRoleSetStmt) ?[]const u8 {
+        const ptr = self.raw.database;
+        if (ptr == null) return null;
+        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+    }
+
+    /// The embedded `SET` or `RESET` statement.
+    pub fn set(self: AlterRoleSetStmt) err.Error!VariableSetStmt {
+        const raw = self.raw.setstmt;
+        if (raw == null) {
+            return err.raise(.internal_error, "PostgreSQL ALTER ROLE SET has no setting", .{});
+        }
+        const ptr: *c.VariableSetStmt = @ptrCast(raw);
+        const tag: NodeTag = @fromBackingInt(ptr.type);
+        if (tag != .variable_set) {
+            return err.raise(
+                .internal_error,
+                "PostgreSQL role setting is not a SET statement",
+                .{},
+            );
+        }
+        return .{ .raw = ptr };
+    }
+};
+
+fn roleSpecFromRaw(raw: *c.RoleSpec) err.Error!RoleSpec {
+    const tag: NodeTag = @fromBackingInt(raw.type);
+    if (tag != .role_spec) {
+        return err.raise(
+            .internal_error,
+            "PostgreSQL role node is not a role specification",
+            .{},
+        );
+    }
+    return .{ .raw = raw };
 }
 
 /// A COPY statement. A null filename denotes the client connection.

@@ -178,8 +178,7 @@ fn expectRelation(relation: pguana.RangeVar, schema: ?[]const u8, name: []const 
 
 fn literalText(node: pguana.Node) !?[]const u8 {
     const constant = node.cast(pguana.RawConstant) orelse return null;
-    return switch (try constant.value()) {
-        .null_value => "NULL",
+    return switch ((try constant.value()) orelse return "NULL") {
         .integer => |value| try pguana.allocator.print("{d}", .{value}),
         .float => |text| text,
         .boolean => |value| if (value) "true" else "false",
@@ -1108,7 +1107,7 @@ fn testCreateTable() !void {
                 const raw = constraint.rawExpression() orelse return error.MissingDefault;
                 const constant = raw.cast(pguana.RawConstant) orelse return error.ExpectedConstant;
                 try testing.expect(constant.isNull());
-                try testing.expect((try constant.value()) == .null_value);
+                try testing.expect((try constant.value()) == null);
             } else if (std.mem.eql(u8, name, "payload")) {
                 const type_name = try column.typeName().?.qualifiedName();
                 try testing.expectEqual(@as(usize, 2), type_name.len());

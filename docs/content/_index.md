@@ -920,6 +920,37 @@ fn functionStrict(sql: []const u8) !?bool {
 `pguana.CreateExtensionStmt`, `pguana.AlterExtensionStmt`, and `pguana.AlterExtensionContentsStmt` inspect extension DDL. They expose `extensionName()`, `options()` as `StatementOptions`, `CreateExtensionStmt.ifNotExists()`, and for ADD/DROP `action()` (`.add` or `.drop`), `objectType()`, and `object()`. `pguana.AlterOwnerStmt` adds `newOwner()` returning a `pguana.RoleSpec` (`.kind()` is `.name`, `.current_role`, `.current_user`, `.session_user`, or `.public`, with `name()` for the explicit name); `pguana.AlterObjectSchemaStmt` adds `newSchema()` and `missingOk()`.
 
 `object()` returns a `pguana.ObjectRef`: a `pguana.ObjectType` kind and a typed `target`, both borrowed from the parse tree. `target` separates `.relation` (`RangeVar`), `.name` (a single or qualified `NameParts`), `.access_method` (an operator class or family and its `USING` method), `.type_name`, `.routine` (`ObjectWithArgs` with `name()`, `arguments()`, and `argumentsUnspecified()`), `.cast`, `.transform`, and `.large_object` (`Oid`). These wrappers read the parse tree only; they do not resolve catalog addresses. The [parser example](https://github.com/baskingspot/pguana/tree/main/examples/parser) turns them into a `ddl_event(sql)` table.
+`VariableSetStmt` represents `SET`, `SET LOCAL`, and `RESET` statements. `name()` returns the setting name, or null for `RESET ALL`. `kind()` returns a `pguana.VariableSetKind` (`.set_value`, `.set_default`, `.set_current`, `.set_multi`, `.reset`, or `.reset_all`), and `scope()` returns `.session` or `.local`. `values()` returns the raw value nodes: `SET` values are `RawConstant` nodes with `isNull()` and a typed `value()` (`.integer`, `.float`, `.boolean`, `.string`, or `.bit_string`), while `SET TIME ZONE` can also supply a `TypeCast` node. `formatted()` calls PostgreSQL's `ExtractSetVariableArgs` to flatten and quote the value as a GUC string, returning null when the statement has no value (`DEFAULT`, `RESET`, `RESET ALL`, or `SET TRANSACTION`). `FROM CURRENT` can invoke a GUC show hook. Use a subtransaction for recovery from format errors.
+
+`AlterRoleStmt` exposes `role()` as a `pguana.RoleSpec` and `options()` as a checked `pguana.StatementOptions`; `ALTER ROLE ... CONNECTION LIMIT` is the `connectionlimit` option. `AlterRoleSetStmt` exposes the optional `role()` (`ALTER ROLE ALL` has none), the optional `database()`, and the embedded `VariableSetStmt` through `set()`. A `RoleSpec` keeps `kind()` (`.name`, `.current_role`, `.current_user`, `.session_user`, or `.public`) and `name()` (null for special targets). `find()` resolves the role ID through PostgreSQL's `get_rolespec_oid` and returns null for a missing name or `PUBLIC` without a pending error; `oid()` raises `undefined_object` instead. `CURRENT_USER` and `CURRENT_ROLE` resolve to the effective user, and `SESSION_USER` resolves to the session user.
+
+```zig
+fn alterRoleLimit(sql: []const u8) !?i32 {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return null;
+    const stmt = raw.stmt() orelse return null;
+    const alter = stmt.cast(pguana.AlterRoleStmt) orelse return null;
+    const role = try alter.role();
+    if (role.kind() == .name) _ = try role.find();
+    const options = try alter.options();
+    const option = try options.find("connectionlimit") orelse return null;
+    const text = try option.string();
+    const limit = try std.fmt.parseInt(i32, text, 10);
+    return limit;
+}
+
+fn setSearchPath(sql: []const u8) !?[]const u8 {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return null;
+    const stmt = raw.stmt() orelse return null;
+    const set = stmt.cast(pguana.VariableSetStmt) orelse return null;
+    const name = set.name() orelse return null;
+    if (!std.mem.eql(u8, name, "search_path")) return null;
+    return set.formatted();
+}
+```
+
+The [roles example](https://github.com/baskingspot/pguana/tree/main/examples/roles) exercises `ALTER ROLE ... CONNECTION LIMIT`, `SET search_path`, `SET LOCAL`, `RESET`, and role-spec resolution.
 
 For raw PostgreSQL calls that can change state, use a [subtransaction](#spi-and-transactions).
 
