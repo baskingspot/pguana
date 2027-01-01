@@ -5,12 +5,12 @@ description: Write and test server-side PostgreSQL extensions with pguana. Use w
 
 # PostgreSQL extensions in Zig
 
-Read `src/root.zig` first. For an existing project, keep the dependency pin. Start with the SQL contract. For a pgrx port, preserve names, defaults, NULL behavior, SQLSTATEs and side effects in tests.
+For an existing extension, read `build.zig` and the module it builds. Keep the dependency pin. For a port, preserve SQL names, defaults, NULL behavior, SQLSTATEs and side effects in tests. Preserve comments that explain Postgres invariants. Design the Zig code around those contracts, not the source language's file layout.
 
 Load only what the task needs:
 
 - Empty directory only: [Start a project](references/start.md).
-- SPI, triggers, transaction recovery or C calls: [Backend rules](references/backend.md).
+- SPI, triggers, hooks, memory contexts or errors: [Backend rules](references/backend.md).
 - Missing API detail: search the [guide](https://baskingspot.dev/pguana/) for the symbol and read that section only. Prefer a local copy. Check the pinned package if versions differ. Skip full guide and README reads for a single function.
 
 ## Declare the SQL surface
@@ -18,8 +18,14 @@ Load only what the task needs:
 - Register each function once under `pub const extension = pguana.extension(.{ ... })`. Map the SQL name to `pguana.function(implementation, .{ .args = .{"arg_name"} })`. The manifest replaces `#[pg_extern]`.
 - Map `integer` to `i32`, `bigint` to `i64`, `text` to `[]const u8` and SQL NULL to `?T`. An optional argument disables inferred `STRICT` for the whole function. Handle each null explicitly. An optional result alone does not change strictness.
 - Keep writes volatile and parallel unsafe. Declare `.immutable` only for results that depend solely on the inputs.
-- Allocate in the current Postgres context with `pguana.allocator`. For `!?[]const u8`, use `return try pguana.allocator.print("{s}", .{value});` so Zig coerces the payload after `try`. Never retain slices past their context reset.
+- Use `pguana.allocator` for backend allocations, never `std.heap.c_allocator`. For an explicit lifetime, use `ctx.allocator()` from a `pguana.MemoryContext`. For `!?[]const u8`, use `return try pguana.allocator.print("{s}", .{value});` so Zig coerces the payload after `try`. Never retain slices past their context reset.
 - Return `!T` for fallible functions. Use `return pguana.err.raise(.invalid_parameter_value, "message", .{});` for SQLSTATE 22023. Ordinary Zig errors become `XX000`.
+
+## Review the implementation
+
+- For each new helper, check the pinned Zig standard library and pguana first. For example, use `std.mem.sliceTo` for a bounded NUL-terminated buffer. Keep SQL behavior separate from buffer management.
+- Use public pguana types and operations. Report any need for `pguana.c` as an API gap, even if tests pass. Do not disguise it with aliases or numeric constants. Never write `[*c]`.
+- If you encounter raw Postgres calls, [check the error boundary](references/backend.md#postgres-errors) before relying on `defer`. A Postgres `ERROR` can skip Zig cleanup. Use `pguana.guard.call` at the fallible call site.
 
 ## Verify through SQL
 

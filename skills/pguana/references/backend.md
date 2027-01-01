@@ -16,11 +16,22 @@ Iterate with `while (rows.next())`. Both `rows.next()` and `rows.row()` are infa
 
 Use `row.get` for a copy in the pre-connect context. A `row.borrow` result expires at the next SPI execution or `finish`. Keep each backend test independent. Each case rolls back. Use `.setup` for shared fixtures.
 
-## Errors
+## Allocation lifetime
+
+Use `pguana.allocator` for backend allocations. Never use `std.heap.c_allocator` or a separate heap in extension code. Pass the allocator to Zig helpers. Use `std.testing.allocator` only in host tests.
+
+`pguana.allocator` follows the current context. To keep a result across `conn.finish()`, capture `pguana.MemoryContext.current().allocator()` before `connect`. Use that allocator for the result. A reset invalidates all slices in the context. Do not call `deinit` on a borrowed context.
+
+## Postgres errors
 
 Wrap recoverable database work in `pguana.txn.subtransaction`. Pass a function or a struct with `pub fn call(self: @This()) !void`. Catch outside the subtransaction. After rollback compare `pguana.err.current().sqlstate` as bytes with `std.mem.eql(u8, state, "23505")` for a unique violation. Clear only an expected error with `pguana.err.clear()`. Propagate every other error, including cancellation. A Zig `catch` alone cannot repair a failed transaction.
 
-Prefer typed wrappers. For a fallible raw call use `try pguana.guard.call(pguana.c.get_namespace_name, .{namespace_oid})` or the equivalent for the target symbol. Check pointer lifetimes and node tags before casts.
+Prefer typed wrappers. For a raw call, check the matching Postgres source for `ERROR`, ownership and cleanup requirements. A C signature alone cannot establish them.
+
+- `try pguana.guard.call(f, args)` converts a Postgres `ERROR` to `error.PgError`. Put the guard around the C call itself. A `longjmp` skips any `defer` between the error and the guard.
+- A guard does not roll back a transaction. Propagate the error unless you have a recovery boundary.
+- Reserve `guard.callRecoverable` for calls known to leave transaction state intact on error. A read-only query alone does not establish that guarantee.
+- For a `void` hook, put fallible work in a `!void` helper. Propagate its error with `catch |e| pguana.err.rethrow(e)` after the helper's cleanup.
 
 ## Triggers
 
