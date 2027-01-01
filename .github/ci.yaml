@@ -1,5 +1,7 @@
 # Run the full gate against both supported PostgreSQL majors.
 jobs:
   - recipe: ci
+    runners: [ubuntu-26.04, ubuntu-26.04-arm]
   - recipe: ci
+    runners: [ubuntu-26.04, ubuntu-26.04-arm]
     shell: pg19

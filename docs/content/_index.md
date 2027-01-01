@@ -24,6 +24,7 @@ fn greet(name: []const u8) ![]const u8 {
 
 pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#why-zig).
 
+- [Platforms and compatibility](#platforms-and-compatibility): when to rebuild an extension and what can change between releases.
 - [Why Zig](#why-zig): why we like Zig for Postgres hooks and where we'd use Rust.
 - [The manifest](#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
@@ -52,7 +53,7 @@ The [API reference](api/) documents every symbol.
 
 Start in an empty directory. Both options give you the same extension.
 
-**With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 with server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
+**With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 on Linux (x86_64 or aarch64, glibc). Install the server headers and `pg_config`. Check the directory from `pg_config --bindir` for the server binaries and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path. The [platform section](#platforms-and-compatibility) lists the tested combinations.
 
 ```sh
 curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
@@ -118,7 +119,7 @@ zig fetch --save git+https://github.com/baskingspot/pguana
 mkdir -p src
 ```
 
-`zig init -m` creates `build.zig.zon` with a fingerprint for the package name. `zig fetch` records the pguana commit and hash. Copy the `greet` example at the top of this page into `src/root.zig`. Replace `build.zig` with this file:
+`zig init -m` creates `build.zig.zon` with a fingerprint for the package name. `zig fetch` records the pguana URL and hash. Copy the `greet` example at the top of this page into `src/root.zig`. Replace `build.zig` with this file:
 
 ```zig
 const std = @import("std");
@@ -140,7 +141,7 @@ pub fn build(b: *std.Build) !void {
 
 In `build.zig`, `pguana.extension(b, options)` configures the build. The control file takes `.relocatable` (default `true`), `.superuser` (default `true`), `.trusted` (default `false`), `.schema` and `.requires`. Use `.extra_headers` to add PostgreSQL headers to `pguana.c`.
 
-To select a different server, pass `-Dpg-config=PATH` to each build step. Build a separate shared library for each Postgres major. The SQL and control file work with both versions.
+To select a different server, pass `-Dpg-config=PATH` to each build step. See [Platforms and compatibility](#platforms-and-compatibility) for when to rebuild the shared library for another PostgreSQL major or platform.
 
 Inspect the generated declaration with `zig build schema`:
 
@@ -195,6 +196,20 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
+
+# Platforms and compatibility
+
+pguana supports Zig 0.17.1 with PostgreSQL 18 and 19 on Linux with glibc. CI runs `just ci` for each major on x86_64 and aarch64. Other platforms and compiler versions fall outside this test matrix.
+
+An extension built for PostgreSQL 18 cannot load into PostgreSQL 19. The shared library also depends on the operating system and CPU architecture. The `pguana.c` declarations come from the selected server headers and can differ between majors.
+
+Build a separate package for each target. Select the target installation by its `pg_config`:
+
+```sh
+zig build package -Dpg-config=/path/to/pg_config
+```
+
+After the first tag, patch releases preserve the public Zig API and build requirements within a minor line. Before 1.0, a minor release can change either. For example, a move from 0.1 to 0.2 can require a new function signature or a new Zig version. The [changelog](https://github.com/baskingspot/pguana/blob/main/CHANGELOG.md) lists each incompatible change and the steps to update your extension.
 
 # Why Zig
 
@@ -1648,6 +1663,6 @@ The stripped extension library was 62 kB for Zig, 68 kB for C and 2.23 MB for Ru
 
 Not implemented:
 
-- Windows support: pguana targets Unix-like systems.
+- Windows support. See [Platforms and compatibility](#platforms-and-compatibility).
 - Function-manager hooks do not see PostgreSQL's built-in functions, and they also see `SECURITY DEFINER` and `proconfig` calls whose `needs` returned false; filter by `args.oid`. Removing `pguana.hooks.fmgr` while a newer hook is installed over it leaves a pass-through in the chain until the newer hook is removed and `remove` runs again.
 - `PermissionInfo` exposes relation-level required operations. Column-level ACL bitmaps (`selectedCols`, `insertedCols`, and `updatedCols`) are not exposed.

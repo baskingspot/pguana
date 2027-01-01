@@ -29,6 +29,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](ht
 
 ## What is in it
 
+- [Platforms and compatibility](https://baskingspot.dev/pguana/#platforms-and-compatibility): when to rebuild an extension and what can change between releases.
 - [Why Zig](https://baskingspot.dev/pguana/#why-zig): why we like Zig for Postgres hooks and where we'd use Rust.
 - [The manifest](https://baskingspot.dev/pguana/#the-manifest): `pguana.extension`, `pguana.function`, SQL blocks, `_PG_init`, and extra exported symbols.
 - [Types](https://baskingspot.dev/pguana/#types): scalars, text, arrays, sets, tables, custom types, and polymorphic `anyelement`/`anyarray`.
@@ -55,7 +56,7 @@ Not implemented:
 
 Start in an empty directory. Both options give you the same extension.
 
-**With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 with server headers and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
+**With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 on Linux (x86_64 or aarch64, glibc). Install the server headers and `pg_config`. Check the directory from `pg_config --bindir` for the server binaries and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
 
 ```sh
 curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
