@@ -41,7 +41,9 @@ The acceptance criterion for examples and handwritten extension code is zero use
 
 Keep `pguana.c` available for exceptional cases and to identify gaps. If a port needs it, report the missing operation separately from functional test results. Do not hide the dependency behind a local shim, a hardcoded number, or a renamed C import.
 
-Expose Zig types such as `pguana.Oid` and typed names for PostgreSQL constants. Keep `[*c]` pointers inside the library. Give each operation an explicit error and lifetime contract.
+Expose Zig types such as `pguana.Oid` and typed names for PostgreSQL constants. Give each operation an explicit error and lifetime contract.
+
+Never write `[*c]` in Zig, including library internals, tests, and examples. Only generated `translate-c` output can contain `[*c]`. Choose a Zig pointer or slice that matches the C API contract.
 
 ## Rules
 
