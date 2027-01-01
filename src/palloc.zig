@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const c_allocator = std.heap.c_allocator;
 const Alignment = std.mem.Alignment;
 const Allocator = std.mem.Allocator;
 
@@ -12,6 +11,8 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
+const pg_alloc = @import("pg_alloc.zig");
+const debug_allocator = pg_alloc.debug_allocator;
 
 const runtime_safety = @import("builtin").mode.runtimeSafety();
 
@@ -84,7 +85,7 @@ const Tracker = if (runtime_safety) struct {
     fn ensureCallback(mc: c.MemoryContext) void {
         const key = @intFromPtr(mc);
         if (contexts.getPtr(key) != null) return;
-        const state = c_allocator.create(ContextState) catch
+        const state = debug_allocator.create(ContextState) catch
             @panic("pguana: debug tracker out of memory");
         state.* = .{
             .mc = mc,
@@ -94,8 +95,8 @@ const Tracker = if (runtime_safety) struct {
                 .next = null,
             },
         };
-        contexts.put(c_allocator, key, state) catch {
-            c_allocator.destroy(state);
+        contexts.put(debug_allocator, key, state) catch {
+            debug_allocator.destroy(state);
             @panic("pguana: debug tracker out of memory");
         };
         c.MemoryContextRegisterResetCallback(mc, &state.cb);
@@ -105,7 +106,7 @@ const Tracker = if (runtime_safety) struct {
         const key = @intFromPtr(ptr);
         if (entries.getPtr(key) != null) @panic("pguana: palloc returned a live pointer");
         ensureCallback(mc);
-        entries.put(c_allocator, key, .{
+        entries.put(debug_allocator, key, .{
             .len = len,
             .alignment = alignment,
             .mc = mc,
@@ -135,11 +136,11 @@ const Tracker = if (runtime_safety) struct {
         const state: *ContextState = @ptrCast(@alignCast(raw));
         const mc = state.mc;
         var keys: std.ArrayList(usize) = .empty;
-        defer keys.deinit(c_allocator);
+        defer keys.deinit(debug_allocator);
         var it = entries.iterator();
         while (it.next()) |kv| {
             if (@intFromPtr(kv.value_ptr.mc) == @intFromPtr(mc)) {
-                keys.append(c_allocator, kv.key_ptr.*) catch
+                keys.append(debug_allocator, kv.key_ptr.*) catch
                     @panic("pguana: debug tracker out of memory");
             }
         }
@@ -152,7 +153,7 @@ const Tracker = if (runtime_safety) struct {
             _ = entries.remove(key);
         }
         _ = contexts.remove(@intFromPtr(mc));
-        c_allocator.destroy(state);
+        debug_allocator.destroy(state);
     }
 } else struct {};
 
@@ -162,7 +163,7 @@ comptime {
 
 /// The `std.mem.Allocator` over `CurrentMemoryContext`.
 ///
-/// Like `std.heap.c_allocator`, this is a singleton with no state of its own:
+/// This singleton holds no state:
 /// each allocation goes to whichever context is current when it runs.
 pub const allocator: Allocator = .{
     .ptr = undefined,
@@ -206,15 +207,7 @@ fn pinnedAlloc(
 }
 
 fn pallocAlloc(mc: c.MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
-    if (len > c.MaxAllocSize) return null;
-    const size: usize = if (len == 0) 1 else len;
-    const align_bytes = alignment.toByteUnits();
-    const p = if (align_bytes > @sizeOf(usize))
-        c.MemoryContextAllocAligned(mc, size, align_bytes, c.MCXT_ALLOC_NO_OOM)
-    else
-        c.MemoryContextAllocExtended(mc, size, c.MCXT_ALLOC_NO_OOM);
-    const ptr = p orelse return null;
-    const bytes: [*]u8 = @ptrCast(ptr);
+    const bytes = pg_alloc.alloc(mc, len, alignment) orelse return null;
     if (comptime runtime_safety) Tracker.record(mc, bytes, len, alignment);
     return bytes;
 }

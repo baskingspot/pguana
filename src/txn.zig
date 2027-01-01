@@ -3,13 +3,13 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const c_allocator = std.heap.c_allocator;
 
 const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const palloc = @import("palloc.zig");
+const debug_allocator = @import("pg_alloc.zig").debug_allocator;
 const shim = @import("shim.zig");
 
 const runtime_safety = @import("builtin").mode.runtimeSafety();
@@ -25,7 +25,7 @@ const DebugState = if (runtime_safety) struct {
 
     fn push() u64 {
         next_token += 1;
-        stack.append(c_allocator, next_token) catch
+        stack.append(debug_allocator, next_token) catch
             @panic("pguana: debug tracker out of memory");
         return next_token;
     }

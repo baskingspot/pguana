@@ -3,7 +3,6 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const c_allocator = std.heap.c_allocator;
 const mem = std.mem;
 const Allocator = mem.Allocator;
 
@@ -12,6 +11,7 @@ const c = @import("pguana_c");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const palloc = @import("palloc.zig");
+const debug_allocator = @import("pg_alloc.zig").debug_allocator;
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
@@ -33,7 +33,7 @@ const DebugState = if (runtime_safety) struct {
 
     fn newReader() u64 {
         next_id += 1;
-        active.put(c_allocator, next_id, 0) catch
+        active.put(debug_allocator, next_id, 0) catch
             @panic("pguana: debug tracker out of memory");
         return next_id;
     }

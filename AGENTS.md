@@ -45,6 +45,8 @@ Expose Zig types such as `pguana.Oid` and typed names for PostgreSQL constants. 
 
 Never write `[*c]` in Zig, including library internals, tests, and examples. Only generated `translate-c` output can contain `[*c]`. Choose a Zig pointer or slice that matches the C API contract.
 
+Use `pguana.allocator` for backend allocations. For an explicit lifetime, use `MemoryContext.allocator()`. Never use `std.heap.c_allocator` or an independent heap. The debug tracker uses the same Postgres allocation primitive without recursion.
+
 ## Rules
 
 - Commit messages are one line, `area: summary`, and every commit is signed. Do not rewrite pushed history.
