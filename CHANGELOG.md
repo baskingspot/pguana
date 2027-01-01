@@ -10,6 +10,7 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Invalidate saved plans and cached expressions in the current backend with `pguana.discardPlans()`.
 - Inspect range and list partition expressions before evaluation with `PartitionBoundSpec.resolve()`.
 - Analyze a copy of an `ALTER COLUMN TYPE` expression with `AlterTableStmt.resolveUsing(index)`.
 - Inspect the initial table lock with `AlterTableStmt.lockMode()` or `IndexStmt.lockMode()`.

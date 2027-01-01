@@ -78,6 +78,7 @@
 #include "replication/slot.h"
 #include "utils/pg_lsn.h"
 #include "utils/rel.h"
+#include "utils/plancache.h"
 #include "utils/relcache.h"
 
 #include "catalog/pg_aggregate_d.h"

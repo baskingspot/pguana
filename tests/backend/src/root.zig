@@ -18,6 +18,7 @@ pub const tests = pguana.tests(.{
     .setup_sql = "CREATE TABLE pguana_lock_target (id integer);",
     .cases = .{
         pguana.case("identifies the active installation script", testInstallation, .{}),
+        pguana.case("discarded plans revalidate on execution", testDiscardPlans, .{}),
         pguana.case("function hooks preserve the previous slot", testHookChain, .{}),
         pguana.case("memory contexts match PostgreSQL ownership", testMemoryContext, .{}),
         pguana.case("node lists reject the wrong node tag", testListTag, .{
@@ -466,4 +467,19 @@ fn testInstallation() !void {
     const before = pguana.c.GetCurrentCommandId(true);
     try pguana.advanceCommandCounter();
     try testing.expectEqual(before + 1, pguana.c.GetCurrentCommandId(false));
+}
+
+fn testDiscardPlans() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var stmt = try conn.prepare("SELECT 42::int", .{});
+    defer stmt.free();
+    // Unsaved SPI plans are not part of the backend's saved plan list.
+    const status = try pguana.guard.call(pguana.c.SPI_keepplan, .{stmt.plan});
+    try testing.expectEqual(0, status);
+    try testing.expect(pguana.c.SPI_plan_is_valid(stmt.plan));
+    try pguana.discardPlans();
+    try testing.expect(!pguana.c.SPI_plan_is_valid(stmt.plan));
+    try testing.expectEqual(42, (try stmt.queryOne(i32, .{})).?);
+    try testing.expect(pguana.c.SPI_plan_is_valid(stmt.plan));
 }

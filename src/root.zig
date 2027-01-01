@@ -147,6 +147,7 @@ pub const Snapshot = txn.Snapshot;
 pub const inTransaction = txn.inTransaction;
 pub const currentExtensionOid = txn.currentExtensionOid;
 pub const advanceCommandCounter = txn.advanceCommandCounter;
+pub const discardPlans = txn.discardPlans;
 pub const transaction = txn.transaction;
 pub const subtransaction = txn.subtransaction;
 pub const freshSnapshot = txn.freshSnapshot;

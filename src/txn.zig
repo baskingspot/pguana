@@ -284,3 +284,9 @@ pub fn currentExtensionOid() ?Oid {
 pub fn advanceCommandCounter() err.Error!void {
     try guard.call(c.CommandCounterIncrement, .{});
 }
+
+/// Invalidate saved plans and cached expressions in this backend, as with
+/// DISCARD PLANS. Prepared statements remain available for the next execution.
+pub fn discardPlans() err.Error!void {
+    try guard.call(c.ResetPlanCache, .{});
+}

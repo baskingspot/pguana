@@ -582,6 +582,8 @@ To inspect a report without clearing it, compare `pguana.currentError().sqlstate
 
 `try pguana.advanceCommandCounter()` calls `CommandCounterIncrement` for code that changes catalogs directly. Ordinary SPI commands manage the counter themselves. This call does not commit the transaction or replace an active snapshot.
 
+`try pguana.discardPlans()` has the effect of `DISCARD PLANS` in the current backend. Postgres invalidates saved query plans and cached expressions. Prepared statements still exist. Postgres can plan them again on the next execution. This affects other callers in the session, not just your extension.
+
 `pguana.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
 
 ```zig
