@@ -229,6 +229,7 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("retains relation locks after resolving", testRetainedDdlLock, .{}),
+        pguana.case("locks local, shared and relation addresses", testObjectLocks, .{}),
     },
 });
 
@@ -494,4 +495,27 @@ fn testTypeNameList() !void {
     const address = (try pguana.findObjectRef(reference, .access_share)).?;
     try testing.expectEqual(pguana.ObjectClass.type_object, address.class());
     try testing.expectEqual(pguana.TypeOid.int4.toOid(), address.object_id);
+}
+
+fn testObjectLocks() !void {
+    const installed: pguana.ObjectAddress = .extension(try pguana.extensionOid("objects"));
+    const role: pguana.ObjectAddress = .at(.role, pguana.role.currentUserId());
+    const id = try pguana.relationOid(.{ .unqualified = "objects_parent" });
+    const column: pguana.ObjectAddress = .relationColumn(id, 1);
+    try installed.lock(.access_share);
+    try role.lock(.access_share);
+    try column.lock(.share);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const held = try conn.queryOne(
+        i64,
+        "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND granted AND (" ++
+            "(locktype = 'relation' AND relation = $1 AND mode = 'ShareLock') OR " ++
+            "(locktype = 'object' AND mode = 'AccessShareLock' AND objsubid = 0 AND (" ++
+            "(classid = 'pg_authid'::regclass AND objid = $2 AND database = 0) OR " ++
+            "(classid = 'pg_extension'::regclass AND objid = $3 AND database = " ++
+            "(SELECT oid FROM pg_database WHERE datname = current_database())))))",
+        .{ id, role.object_id, installed.object_id },
+    );
+    try testing.expectEqual(3, held.?);
 }

@@ -33,6 +33,13 @@ pub const ObjectClass = enum(c.Oid) {
     extension = c.ExtensionRelationId,
     rewrite_rule = c.RewriteRelationId,
     namespace = c.NamespaceRelationId,
+    role = c.AuthIdRelationId,
+    publication = c.PublicationRelationId,
+    event_trigger = c.EventTriggerRelationId,
+    collation = c.CollationRelationId,
+    operator = c.OperatorRelationId,
+    text_search_config = c.TSConfigRelationId,
+    text_search_dictionary = c.TSDictionaryRelationId,
     _,
 
     /// The catalog relation OID as a general `Oid`.
@@ -128,6 +135,27 @@ pub const ObjectAddress = struct {
     /// The catalog class of this address, named when it is a common class.
     pub fn class(self: *const ObjectAddress) ObjectClass {
         return @fromBackingInt(self.class_id.value);
+    }
+
+    /// Lock a known object until transaction end. A column locks its table.
+    /// This does not check existence. Recheck the object after a wait, or
+    /// use resolveObjectRef to resolve a name and lock the result together.
+    pub fn lock(self: ObjectAddress, mode: LockMode) err.Error!void {
+        if (!self.isValid() or mode == .none) {
+            return err.raise(.invalid_parameter_value, "expected an object and a lock mode", .{});
+        }
+        const oid = self.object_id.value;
+        if (self.class() == .relation) {
+            return guard.call(c.LockRelationOid, .{ oid, @backingInt(mode) });
+        }
+        if (self.object_sub_id != 0) {
+            return err.raise(.invalid_parameter_value, "expected a whole object", .{});
+        }
+        const class_id = self.class_id.value;
+        if (c.IsSharedRelation(class_id)) {
+            return guard.call(c.LockSharedObject, .{ class_id, oid, 0, @backingInt(mode) });
+        }
+        return guard.call(c.LockDatabaseObject, .{ class_id, oid, 0, @backingInt(mode) });
     }
 
     /// The owning extension OID, or null when this object does not belong to
