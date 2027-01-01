@@ -12,6 +12,9 @@ pub const extension = pguana.extension(.{
     .functions = .{
         .installing_extension = pguana.function(installingExtension, .{}),
         .hook_target = pguana.function(hookTarget, .{ .args = .{"fail"} }),
+        .fn_extra_probe = pguana.function(fnExtraProbe, .{ .args = .{"input"} }),
+        .fn_extra_mismatch = pguana.function(fnExtraMismatch, .{}),
+        .fn_extra_direct = pguana.function(fnExtraDirect, .{ .args = .{"input"} }),
     },
     .sql = .{pguana.sql(
         "CREATE TABLE install_record AS SELECT installing_extension() AS installed;",
@@ -94,6 +97,15 @@ pub const tests = pguana.tests(.{
         ),
         pguana.case("inspects real plan trees and subplans", plan_tests.testRealPlans, .{}),
         pguana.case("walks node-specific plan children", plan_tests.testSyntheticPlanTree, .{}),
+        pguana.case("function call extra stores aligned state in fn_mcxt", testFnExtraState, .{}),
+        pguana.case("function call extra rejects a different type", testFnExtraMismatch, .{
+            .expect_error = .{
+                .sqlstate = .datatype_mismatch,
+                .message_contains = "extra slot holds",
+            },
+        }),
+        pguana.case("function call extra checks types before casting", testFnExtraTagChecks, .{}),
+        pguana.case("function call extra reports missing call context", testFnExtraNoCallSite, .{}),
     },
 });
 
@@ -891,6 +903,188 @@ fn testInterrupt() !void {
         return e;
     };
     return error.ExpectedCancel;
+}
+
+const ExtraAligned = struct {
+    marker: u64 align(64),
+    initialized: bool = false,
+    calls: u32 = 0,
+};
+
+fn fnExtraProbe(fcinfo: pguana.FnCall, input: i32) ![]const u8 {
+    const state = try fcinfo.fnExtra(ExtraAligned, .{
+        .marker = 0,
+        .initialized = false,
+        .calls = 0,
+    });
+    const context = try fcinfo.context();
+    const alloc = try fcinfo.allocator();
+    const scratch = try alloc.alloc(u8, 4);
+    defer alloc.free(scratch);
+    const slot = fcinfo.raw[0].flinfo[0].fn_extra orelse
+        return pguana.raise(.internal_error, "fn_extra slot is empty", .{});
+    const slot_bytes: [*]u8 = @ptrCast(slot);
+    if (pguana.c.GetMemoryChunkContext(slot_bytes) != context.raw) {
+        return pguana.raise(.internal_error, "fn_extra storage is outside fn_mcxt", .{});
+    }
+    if (pguana.c.GetMemoryChunkContext(scratch.ptr) != context.raw) {
+        return pguana.raise(.internal_error, "fn_mcxt allocator is pinned", .{});
+    }
+    if (@intFromPtr(state) % @alignOf(ExtraAligned) != 0) {
+        return pguana.raise(.internal_error, "fn_extra storage is misaligned", .{});
+    }
+    state.calls += 1;
+    return pguana.allocator.print("{d}:{d}:{d}", .{
+        input,
+        state.calls,
+        @intFromPtr(state) % @alignOf(ExtraAligned),
+    });
+}
+
+fn fnExtraMismatch(fcinfo: pguana.FnCall) !i32 {
+    const first = try fcinfo.fnExtra(u8, 0);
+    first.* +|= 1;
+    _ = try fcinfo.fnExtra(u128, 0);
+    return 0;
+}
+
+fn fnExtraDirect(fcinfo: pguana.FnCall, input: i32) !i32 {
+    const state = try fcinfo.fnExtra(ExtraAligned, .{
+        .marker = 0,
+        .initialized = false,
+        .calls = 0,
+    });
+    state.calls += 1;
+    return @as(i32, @intCast(state.calls)) + input;
+}
+
+const ExtraHighAlign = struct {
+    bytes: [4]u64 align(64),
+    calls: u32 = 0,
+};
+
+fn expectFnExtraTagMismatch(
+    comptime First: type,
+    first_initial: First,
+    comptime Second: type,
+    second_initial: Second,
+) !void {
+    var fcinfo: pguana.c.FunctionCallInfoBaseData =
+        std.mem.zeroes(pguana.c.FunctionCallInfoBaseData);
+    var flinfo: pguana.c.FmgrInfo = std.mem.zeroes(pguana.c.FmgrInfo);
+    const context: pguana.MemoryContext = try .init("fn extra mismatch", .{});
+    defer context.deinit();
+    flinfo.fn_mcxt = context.raw;
+    fcinfo.flinfo = &flinfo;
+    const call: pguana.FnCall = .{ .raw = &fcinfo };
+    const first = try call.fnExtra(First, first_initial);
+    try testing.expect(@intFromPtr(first) % @alignOf(First) == 0);
+    try testing.expectError(error.PgError, call.fnExtra(Second, second_initial));
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .datatype_mismatch);
+    try testing.expectEqualStrings(
+        "function call extra slot holds a different type",
+        report.message,
+    );
+    pguana.clearError();
+}
+
+fn testFnExtraTagChecks() !void {
+    const high: ExtraHighAlign = .{ .bytes = .{ 0, 0, 0, 0 } };
+    const vec: @Vector(4, u64) = @splat(0);
+    try expectFnExtraTagMismatch(u8, 0, u128, 0);
+    try expectFnExtraTagMismatch(u128, 0, u8, 0);
+    try expectFnExtraTagMismatch(u8, 0, @Vector(4, u64), vec);
+    try expectFnExtraTagMismatch(@Vector(4, u64), vec, u8, 0);
+    try expectFnExtraTagMismatch(u8, 0, ExtraHighAlign, high);
+    try expectFnExtraTagMismatch(ExtraHighAlign, high, u8, 0);
+}
+
+fn testFnExtraState() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT fn_extra_probe(x) FROM (VALUES (1), (1), (2)) AS v(x)",
+        .{},
+    );
+    const expected = [_][]const u8{ "1:1:0", "1:2:0", "2:3:0" };
+    var index: usize = 0;
+    while (rows.next()) : (index += 1) {
+        try testing.expect(index < expected.len);
+        try testing.expectEqualStrings(expected[index], try rows.row().get([]const u8, 0));
+    }
+    try testing.expectEqual(expected.len, index);
+    const pair = (try conn.queryOne(
+        []const u8,
+        "SELECT fn_extra_probe(7) || ',' || fn_extra_probe(8)",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("7:1:0,8:1:0", pair);
+}
+
+fn testFnExtraMismatch() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.queryOne(i32, "SELECT fn_extra_mismatch()", .{});
+}
+
+fn testFnExtraNoCallSite() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const oid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'fn_extra_direct(integer)'::regprocedure::oid",
+        .{},
+    )).?;
+    var info: pguana.c.FmgrInfo = std.mem.zeroes(pguana.c.FmgrInfo);
+    try pguana.guard.call(pguana.c.fmgr_info, .{ oid.value, &info });
+    const Direct = struct {
+        const Self = @This();
+
+        addr: pguana.c.PGFunction,
+
+        pub fn call(self: Self) !void {
+            _ = try pguana.guard.call(pguana.c.DirectFunctionCall1Coll, .{
+                self.addr,
+                @as(pguana.c.Oid, 0),
+                pguana.c.Int32GetDatum(0),
+            });
+        }
+    };
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(Direct{ .addr = info.fn_addr }),
+    );
+    var report = pguana.currentError();
+    try testing.expect(report.sqlstate == .feature_not_supported);
+    try testing.expectEqualStrings(
+        "per-call-site state is not available in a direct function call",
+        report.message,
+    );
+    pguana.clearError();
+
+    info.fn_mcxt = null;
+    const Call = struct {
+        const Self = @This();
+
+        info: *pguana.c.FmgrInfo,
+
+        pub fn call(self: Self) !void {
+            _ = try pguana.guard.call(pguana.c.FunctionCall1Coll, .{
+                self.info,
+                @as(pguana.c.Oid, 0),
+                pguana.c.Int32GetDatum(0),
+            });
+        }
+    };
+    try testing.expectError(error.PgError, pguana.subtransaction(Call{ .info = &info }));
+    report = pguana.currentError();
+    try testing.expect(report.sqlstate == .internal_error);
+    try testing.expectEqualStrings(
+        "function call has no call-site memory context",
+        report.message,
+    );
+    pguana.clearError();
 }
 
 fn testInstallation() !void {

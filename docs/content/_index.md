@@ -456,6 +456,24 @@ const buf = try gpa.alloc(u8, 4096);
 
 `scratch.reset()` frees the allocations and deletes any child contexts. You can reuse `gpa` after the reset. `scratch.deinit()` deletes the context itself and invalidates `gpa` too. Delete the context once, before its parent resets or deletes it.
 
+## Keep state between calls
+
+PostgreSQL can evaluate one expression for many rows. Give a scalar function a `pguana.FnCall` parameter to keep state at that call site. The parameter does not appear in SQL.
+
+```zig
+fn countCalls(call: pguana.FnCall) !i64 {
+    const count = try call.fnExtra(i64, 0);
+    count.* +|= 1;
+    return count.*;
+}
+```
+
+Two expressions in one `SELECT` can have separate counters. A rescan can reuse a counter. The arguments can change on every row. If you cache a result, check the inputs before reuse.
+
+`fnExtra` initializes the slot on first use. Use one type per slot. Never share it with a value-per-call set-returning function or another owner of `fn_extra`. Direct calls without a call site return `feature_not_supported`.
+
+`try call.context()` borrows the call site's memory context. Use `try call.allocator()` to copy any input bytes that the state needs after the call. A stored slice alone does not extend the input lifetime.
+
 ## Pin an allocator
 
 Suppose you need a result to survive `conn.finish()`. Capture the caller's context before you connect to SPI:

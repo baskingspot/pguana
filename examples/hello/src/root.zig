@@ -36,6 +36,9 @@ pub const extension = pguana.extension(.{
             .volatility = .immutable,
             .parallel = .safe,
         }),
+        .cached_square = pguana.function(cachedSquare, .{
+            .args = .{"input"},
+        }),
     },
 });
 
@@ -98,6 +101,26 @@ fn maybeGreet(name: ?[]const u8) ![]const u8 {
     return pguana.allocator.print("Hello, {s}!", .{who});
 }
 
+const SquareCache = struct {
+    input: i32 = 0,
+    square: i64 = 0,
+    computed: bool = false,
+    computations: u32 = 0,
+};
+
+fn cachedSquare(fcinfo: pguana.FnCall, input: i32) ![]const u8 {
+    // The call site is shared by every row of a query, and each call can have
+    // a different argument. Recompute whenever input changes.
+    const state = try fcinfo.fnExtra(SquareCache, .{});
+    if (!state.computed or state.input != input) {
+        state.input = input;
+        state.square = @as(i64, input) * @as(i64, input);
+        state.computed = true;
+        state.computations +|= 1;
+    }
+    return pguana.allocator.print("{d}/{d}", .{ state.square, state.computations });
+}
+
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("greets by name", testGreets, .{}),
@@ -106,6 +129,7 @@ pub const tests = pguana.tests(.{
         pguana.case("runs SPI", testSpi, .{}),
         pguana.case("queries by column name", testQueryAs, .{}),
         pguana.case("accepts a nullable argument", testMaybeGreet, .{}),
+        pguana.case("caches state per call site and input", testCachedSquare, .{}),
         pguana.case("rejects negative", testBoom, .{
             .expect_error = .{
                 .sqlstate = .numeric_value_out_of_range,
@@ -155,6 +179,29 @@ fn testQueryAs() !void {
 fn testMaybeGreet() !void {
     try testing.expectEqualStrings("Hello, nobody!", try maybeGreet(null));
     try testing.expectEqualStrings("Hello, Zig!", try maybeGreet("Zig"));
+}
+
+fn testCachedSquare() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var rows = try conn.query(
+        "SELECT cached_square(x) FROM (VALUES (2), (2), (5), (2)) AS v(x)",
+        .{},
+    );
+    const expected = [_][]const u8{ "4/1", "4/1", "25/2", "4/3" };
+    var index: usize = 0;
+    while (rows.next()) : (index += 1) {
+        try testing.expect(index < expected.len);
+        try testing.expectEqualStrings(expected[index], try rows.row().get([]const u8, 0));
+    }
+    try testing.expectEqual(expected.len, index);
+    // Separate expressions have separate call sites and separate state.
+    const pair = (try conn.queryOne(
+        []const u8,
+        "SELECT cached_square(2) || ',' || cached_square(3)",
+        .{},
+    )).?;
+    try testing.expectEqualStrings("4/1,9/1", pair);
 }
 
 fn testBadTarget() !void {

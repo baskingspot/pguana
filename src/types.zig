@@ -341,6 +341,32 @@ pub const Xid = struct {
     pub const pguana_sql_name = "xid";
 };
 
+/// Fixed slot prefix, independent of the stored type's layout. The value
+/// starts at an aligned offset after this header, never by reinterpreting the
+/// allocation as a generic struct containing `T`.
+const ExtraHeader = extern struct {
+    type_tag: *const u8,
+};
+
+// A unique static address per T, so reusing a slot with a different Zig type
+// is caught without storing or comparing type-name strings.
+fn extraTypeTag(comptime T: type) *const u8 {
+    const Tag = struct {
+        const target = T;
+        var marker: u8 = 0;
+    };
+    _ = Tag.target;
+    return &Tag.marker;
+}
+
+fn extraValueOffset(comptime T: type) usize {
+    return mem.alignForward(usize, @sizeOf(ExtraHeader), @alignOf(T));
+}
+
+fn extraAlignment(comptime T: type) usize {
+    return @max(@alignOf(ExtraHeader), @alignOf(T));
+}
+
 /// An injected parameter holding the raw function-call info.
 pub const FnCall = struct {
     raw: c.FunctionCallInfo,
@@ -351,6 +377,116 @@ pub const FnCall = struct {
 
     pub fn collation(self: FnCall) Oid {
         return .{ .value = self.raw[0].fncollation };
+    }
+
+    fn flinfo(self: FnCall) err.Error!*c.FmgrInfo {
+        if (self.raw == null) {
+            return err.raise(.internal_error, "function call has no call info", .{});
+        }
+        const info = self.raw[0].flinfo;
+        if (info == null) {
+            return err.raise(
+                .feature_not_supported,
+                "per-call-site state is not available in a direct function call",
+                .{},
+            );
+        }
+        return @ptrCast(@alignCast(info));
+    }
+
+    /// Borrow the memory context that owns this call site (`FmgrInfo.fn_mcxt`).
+    ///
+    /// Allocations made in it live until that context resets or is deleted,
+    /// not just for the current call; for an executor expression that is
+    /// usually the current statement. Do not `deinit` this borrowed handle.
+    /// A direct function call has no call-site context and raises
+    /// `feature_not_supported`.
+    pub fn context(self: FnCall) err.Error!palloc.MemoryContext {
+        const info = try self.flinfo();
+        if (info.fn_mcxt == null) {
+            return err.raise(
+                .internal_error,
+                "function call has no call-site memory context",
+                .{},
+            );
+        }
+        return .{ .raw = info.fn_mcxt };
+    }
+
+    /// Allocate from the call-site context (`FmgrInfo.fn_mcxt`). The
+    /// allocations live until that context resets, not just for the current
+    /// call. For one typed value kept across calls, use `fnExtra`.
+    pub fn allocator(self: FnCall) err.Error!mem.Allocator {
+        return (try self.context()).allocator();
+    }
+
+    /// Get or initialize the typed value kept in `FmgrInfo.fn_extra` for this
+    /// call site. The value lives in `FmgrInfo.fn_mcxt` and is initialized from
+    /// `initial` only on first use; later calls return the same pointer.
+    ///
+    /// The state belongs to the call site, not to one call. A query expression
+    /// reuses the same slot for every row and rescan, and the arguments can
+    /// change between calls, so revalidate cached values when an argument
+    /// changes instead of assuming the first call's arguments stay constant.
+    /// Values or pointers inside `initial` must outlive the call site, not
+    /// point into the current call's stack frame.
+    ///
+    /// The slot is owned by this call site and must never be shared with
+    /// PostgreSQL or another handler. Use this only in a scalar function;
+    /// PostgreSQL's value-per-call SRF protocol (including
+    /// `init_MultiFuncCall`) owns `fn_extra` for its own state, so never use
+    /// `fnExtra` alongside it. A direct function call has no slot and raises
+    /// `feature_not_supported`. Use one Zig type per call site: a different
+    /// type raises `datatype_mismatch`. The returned value belongs to
+    /// `fn_mcxt`; do not free or destroy it.
+    ///
+    /// The slot is expected to contain a value written by a previous
+    /// `fnExtra` call for this call site; another owner writing it is a
+    /// programming error outside the contract.
+    pub fn fnExtra(self: FnCall, comptime T: type, initial: T) err.Error!*T {
+        const info = try self.flinfo();
+        if (info.fn_extra) |raw| {
+            if (@intFromPtr(raw) % @alignOf(ExtraHeader) != 0) {
+                return err.raise(
+                    .internal_error,
+                    "function call extra slot is not aligned",
+                    .{},
+                );
+            }
+            // Check the fixed leading header before touching any T-relative
+            // address. A mismatch must not cast or index as the new T.
+            const header: *const ExtraHeader = @ptrCast(@alignCast(raw));
+            if (header.type_tag != extraTypeTag(T)) {
+                return err.raise(
+                    .datatype_mismatch,
+                    "function call extra slot holds a different type",
+                    .{},
+                );
+            }
+            const offset = comptime extraValueOffset(T);
+            const value_addr = @intFromPtr(raw) + offset;
+            if (value_addr % @alignOf(T) != 0) {
+                return err.raise(
+                    .internal_error,
+                    "function call extra slot is not aligned for its type",
+                    .{},
+                );
+            }
+            const base: [*]u8 = @ptrCast(raw);
+            const value: *T = @ptrCast(@alignCast(base + offset));
+            return value;
+        }
+        const alloc = try self.allocator();
+        const alignment = comptime mem.Alignment.fromByteUnits(extraAlignment(T));
+        const offset = comptime extraValueOffset(T);
+        const total = comptime offset + @max(@sizeOf(T), 1);
+        const bytes = try alloc.alignedAlloc(u8, alignment, total);
+        const header: *ExtraHeader = @ptrCast(@alignCast(bytes.ptr));
+        header.* = .{ .type_tag = extraTypeTag(T) };
+        const value: *T = @ptrCast(@alignCast(bytes.ptr + offset));
+        value.* = initial;
+        info.fn_extra = @ptrCast(bytes.ptr);
+        return value;
     }
 };
 
