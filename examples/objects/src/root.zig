@@ -25,6 +25,10 @@ pub const extension = pguana.extension(.{
             .args = .{"table_name"},
             .volatility = .stable,
         }),
+        .objects_ddl_target = pguana.function(objectsDdlTarget, .{
+            .args = .{ "sql", "missing_ok" },
+            .volatility = .stable,
+        }),
     },
 });
 
@@ -40,6 +44,12 @@ const ExtensionRow = struct {
 const ViewRow = struct {
     view_oid: pguana.Oid,
     view_name: []const u8,
+};
+
+const TargetRow = struct {
+    class_id: pguana.Oid,
+    object_id: pguana.Oid,
+    object_sub_id: i32,
 };
 
 fn objectsExtensionOfFunction(func_oid: pguana.Oid) !?[]const u8 {
@@ -124,6 +134,41 @@ fn viewForRule(rule_oid: pguana.Oid) !?ViewRow {
     return .{ .view_oid = target, .view_name = name };
 }
 
+fn objectsDdlTarget(sql: []const u8, missing_ok: bool) !pguana.Table(TargetRow) {
+    const reference = (try ddlObjectRef(sql)) orelse
+        return pguana.raiseFmt(.invalid_parameter_value, "statement has no object reference", .{});
+    const address: pguana.ObjectAddress = if (missing_ok)
+        (try pguana.findObjectRef(reference, .access_share)) orelse return .fromSlice(&.{})
+    else
+        try pguana.resolveObjectRef(reference, .access_share);
+    const rows = try pguana.allocator.alloc(TargetRow, 1);
+    rows[0] = .{
+        .class_id = address.class_id,
+        .object_id = address.object_id,
+        .object_sub_id = address.object_sub_id,
+    };
+    return .fromSlice(rows);
+}
+
+fn ddlObjectRef(sql: []const u8) !?pguana.ObjectRef {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return null;
+    const statement = raw.stmt() orelse return null;
+    if (statement.cast(pguana.AlterOwnerStmt)) |owner| {
+        const reference = try owner.object();
+        return reference;
+    }
+    if (statement.cast(pguana.AlterObjectSchemaStmt)) |schema| {
+        const reference = try schema.object();
+        return reference;
+    }
+    if (statement.cast(pguana.AlterExtensionContentsStmt)) |contents| {
+        const reference = try contents.object();
+        return reference;
+    }
+    return null;
+}
+
 fn setupObjects() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
@@ -156,6 +201,34 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("returned records outlive catalog resources", testResourceClosure, .{}),
+        pguana.case("resolves ALTER OWNER and SET SCHEMA targets", testDdlTargets, .{}),
+        pguana.case("finds missing DDL targets without an error", testMissingDdlTarget, .{}),
+        pguana.case("rejects a missing DDL target", testRejectsMissingDdlTarget, .{
+            .expect_error = .{
+                .sqlstate = .undefined_function,
+                .message_contains = "does not exist",
+            },
+        }),
+        pguana.case("rejects an unsupported object reference shape", testUnsupportedDdlShape, .{
+            .expect_error = .{
+                .sqlstate = .feature_not_supported,
+                .message_contains = "cannot be resolved",
+            },
+        }),
+        pguana.case("resolves a type name list", testTypeNameList, .{}),
+        pguana.case("rejects resolution without a lock mode", testNoDdlLock, .{
+            .expect_error = .{
+                .sqlstate = .invalid_parameter_value,
+                .message_contains = "lock mode",
+            },
+        }),
+        pguana.case("rejects a missing relation DDL target", testRejectsMissingTable, .{
+            .expect_error = .{
+                .sqlstate = .undefined_table,
+                .message_contains = "does not exist",
+            },
+        }),
+        pguana.case("retains relation locks after resolving", testRetainedDdlLock, .{}),
     },
 });
 
@@ -285,4 +358,140 @@ fn testResourceClosure() !void {
 
     const reverse = try pguana.dependents(.extension(ext_oid));
     try testing.expect(reverse.len > 0);
+}
+
+fn testDdlTargets() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const function_target = (try conn.queryOne(
+        bool,
+        "SELECT class_id = 'pg_proc'::regclass::oid " ++
+            "AND object_id = to_regprocedure('objects_extension_of_function(oid)')::oid " ++
+            "AND object_sub_id = 0 " ++
+            "FROM objects_ddl_target(" ++
+            "'ALTER FUNCTION objects_extension_of_function(oid) OWNER TO postgres', false)",
+        .{},
+    )).?;
+    try testing.expect(function_target);
+    const table_target = (try conn.queryOne(
+        bool,
+        "SELECT class_id = 'pg_class'::regclass::oid " ++
+            "AND object_id = 'objects_parent'::regclass::oid " ++
+            "AND object_sub_id = 0 " ++
+            "FROM objects_ddl_target('ALTER TABLE objects_parent SET SCHEMA public', false)",
+        .{},
+    )).?;
+    try testing.expect(table_target);
+    const type_target = (try conn.queryOne(
+        bool,
+        "SELECT class_id = 'pg_type'::regclass::oid " ++
+            "AND object_id = 'int4'::regtype::oid " ++
+            "FROM objects_ddl_target(" ++
+            "'ALTER EXTENSION objects ADD TYPE pg_catalog.int4', false)",
+        .{},
+    )).?;
+    try testing.expect(type_target);
+    const schema_target = (try conn.queryOne(
+        bool,
+        "SELECT class_id = 'pg_namespace'::regclass::oid " ++
+            "AND object_id = 'public'::regnamespace::oid " ++
+            "FROM objects_ddl_target('ALTER SCHEMA public OWNER TO postgres', false)",
+        .{},
+    )).?;
+    try testing.expect(schema_target);
+}
+
+fn testMissingDdlTarget() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const function_rows = (try conn.queryOne(
+        i64,
+        "SELECT count(*) FROM objects_ddl_target(" ++
+            "'ALTER FUNCTION no_such_pguana_objectref_function() OWNER TO postgres', true)",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(i64, 0), function_rows);
+    const table_rows = (try conn.queryOne(
+        i64,
+        "SELECT count(*) FROM objects_ddl_target(" ++
+            "'ALTER TABLE no_such_pguana_objectref_table SET SCHEMA public', true)",
+        .{},
+    )).?;
+    try testing.expectEqual(@as(i64, 0), table_rows);
+}
+
+fn testRejectsMissingDdlTarget() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.query(
+        "SELECT * FROM objects_ddl_target(" ++
+            "'ALTER FUNCTION no_such_pguana_objectref_function() OWNER TO postgres', false)",
+        .{},
+    );
+}
+
+fn testUnsupportedDdlShape() !void {
+    const statements = try pguana.parse.raw("ALTER TABLE objects_parent SET SCHEMA public");
+    const raw = statements.get(0) orelse return error.MissingStatement;
+    const statement = raw.stmt() orelse return error.MissingStatement;
+    const schema = statement.cast(pguana.AlterObjectSchemaStmt) orelse
+        return error.MissingStatement;
+    var reference = try schema.object();
+    reference.kind = .function;
+    _ = try pguana.findObjectRef(reference, .access_share);
+}
+
+fn testRetainedDdlLock() !void {
+    const statements = try pguana.parse.raw("ALTER TABLE objects_other SET SCHEMA public");
+    const raw = statements.get(0) orelse return error.MissingStatement;
+    const statement = raw.stmt() orelse return error.MissingStatement;
+    const schema = statement.cast(pguana.AlterObjectSchemaStmt) orelse
+        return error.MissingStatement;
+    const reference = try schema.object();
+    const address = try pguana.resolveObjectRef(reference, .access_exclusive);
+    try testing.expectEqual(pguana.ObjectClass.relation, address.class());
+    const table_oid = try pguana.relationOid(.{ .unqualified = "objects_other" });
+    try testing.expectEqual(table_oid.value, address.object_id.value);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const held = (try conn.queryOne(
+        bool,
+        "SELECT EXISTS (SELECT 1 FROM pg_locks " ++
+            "WHERE relation = $1 AND pid = pg_backend_pid() " ++
+            "AND mode = 'AccessExclusiveLock')",
+        .{table_oid},
+    )).?;
+    try testing.expect(held);
+}
+
+fn testNoDdlLock() !void {
+    const statements = try pguana.parse.raw("ALTER TABLE objects_parent SET SCHEMA public");
+    const raw = statements.get(0) orelse return error.MissingStatement;
+    const statement = raw.stmt() orelse return error.MissingStatement;
+    const schema = statement.cast(pguana.AlterObjectSchemaStmt) orelse
+        return error.MissingStatement;
+    const reference = try schema.object();
+    _ = try pguana.findObjectRef(reference, .none);
+}
+
+fn testRejectsMissingTable() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.query(
+        "SELECT * FROM objects_ddl_target(" ++
+            "'ALTER TABLE no_such_pguana_objectref_table SET SCHEMA public', false)",
+        .{},
+    );
+}
+
+fn testTypeNameList() !void {
+    const statements = try pguana.parse.raw("ALTER TYPE pg_catalog.int4 SET SCHEMA pg_catalog");
+    const raw = statements.get(0) orelse return error.MissingStatement;
+    const statement = raw.stmt() orelse return error.MissingStatement;
+    const schema = statement.cast(pguana.AlterObjectSchemaStmt) orelse
+        return error.MissingStatement;
+    const reference = try schema.object();
+    const address = (try pguana.findObjectRef(reference, .access_share)).?;
+    try testing.expectEqual(pguana.ObjectClass.type_object, address.class());
+    try testing.expectEqual(pguana.TypeOid.int4.toOid(), address.object_id);
 }

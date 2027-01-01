@@ -13,6 +13,8 @@ const c = @import("pguana_c");
 const catalog = @import("catalog.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
+const LockMode = @import("lock.zig").LockMode;
+const nodes = @import("nodes.zig");
 const palloc = @import("palloc.zig");
 const types = @import("types.zig");
 
@@ -301,6 +303,229 @@ fn readDependencies(address: ObjectAddress, comptime side: Side) err.Error![]Dep
 /// Find the extension that owns `address`, or null when it is not a member.
 pub fn extensionOf(address: ObjectAddress) err.Error!?Oid {
     return address.extensionOid();
+}
+
+/// Resolve a parsed DDL object reference with PostgreSQL's
+/// `get_object_address`. Raises when the object does not exist.
+///
+/// `lock` must be a mode other than `.none`. PostgreSQL holds the requested
+/// lock until the end of the transaction. When the lookup opens a relation,
+/// this function closes the relation reference with `NoLock`, retaining the
+/// lock. Relational subobjects such as rules, triggers, constraints, policies,
+/// and publication relations acquire `AccessShareLock` on their relation in
+/// PostgreSQL. Shapes that `get_object_address` does not accept raise
+/// `feature_not_supported`.
+pub fn resolveObjectRef(reference: nodes.ObjectRef, lock: LockMode) err.Error!ObjectAddress {
+    const found = try resolveObjectRefMaybe(reference, lock, false);
+    if (found) |address| return address;
+    return err.raise(.undefined_object, "object does not exist", .{});
+}
+
+/// Resolve a parsed DDL object reference with PostgreSQL's
+/// `get_object_address`, returning null when the object does not exist and
+/// leaving no pending error.
+///
+/// Missing-object behavior follows PostgreSQL: some kinds, such as columns and
+/// attributes, still require their relation to exist. `lock` must be a mode
+/// other than `.none`; acquired locks remain held until the end of the
+/// transaction, and opened relation references close with `NoLock`.
+pub fn findObjectRef(reference: nodes.ObjectRef, lock: LockMode) err.Error!?ObjectAddress {
+    return resolveObjectRefMaybe(reference, lock, true);
+}
+
+const ResolveTarget = union(enum) {
+    relation: *c.RangeVar,
+    object: *c.Node,
+};
+
+fn resolveObjectRefMaybe(
+    reference: nodes.ObjectRef,
+    lock: LockMode,
+    missing_ok: bool,
+) err.Error!?ObjectAddress {
+    if (lock == .none) {
+        return err.raise(
+            .invalid_parameter_value,
+            "object resolution requires a lock mode other than none",
+            .{},
+        );
+    }
+    const target = try resolvableTarget(reference);
+    var relation: c.Relation = null;
+    const address = switch (target) {
+        .relation => |range| try guard.call(c.get_object_address_rv, .{
+            @backingInt(reference.kind),
+            range,
+            null,
+            &relation,
+            @backingInt(lock),
+            missing_ok,
+        }),
+        .object => |node| try guard.call(c.get_object_address, .{
+            @backingInt(reference.kind),
+            node,
+            &relation,
+            @backingInt(lock),
+            missing_ok,
+        }),
+    };
+    if (relation) |rel| {
+        try guard.call(c.table_close, .{ rel, c.NoLock });
+    }
+    if (address.objectId == c.InvalidOid) return null;
+    return .{
+        .class_id = .{ .value = @intCast(address.classId) },
+        .object_id = .{ .value = @intCast(address.objectId) },
+        .object_sub_id = @intCast(address.objectSubId),
+    };
+}
+
+fn resolvableTarget(reference: nodes.ObjectRef) err.Error!ResolveTarget {
+    if (reference.raw.relation) |relation| {
+        if (reference.raw.object != null) return unsupportedObjectRef();
+        switch (reference.target) {
+            .relation => {},
+            else => return unsupportedObjectRef(),
+        }
+        if (!isRelationKind(reference.kind)) return unsupportedObjectRef();
+        return .{ .relation = relation };
+    }
+    const raw = reference.raw.object orelse return unsupportedObjectRef();
+    const node: nodes.Node = .{ .raw = raw };
+    const tag = node.tag();
+    // ALTER TYPE and ALTER DOMAIN use a name list, unlike ALTER EXTENSION
+    // ADD TYPE. Normalize it as AlterTypeNamespace and AlterTypeOwner do.
+    if (tag == .list and reference.target == .name and isTypeKind(reference.kind)) {
+        const names: *c.List = @ptrCast(@alignCast(raw));
+        const type_name = try guard.call(c.makeTypeNameFromNameList, .{names});
+        return .{ .object = @ptrCast(@alignCast(type_name)) };
+    }
+    return switch (reference.target) {
+        .relation => blk: {
+            if (tag != .range_var or !isRelationKind(reference.kind)) {
+                return unsupportedObjectRef();
+            }
+            break :blk .{ .relation = @ptrCast(@alignCast(raw)) };
+        },
+        .name => switch (tag) {
+            .string => if (isStringNameKind(reference.kind))
+                .{ .object = raw }
+            else
+                return unsupportedObjectRef(),
+            .list => if (isListNameKind(reference.kind))
+                .{ .object = raw }
+            else
+                return unsupportedObjectRef(),
+            else => return unsupportedObjectRef(),
+        },
+        .type_name => if (tag == .type_name and isTypeKind(reference.kind))
+            .{ .object = raw }
+        else
+            return unsupportedObjectRef(),
+        .routine => if (tag == .object_with_args and isRoutineKind(reference.kind))
+            .{ .object = raw }
+        else
+            return unsupportedObjectRef(),
+        .access_method => if (tag == .list and isOpclassKind(reference.kind))
+            .{ .object = raw }
+        else
+            return unsupportedObjectRef(),
+        .cast => if (tag == .list and reference.kind == .cast)
+            .{ .object = raw }
+        else
+            return unsupportedObjectRef(),
+        .transform => if (tag == .list and reference.kind == .transform)
+            .{ .object = raw }
+        else
+            return unsupportedObjectRef(),
+        .large_object => if ((tag == .integer or tag == .float) and reference.kind == .large_object)
+            .{ .object = raw }
+        else
+            return unsupportedObjectRef(),
+    };
+}
+
+fn unsupportedObjectRef() err.Error {
+    return err.raise(
+        .feature_not_supported,
+        "object reference shape cannot be resolved",
+        .{},
+    );
+}
+
+fn isRelationKind(kind: nodes.ObjectType) bool {
+    return switch (kind) {
+        .index, .sequence, .table, .view, .matview, .foreign_table => true,
+        else => false,
+    };
+}
+
+fn isStringNameKind(kind: nodes.ObjectType) bool {
+    return switch (kind) {
+        .access_method,
+        .database,
+        .extension,
+        .tablespace,
+        .role,
+        .schema,
+        .language,
+        .fdw,
+        .foreign_server,
+        .event_trigger,
+        .parameter_acl,
+        .publication,
+        .subscription,
+        => true,
+        else => false,
+    };
+}
+
+fn isListNameKind(kind: nodes.ObjectType) bool {
+    return switch (kind) {
+        .table,
+        .sequence,
+        .view,
+        .matview,
+        .index,
+        .foreign_table,
+        .collation,
+        .conversion,
+        .statistic_ext,
+        .tsparser,
+        .tsdictionary,
+        .tstemplate,
+        .tsconfiguration,
+        .column,
+        .attribute,
+        .default,
+        .rule,
+        .trigger,
+        .tabconstraint,
+        .policy,
+        => true,
+        else => false,
+    };
+}
+
+fn isTypeKind(kind: nodes.ObjectType) bool {
+    return switch (kind) {
+        .type, .domain => true,
+        else => false,
+    };
+}
+
+fn isRoutineKind(kind: nodes.ObjectType) bool {
+    return switch (kind) {
+        .aggregate, .function, .procedure, .routine, .operator => true,
+        else => false,
+    };
+}
+
+fn isOpclassKind(kind: nodes.ObjectType) bool {
+    return switch (kind) {
+        .opclass, .opfamily => true,
+        else => false,
+    };
 }
 
 fn validateAddress(address: ObjectAddress) err.Error!void {

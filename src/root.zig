@@ -97,6 +97,8 @@ pub const extensionMembers = objects.extensionMembers;
 pub const dependencies = objects.dependencies;
 pub const dependents = objects.dependents;
 pub const extensionOf = objects.extensionOf;
+pub const findObjectRef = objects.findObjectRef;
+pub const resolveObjectRef = objects.resolveObjectRef;
 
 // Runtime.
 pub const bgworker = @import("bgworker.zig");

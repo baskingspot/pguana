@@ -191,7 +191,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
 - [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas, relations, functions and types, read the search path, quote identifiers, and inspect `RangeVar` nodes.
-- [Objects](https://github.com/baskingspot/pguana/blob/main/examples/objects/src/root.zig): inspect object addresses, extension members, and views that depend on a table.
+- [Objects](https://github.com/baskingspot/pguana/blob/main/examples/objects/src/root.zig): inspect object addresses, extension members, dependent views, and ALTER OWNER or SET SCHEMA targets.
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
@@ -780,6 +780,10 @@ const ext_oid = (try address.extensionOid()) orelse return null;
 `pguana.findExtension(name)` returns the extension OID or null without a pending error. `pguana.extensionOid(name)` raises `undefined_object` for a missing name. `pguana.extensions()` lists every row of `pg_extension`, and `pguana.extensionInfo(oid)` returns one row or null. `pguana.Extension` exposes `oid`, `name`, `version`, `owner`, `schema`, and `relocatable`. `pguana.extensionMembers(ext_oid)` returns the addresses recorded in `pg_depend` with extension dependency records. Auto-extension records (`'x'`) are dependencies, not membership, and are not included.
 
 `pguana.dependencies(address)` returns rows where `address` is the dependent object. `pguana.dependents(address)` returns rows where it is the referenced object. Each `pguana.Dependency` carries `kind`, `dependent`, and `referenced`; `kind` is a `pguana.DependencyKind`. When `object_sub_id` is 0, the query matches the object and its subobjects, so a table address includes dependencies on its columns; a positive subobject number matches exactly. `pguana.extensionOf(address)` returns the owning extension OID or null. Results and copied names are allocated in the current memory context and remain valid after the catalog scan or syscache closes. The functions also live under `pguana.objects`. [The objects example](https://github.com/baskingspot/pguana/tree/main/examples/objects) lists extension members and views that depend on a table.
+
+`pguana.resolveObjectRef(ref, lock)` raises an error for a missing object. `pguana.findObjectRef(ref, lock)` returns null if Postgres permits a missing target. Some lookups still require the parent relation. Unsupported target shapes raise `feature_not_supported`.
+
+Choose a lock other than `.none`. Postgres retains the lock until transaction end. The lookup closes any relation reference without release of the lock. The [objects example](https://github.com/baskingspot/pguana/tree/main/examples/objects) resolves `ALTER OWNER`, `SET SCHEMA` and `ALTER EXTENSION` targets.
 
 # WAL inspection
 

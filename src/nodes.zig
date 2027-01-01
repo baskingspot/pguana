@@ -864,6 +864,13 @@ pub const ObjectWithArgs = struct {
 pub const ObjectRef = struct {
     kind: ObjectType,
     target: Target,
+    /// The borrowed parse-tree target PostgreSQL resolves. Do not mutate.
+    raw: Raw,
+
+    pub const Raw = struct {
+        relation: ?*c.RangeVar,
+        object: ?*c.Node,
+    };
 
     pub const Target = union(enum) {
         /// A RangeVar relation target.
@@ -901,15 +908,24 @@ pub const ObjectRef = struct {
 
     fn init(kind_raw: c.ObjectType, relation: ?*c.RangeVar, object: ?*c.Node) err.Error!ObjectRef {
         const kind: ObjectType = @fromBackingInt(kind_raw);
+        const source: Raw = .{ .relation = relation, .object = object };
         if (relation) |raw| {
-            return .{ .kind = kind, .target = .{ .relation = try rangeVar(raw) } };
+            return .{
+                .kind = kind,
+                .target = .{ .relation = try rangeVar(raw) },
+                .raw = source,
+            };
         }
         const raw = object orelse return err.raise(
             .internal_error,
             "DDL statement has no object reference",
             .{},
         );
-        return .{ .kind = kind, .target = try decodeTarget(kind, .{ .raw = @ptrCast(raw) }) };
+        return .{
+            .kind = kind,
+            .target = try decodeTarget(kind, .{ .raw = @ptrCast(raw) }),
+            .raw = source,
+        };
     }
 
     fn decodeTarget(kind: ObjectType, node: Node) err.Error!Target {
