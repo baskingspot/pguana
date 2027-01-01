@@ -315,7 +315,7 @@ fn runPsql(
         file_arg,
     };
     const cwd: std.process.Child.Cwd = .{ .path = regress_dir };
-    var child = try helpers.spawnWithFile(io, &argv, environ_map, cwd, output_file);
+    var child = try helpers.spawnWithFile(io, &argv, environ_map, cwd, output_file, &.{});
     defer child.kill(io);
     const term = try child.wait(io);
     const output = (try helpers.readFileIfExists(

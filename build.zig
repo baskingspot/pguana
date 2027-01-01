@@ -582,6 +582,14 @@ pub fn extension(b: *Build, options: ExtensionOptions) !void {
             });
             step.dependOn(&c.step);
         }
+
+        const clean_step = b.step(
+            "clean",
+            "Remove abandoned ephemeral test clusters and socket directories",
+        );
+        const clean_cmd = b.addRunArtifact(runner);
+        clean_cmd.addArgs(&.{ "clean", "--root", project_root });
+        clean_step.dependOn(&clean_cmd.step);
     }
 
     const regress_step = b.step("regress", "Run SQL regression tests");

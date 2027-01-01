@@ -34,6 +34,7 @@ const top_usage =
     \\  start    start the dev cluster
     \\  stop     stop the dev cluster
     \\  status   show the dev cluster status
+    \\  clean    remove abandoned ephemeral test clusters and socket directories
     \\  install  copy the built extension into a PostgreSQL installation
     \\  package  stage dist/<name>-<version> and a tarball of it
     \\  version  print the pguana version
@@ -69,6 +70,13 @@ const status_usage =
     \\
 ;
 
+const clean_usage =
+    \\usage: pguana clean --root DIR
+    \\  --root DIR          project root (default .)
+    \\  -h, --help          show this help
+    \\
+;
+
 const version_usage =
     \\usage: pguana version
     \\  -h, --help          show this help
@@ -83,6 +91,7 @@ const Command = enum {
     start,
     stop,
     status,
+    clean,
     install,
     package,
     version,
@@ -154,6 +163,7 @@ fn dispatch(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
         .start => startCommand(ctx, rest),
         .stop => stopCommand(ctx, rest),
         .status => statusCommand(ctx, rest),
+        .clean => cleanCommand(ctx, rest),
         .install => install.command(ctx, rest),
         .package => package.command(ctx, rest),
         .version => versionCommand(ctx, rest),
@@ -283,6 +293,16 @@ fn statusCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     return cluster.devStatus(ctx, &dev);
 }
 
+fn cleanCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
+    const opts = switch (try parseClusterQuery(ctx, tokens, clean_usage)) {
+        .help => return 0,
+        .options => |value| value,
+    };
+    const paths = try options.resolvePaths(ctx, opts, false);
+    const summary = try cluster.recoverAbandoned(ctx, paths.root);
+    return if (summary.unresolved == 0) 0 else 1;
+}
+
 fn versionCommand(ctx: *helpers.Context, tokens: []const []const u8) !u8 {
     var args: cli.Args = .fromSlice(tokens);
     args.program_name = ctx.prog;
@@ -349,6 +369,22 @@ test "stop and status accept only root and pg-config" {
         error.Usage,
         parseClusterQuery(&fixture.ctx, &.{"--share"}, status_usage),
     );
+}
+
+test "clean accepts root and help" {
+    var fixture: testutil.Fixture = undefined;
+    fixture.init();
+    defer fixture.deinit();
+
+    const parsed = try parseClusterQuery(&fixture.ctx, &.{ "--root", "proj" }, clean_usage);
+    const opts = switch (parsed) {
+        .help => return error.TestUnexpectedResult,
+        .options => |value| value,
+    };
+    try testing.expectEqualStrings("proj", opts.root);
+
+    const help = try parseClusterQuery(&fixture.ctx, &.{"-h"}, clean_usage);
+    try testing.expect(help == .help);
 }
 
 test {

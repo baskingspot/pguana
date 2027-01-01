@@ -315,6 +315,7 @@ pub fn spawnWithFile(
     environ_map: ?*const process.Environ.Map,
     cwd: process.Child.Cwd,
     file: Io.File,
+    inherit_files: []const Io.File,
 ) !process.Child {
     return process.spawn(io, .{
         .argv = argv,
@@ -323,6 +324,7 @@ pub fn spawnWithFile(
         .stdin = .ignore,
         .stdout = .{ .file = file },
         .stderr = .{ .file = file },
+        .inherit_files = inherit_files,
     });
 }
 

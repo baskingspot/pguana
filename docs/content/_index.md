@@ -1521,6 +1521,10 @@ pub const tests = pguana.tests(.{
 
 `zig build test` starts a temporary cluster with the selected `pg_config` and installs the extension. The cluster has its own port and socket. For custom server settings, add `.postgresql_conf` to `pguana.tests`, as in [Background workers](#background-workers).
 
+If a test, benchmark or regression run stops abruptly, run `zig build clean` with the original `TMPDIR`. The command checks `.pguana/ephemeral-<id>` and `$TMPDIR/pguana-<id>` (default `/tmp`). It requires matching markers, two free locks and no `postmaster.pid`. It skips active runs and never touches the development cluster.
+
+If ownership is uncertain, `clean` prints both paths and exits nonzero. Check the paths and the server status before you intervene. If an abandoned server still runs, use `pg_ctl -D .pguana/ephemeral-<id>/data -m fast stop` with its actual ID. Run `zig build clean` again.
+
 Each case returns `!void`. The runner commits `.setup` once, then rolls back each case. All cases see the setup data but not each other's writes. This example uses the `notes` table from [The manifest](#the-manifest) and the starter's `greet` function:
 
 ```zig
