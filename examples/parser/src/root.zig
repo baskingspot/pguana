@@ -1421,6 +1421,10 @@ fn testAlterTable() !void {
     );
     const alter = alter_node.cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
     try testing.expect(alter.missingOk());
+    try testing.expectEqual(pguana.LockMode.access_exclusive, try alter.lockMode());
+    const stats = try statement("ALTER TABLE events ALTER COLUMN id SET STATISTICS 50");
+    const light = stats.cast(pguana.AlterTableStmt) orelse return error.ExpectedAlterTable;
+    try testing.expectEqual(pguana.LockMode.share_update_exclusive, try light.lockMode());
     var commands = (try alter.commands()).iterator();
 
     const type_cmd = commands.next() orelse return error.ExpectedCommand;
@@ -1498,6 +1502,11 @@ fn testDdlTargets() !void {
         "CREATE INDEX events_idx ON app.events (id) WITH (fillfactor = 90)",
     );
     const index = index_node.cast(pguana.IndexStmt) orelse return error.ExpectedIndex;
+    try testing.expectEqual(pguana.LockMode.share, index.lockMode());
+    const online = try statement("CREATE INDEX CONCURRENTLY events_idx ON app.events (id)");
+    const concurrent = online.cast(pguana.IndexStmt) orelse return error.ExpectedIndex;
+    try testing.expect(concurrent.concurrently());
+    try testing.expectEqual(pguana.LockMode.share_update_exclusive, concurrent.lockMode());
     try expectRelation(try index.relation(), "app", "events");
     const index_options = try index.options();
     const fillfactor = (try index_options.find("fillfactor")) orelse return error.MissingOption;

@@ -10,6 +10,7 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Inspect the initial table lock with `AlterTableStmt.lockMode()` or `IndexStmt.lockMode()`.
 - Inspect transaction and extension script state with `pguana.inTransaction()` and `pguana.currentExtensionOid()`. Advance the command counter with `pguana.advanceCommandCounter()`.
 - Use `args.copyForRewrite()` to change a utility statement without edits to the original plan. `RangeVar.qualify(schema)` preserves explicit schema names.
 

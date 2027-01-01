@@ -9,6 +9,7 @@ const c = @import("pguana_c");
 
 const err = @import("err.zig");
 const guard = @import("guard.zig");
+const LockMode = @import("lock.zig").LockMode;
 const namespace = @import("namespace.zig");
 const RangeVar = namespace.RangeVar;
 const shim = @import("shim.zig");
@@ -1780,6 +1781,12 @@ pub const AlterTableStmt = struct {
     raw: *c.AlterTableStmt,
     pub const node_tag: NodeTag = .alter_table;
 
+    /// The strongest lock requested by the subcommands. Acquires no lock.
+    pub fn lockMode(self: AlterTableStmt) err.Error!LockMode {
+        const mode = try guard.call(c.AlterTableGetLockLevel, .{self.raw.cmds});
+        return @fromBackingInt(mode);
+    }
+
     /// The table being altered. Borrows the node.
     pub fn relation(self: AlterTableStmt) err.Error!RangeVar {
         return requiredRangeVar(self.raw.relation);
@@ -1801,6 +1808,15 @@ pub const AlterTableStmt = struct {
 pub const IndexStmt = struct {
     raw: *c.IndexStmt,
     pub const node_tag: NodeTag = .index;
+
+    pub fn concurrently(self: IndexStmt) bool {
+        return self.raw.concurrent;
+    }
+
+    /// The initial table lock selected by ProcessUtility, before DefineIndex.
+    pub fn lockMode(self: IndexStmt) LockMode {
+        return if (self.concurrently()) .share_update_exclusive else .share;
+    }
 
     /// The relation the index is built on. Borrows the node.
     pub fn relation(self: IndexStmt) err.Error!RangeVar {

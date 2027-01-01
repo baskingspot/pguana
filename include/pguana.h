@@ -69,6 +69,7 @@
 #include "utils/resowner.h"
 #include "utils/tuplestore.h"
 #include "commands/defrem.h"
+#include "commands/tablecmds.h"
 #include "catalog/pg_class.h"
 #include "catalog/dependency.h"
 #include "replication/logical.h"
