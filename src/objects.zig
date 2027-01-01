@@ -23,6 +23,13 @@ pub const Oid = types.Oid;
 
 const depend_relid: Oid = .{ .value = @intCast(c.DependRelationId) };
 
+/// Direct catalog properties, not an ownership or privilege check.
+/// A missing field means the object class has no such property.
+pub const ObjectProperties = struct {
+    owner: ?Oid,
+    namespace: ?Oid,
+};
+
 /// A PostgreSQL `ObjectAddress`: a catalog class, an object OID, and an
 /// optional subobject number, such as a table column number.
 pub const ObjectAddress = struct {
@@ -114,6 +121,33 @@ pub const ObjectAddress = struct {
     /// The catalog class of this address, named when it is a common class.
     pub fn class(self: *const ObjectAddress) ObjectClass {
         return @fromBackingInt(self.class_id.value);
+    }
+
+    /// Read the direct owner and namespace of the containing object. Null
+    /// means the catalog row does not exist. No object lock is acquired.
+    pub fn properties(self: ObjectAddress) err.Error!?ObjectProperties {
+        const id = self.class_id.value;
+        if (!c.is_objectclass_supported(id)) {
+            return err.raise(.feature_not_supported, "unsupported object catalog", .{});
+        }
+        const oid_col = try guard.call(c.get_object_attnum_oid, .{id});
+        if (oid_col <= 0 or try guard.call(c.get_object_oid_index, .{id}) == c.InvalidOid) {
+            return err.raise(.feature_not_supported, "catalog has no object OID index", .{});
+        }
+        var rel: catalog.Relation = try .open(self.class_id, .access_share);
+        defer rel.close();
+        const row = try guard.call(c.get_catalog_object_by_oid, .{
+            rel.raw, oid_col, self.object_id.value,
+        }) orelse return null;
+        // Both the syscache and index paths return a private heap tuple copy.
+        defer c.heap_freetuple(row);
+        const tuple: catalog.Tuple = .{ .raw = row, .desc = rel.raw.*.rd_att };
+        const owner = try guard.call(c.get_object_attnum_owner, .{id});
+        const schema = try guard.call(c.get_object_attnum_namespace, .{id});
+        return .{
+            .owner = if (owner > 0) try tuple.get(Oid, @intCast(owner - 1)) else null,
+            .namespace = if (schema > 0) try tuple.get(Oid, @intCast(schema - 1)) else null,
+        };
     }
 
     /// Lock a known object until transaction end. A column locks its table.

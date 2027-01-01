@@ -794,6 +794,8 @@ const ext_oid = (try address.extensionOid()) orelse return null;
 
 `pguana.resolveObjectRef(ref, lock)` raises an error for a missing object. `pguana.findObjectRef(ref, lock)` returns null if Postgres permits a missing target. Some lookups still require the parent relation. Unsupported target shapes raise `feature_not_supported`.
 
+`try address.properties()` returns the direct owner and namespace OIDs from the catalog. A missing row returns null. A missing field means the object class has no such property. For example, a rewrite rule has no direct owner. A column uses the properties of its table. This lookup does not check privileges or lock the object.
+
 For a known address, `try address.lock(.access_share)` locks the object until transaction end. A column locks its table. Shared objects such as roles use a cluster-wide lock. The lock does not establish that the object still exists. Check the catalog again after a wait. For a parsed name, prefer `resolveObjectRef` to combine lookup and lock acquisition.
 
 Choose a lock other than `.none`. Postgres retains the lock until transaction end. The lookup closes any relation reference without release of the lock. The [objects example](https://github.com/baskingspot/pguana/tree/main/examples/objects) resolves `ALTER OWNER`, `SET SCHEMA` and `ALTER EXTENSION` targets.

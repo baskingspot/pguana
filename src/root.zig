@@ -86,6 +86,7 @@ pub const sqlType = types.sqlType;
 // Objects, extensions, and dependencies.
 pub const objects = @import("objects.zig");
 pub const ObjectAddress = objects.ObjectAddress;
+pub const ObjectProperties = objects.ObjectProperties;
 pub const ObjectClass = objects.ObjectClass;
 pub const Dependency = objects.Dependency;
 pub const DependencyKind = objects.DependencyKind;

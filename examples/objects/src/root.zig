@@ -186,6 +186,7 @@ pub const tests = pguana.tests(.{
     .setup = setupObjects,
     .cases = .{
         pguana.case("reports extension membership of functions", testExtensionMembership, .{}),
+        pguana.case("reads direct object properties", testProperties, .{}),
         pguana.case("lists extensions and their members", testExtensionInventory, .{}),
         pguana.case("lists views that depend on a table", testDependentViews, .{}),
         pguana.case("rejects an unknown table when listing views", testMissingTable, .{
@@ -518,4 +519,39 @@ fn testObjectLocks() !void {
         .{ id, role.object_id, installed.object_id },
     );
     try testing.expectEqual(3, held.?);
+}
+
+fn testProperties() !void {
+    const table = try pguana.relationOid(.{ .unqualified = "objects_parent" });
+    const column: pguana.ObjectAddress = .relationColumn(table, 1);
+    const properties = (try column.properties()).?;
+    var rel: pguana.Relation = try .open(table, .access_share);
+    defer rel.close();
+    try testing.expectEqual(rel.owner(), properties.owner.?);
+    try testing.expectEqual(rel.namespaceOid(), properties.namespace.?);
+    const schema: pguana.ObjectAddress = .at(.namespace, rel.namespaceOid());
+    const schema_info = (try schema.properties()).?;
+    try testing.expect(schema_info.owner != null);
+    try testing.expect(schema_info.namespace == null);
+    const missing: pguana.ObjectAddress = .function(.invalid);
+    try testing.expect(try missing.properties() == null);
+    const routine: pguana.ObjectAddress = .function(try pguana.functionOid(
+        .{ .unqualified = "objects_extension_of_function" },
+        &.{.oid},
+    ));
+    const routine_info = (try routine.properties()).?;
+    try testing.expectEqual(pguana.role.currentUserId(), routine_info.owner.?);
+    try testing.expectEqual(properties.namespace, routine_info.namespace);
+    // pg_rewrite has an OID index but no OID syscache or direct owner.
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const rule_oid = try conn.queryOne(
+        pguana.Oid,
+        "SELECT oid FROM pg_rewrite WHERE ev_class = 'objects_view'::regclass",
+        .{},
+    );
+    const rule: pguana.ObjectAddress = .rewriteRule(rule_oid.?);
+    const rule_info = (try rule.properties()).?;
+    try testing.expect(rule_info.owner == null);
+    try testing.expect(rule_info.namespace == null);
 }
