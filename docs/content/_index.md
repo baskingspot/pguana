@@ -232,6 +232,8 @@ fn stripNulls(input: []const ?i32) ![]const i32 {
 
 Xata made [the same observation about Zig and Postgres](https://xata.io/blog/introducing-pgzx) in its introduction to pgzx. See the [array extension](https://github.com/baskingspot/pguana/blob/main/examples/arrays/src/root.zig#L148-L154) for the full example.
 
+What if Postgres resets the context first and your Zig code tries to free the list later? In `Debug` and `ReleaseSafe`, [pguana checks for that mistake](#memory-context-checks).
+
 <a id="beyond-the-wrappers"></a>
 
 ## Why not Rust
@@ -397,6 +399,20 @@ fn notes() !pguana.Table(NoteRow) {
 ```
 
 `pguana.allocator` is a `std.mem.Allocator` over the current PostgreSQL memory context, using the NO_OOM palloc paths. Allocations returned from SQL functions live until the context resets; the allocator also supports `free`.
+
+## Memory context checks
+
+Postgres can free a buffer without a call to Zig's `free`. In `Debug` and `ReleaseSafe`, pguana registers a callback with Postgres for each context that holds tracked allocations. When Postgres resets or deletes the context, the callback removes those allocations from the tracker.
+
+For example, suppose you allocate eight bytes in one context and free them through an allocator pinned to another. Postgres can find the original context from the pointer alone, so `pfree` does not need to know which allocator you used. The [pguana test](https://github.com/baskingspot/pguana/blob/main/examples/errors/src/root.zig#L333-L340) expects this error instead:
+
+```text
+pguana: palloc free from wrong memory context
+```
+
+On `free`, pguana also checks for unknown pointers, including double frees and stale pointers after a reset. It checks the length and alignment against the original allocation.
+
+These checks cover allocations and frees through pguana's allocators, not arbitrary C calls or reads through stale pointers. A context reset is normal cleanup, not a leak. The tracker does not report leaks. `ReleaseFast` and `ReleaseSmall` omit the tracker.
 
 ## Custom types
 
