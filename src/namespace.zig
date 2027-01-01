@@ -319,6 +319,12 @@ fn lookupFunction(
     });
 }
 
+/// The current default text search configuration, or null if unavailable.
+/// PostgreSQL caches this OID and invalidates it on a configuration change.
+pub fn currentTextSearchConfig() err.Error!?Oid {
+    return oidFromRaw(try guard.call(c.getTSCurrentConfig, .{false}));
+}
+
 /// Find a text search configuration by name, or null if absent.
 pub fn findTextSearchConfig(name: QualifiedName) err.Error!?Oid {
     return findNamed(c.get_ts_config_oid, name);

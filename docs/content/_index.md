@@ -765,7 +765,7 @@ fn relationOid(schema: ?[]const u8, name: []const u8) !?pguana.Oid {
 
 `try pguana.NameParts.parse(text)` uses Postgres identifier rules. For example, `App."With.Dot"` has two parts: `app` and `With.Dot`. `parts.qualifiedName()` borrows a `QualifiedName` from one or two parts. It returns null for a longer name instead of silently dropping a catalog qualifier.
 
-`pguana.findTextSearchConfig`, `pguana.findTextSearchDictionary` and `pguana.findCollation` accept a `QualifiedName`. Each returns an optional `Oid`. A missing name returns null. Other Postgres errors propagate.
+`pguana.findTextSearchConfig`, `pguana.findTextSearchDictionary` and `pguana.findCollation` accept a `QualifiedName`. Each returns an optional `Oid`. A missing name returns null. Other Postgres errors propagate. `try pguana.currentTextSearchConfig()` returns the current default configuration OID or null if unavailable.
 
 `findFunction(name, arg_types)` resolves an exact function signature from a `pguana.QualifiedName` and a slice of `pguana.TypeOid` values through PostgreSQL's `LookupFuncName`. `findFunction` returns null when no function matches, while `functionOid` raises `undefined_function`; a missing explicit schema raises `invalid_schema_name` from `functionOid` and returns null from `findFunction`. Argument types must match in order, with no default-argument or variadic expansion, and procedures are ignored. Temporary name nodes live in the current memory context.
 

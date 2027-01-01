@@ -63,6 +63,7 @@
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/regproc.h"
+#include "tsearch/ts_cache.h"
 #include "utils/datum.h"
 #include "utils/elog.h"
 #include "utils/guc.h"

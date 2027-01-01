@@ -144,6 +144,7 @@ pub const findRelation = namespace.findRelation;
 pub const relationOid = namespace.relationOid;
 pub const findFunction = namespace.findFunction;
 pub const findTextSearchConfig = namespace.findTextSearchConfig;
+pub const currentTextSearchConfig = namespace.currentTextSearchConfig;
 pub const findTextSearchDictionary = namespace.findTextSearchDictionary;
 pub const findCollation = namespace.findCollation;
 pub const functionOid = namespace.functionOid;

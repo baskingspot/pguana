@@ -11,7 +11,7 @@ All notable changes to pguana are recorded here. The format follows
 
 ### Added
 - Lock an object by address with `ObjectAddress.lock(mode)`. The lock lasts until transaction end.
-- Parse quoted identifiers with `NameParts.parse`. Resolve text search configurations, dictionaries and collations with `findTextSearchConfig`, `findTextSearchDictionary` and `findCollation`.
+- Parse quoted identifiers with `NameParts.parse`. Resolve text search configurations, dictionaries and collations with `findTextSearchConfig`, `findTextSearchDictionary` and `findCollation`. `currentTextSearchConfig()` returns the default configuration OID or null.
 - Invalidate saved plans and cached expressions in the current backend with `pguana.discardPlans()`.
 - Inspect range and list partition expressions before evaluation with `PartitionBoundSpec.resolve()`.
 - Analyze a copy of an `ALTER COLUMN TYPE` expression with `AlterTableStmt.resolveUsing(index)`.

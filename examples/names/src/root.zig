@@ -145,6 +145,7 @@ pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("search path matches current_schemas", testSearchPath, .{}),
         pguana.case("parses names and resolves text objects", testTextNames, .{}),
+        pguana.case("tracks the default text search configuration", testDefaultConfig, .{}),
         pguana.case("rejects malformed identifiers", testBadName, .{
             .expect_error = .{ .sqlstate = .invalid_name },
         }),
@@ -582,4 +583,22 @@ fn testTextNames() !void {
     try testing.expect(try pguana.findTextSearchConfig(absent) == null);
     try testing.expect(try pguana.findTextSearchDictionary(absent) == null);
     try testing.expect(try pguana.findCollation(absent) == null);
+}
+
+fn testDefaultConfig() !void {
+    const original = (try pguana.currentTextSearchConfig()).?;
+    var scope: pguana.GucScope = .init();
+    defer scope.end();
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    for ([_][]const u8{ "pg_catalog.simple", "pg_catalog.english" }) |name| {
+        try scope.set([]const u8, "default_text_search_config", name);
+        const expected = try conn.queryOne(pguana.Oid, "SELECT get_current_ts_config()::oid", .{});
+        try testing.expectEqual(expected.?, (try pguana.currentTextSearchConfig()).?);
+        const parsed: pguana.NameParts = try .parse(name);
+        const resolved = try pguana.findTextSearchConfig(parsed.qualifiedName().?);
+        try testing.expectEqual(expected.?, resolved.?);
+    }
+    scope.end();
+    try testing.expectEqual(original, (try pguana.currentTextSearchConfig()).?);
 }
