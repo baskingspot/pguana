@@ -182,6 +182,17 @@ pub const transaction = txn.transaction;
 pub const subtransaction = txn.subtransaction;
 pub const freshSnapshot = txn.freshSnapshot;
 
+pub const xact = @import("xact.zig");
+pub const XactEvent = xact.XactEvent;
+pub const SubXactEvent = xact.SubXactEvent;
+pub const SubTransactionId = xact.SubTransactionId;
+pub const XactCallback = xact.XactCallback;
+pub const SubXactCallback = xact.SubXactCallback;
+pub const registerXactCallback = xact.registerXactCallback;
+pub const unregisterXactCallback = xact.unregisterXactCallback;
+pub const registerSubXactCallback = xact.registerSubXactCallback;
+pub const unregisterSubXactCallback = xact.unregisterSubXactCallback;
+
 pub const logical = @import("logical.zig");
 pub const wal = @import("wal.zig");
 

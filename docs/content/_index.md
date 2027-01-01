@@ -586,6 +586,26 @@ To inspect a report without clearing it, compare `pguana.currentError().sqlstate
 
 `try pguana.discardPlans()` has the effect of `DISCARD PLANS` in the current backend. Postgres invalidates saved query plans and cached expressions. Prepared statements still exist. Postgres can plan them again on the next execution. This affects other callers in the session, not just your extension.
 
+`pguana.registerXactCallback` and `pguana.registerSubXactCallback` track transaction events in one backend. A savepoint rollback does not remove a registration. The callback and its argument must remain valid until you unregister them or the backend exits.
+
+```zig
+fn observe(event: pguana.XactEvent, _: ?*anyopaque) void {
+    if (event == .abort) aborted +|= 1;
+}
+
+var aborted: usize = 0;
+
+fn start() !void {
+    try pguana.registerXactCallback(observe, null);
+}
+
+fn stop() void {
+    pguana.unregisterXactCallback(observe, null);
+}
+```
+
+Keep these callbacks infallible. Commit and abort notifications arrive after PostgreSQL decides the outcome. Do not issue SQL there. A subtransaction callback also receives the child and parent `SubTransactionId` values. These identify nested scopes, not database transaction IDs.
+
 `pguana.transaction(fn)` is the top-level equivalent for code outside the executor, such as a background worker. `pguana.freshSnapshot()` pushes a new READ COMMITTED snapshot so the next query sees rows committed after the statement began. Keep it in a mutable variable and pop it with `end()`:
 
 ```zig

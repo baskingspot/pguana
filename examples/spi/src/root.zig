@@ -50,6 +50,10 @@ pub const extension = pguana.extension(.{
         .spi_subtransaction_insert = pguana.function(spiSubtransactionInsert, .{
             .args = .{"title"},
         }),
+        .spi_xact_watch = pguana.function(spiXactWatch, .{}),
+        .spi_xact_unwatch = pguana.function(spiXactUnwatch, .{}),
+        .spi_xact_reset = pguana.function(spiXactReset, .{}),
+        .spi_xact_events = pguana.function(spiXactEvents, .{}),
     },
 });
 
@@ -181,6 +185,127 @@ fn spiSubtransactionInsert(title: []const u8) !i64 {
     return pguana.subtransaction(SubtransactionInsert{ .title = title });
 }
 
+const CallbackKind = enum { xact, subxact };
+
+const CallbackRecord = struct {
+    kind: CallbackKind,
+    event: []const u8,
+    my_subid: pguana.SubTransactionId = .invalid,
+    parent_subid: pguana.SubTransactionId = .invalid,
+    arg_matched: bool = false,
+};
+
+const max_callback_events = 32;
+var callback_buffer: [max_callback_events]CallbackRecord = undefined;
+var callback_records: std.ArrayList(CallbackRecord) = .initBuffer(&callback_buffer);
+var callbacks_registered = false;
+var callback_context: u8 = 0;
+
+fn xactEventName(event: pguana.XactEvent) []const u8 {
+    return switch (event) {
+        .commit => "commit",
+        .parallel_commit => "parallel_commit",
+        .abort => "abort",
+        .parallel_abort => "parallel_abort",
+        .prepare => "prepare",
+        .pre_commit => "pre_commit",
+        .parallel_pre_commit => "parallel_pre_commit",
+        .pre_prepare => "pre_prepare",
+        else => "unknown",
+    };
+}
+
+fn subXactEventName(event: pguana.SubXactEvent) []const u8 {
+    return switch (event) {
+        .start => "start",
+        .commit => "commit",
+        .abort => "abort",
+        .pre_commit => "pre_commit",
+        else => "unknown",
+    };
+}
+
+fn callbackContextMatches(arg: ?*anyopaque) bool {
+    const ptr = arg orelse return false;
+    return ptr == @as(*anyopaque, @ptrCast(&callback_context));
+}
+
+fn recordXactCallback(event: pguana.XactEvent, arg: ?*anyopaque) void {
+    callback_records.appendBounded(.{
+        .kind = .xact,
+        .event = xactEventName(event),
+        .arg_matched = callbackContextMatches(arg),
+    }) catch return;
+}
+
+fn recordSubXactCallback(
+    event: pguana.SubXactEvent,
+    my_subid: pguana.SubTransactionId,
+    parent_subid: pguana.SubTransactionId,
+    arg: ?*anyopaque,
+) void {
+    callback_records.appendBounded(.{
+        .kind = .subxact,
+        .event = subXactEventName(event),
+        .my_subid = my_subid,
+        .parent_subid = parent_subid,
+        .arg_matched = callbackContextMatches(arg),
+    }) catch return;
+}
+
+fn watchCallbacks() !void {
+    callback_records.clearRetainingCapacity();
+    if (callbacks_registered) return;
+    try pguana.registerXactCallback(recordXactCallback, &callback_context);
+    pguana.registerSubXactCallback(recordSubXactCallback, &callback_context) catch |e| {
+        pguana.unregisterXactCallback(recordXactCallback, &callback_context);
+        return e;
+    };
+    callbacks_registered = true;
+}
+
+fn unwatchCallbacks() void {
+    if (!callbacks_registered) return;
+    callbacks_registered = false;
+    pguana.unregisterXactCallback(&recordXactCallback, &callback_context);
+    pguana.unregisterSubXactCallback(&recordSubXactCallback, &callback_context);
+}
+
+fn spiXactWatch() !bool {
+    try watchCallbacks();
+    return true;
+}
+
+fn spiXactUnwatch() bool {
+    unwatchCallbacks();
+    return true;
+}
+
+fn spiXactReset() bool {
+    callback_records.clearRetainingCapacity();
+    return true;
+}
+
+fn spiXactEvents() ![]const u8 {
+    var buf: [1024]u8 = undefined;
+    var len: usize = 0;
+    for (callback_records.items, 0..) |record, index| {
+        const prefix = switch (record.kind) {
+            .xact => "xact:",
+            .subxact => "subxact:",
+        };
+        const separator = if (index == 0) "" else ",";
+        if (len + separator.len + prefix.len + record.event.len > buf.len) break;
+        @memcpy(buf[len..][0..separator.len], separator);
+        len += separator.len;
+        @memcpy(buf[len..][0..prefix.len], prefix);
+        len += prefix.len;
+        @memcpy(buf[len..][0..record.event.len], record.event);
+        len += record.event.len;
+    }
+    return pguana.allocator.dupe(u8, buf[0..len]);
+}
+
 pub const tests = pguana.tests(.{
     .setup = setupOnce,
     .cases = .{
@@ -234,6 +359,13 @@ pub const tests = pguana.tests(.{
             },
         }),
         pguana.case("subtransaction rolls back a partial insert", testPartialInsert, .{}),
+        pguana.case("callbacks see subtransaction rollback", testXactCallbackRollback, .{}),
+        pguana.case("callbacks see nested typed ids", testXactCallbackNested, .{}),
+        pguana.case(
+            "callback unregister matches callback and arg",
+            testXactCallbackUnregister,
+            .{},
+        ),
         pguana.case("finish closes open cursors", testFinishClosesCursors, .{}),
         pguana.case("cannot swallow a query cancel", testCancelRethrows, .{
             .expect_error = .{
@@ -860,6 +992,136 @@ fn testSubtransactionCommit() !void {
         .{id},
     )).?;
     try testing.expectEqualStrings("committed in subtransaction", title);
+}
+
+fn expectSubXactEvent(
+    record: CallbackRecord,
+    event: []const u8,
+    my_subid: pguana.SubTransactionId,
+    parent_subid: pguana.SubTransactionId,
+) !void {
+    try testing.expectEqual(CallbackKind.subxact, record.kind);
+    try testing.expectEqualStrings(event, record.event);
+    try testing.expectEqual(my_subid.value, record.my_subid.value);
+    try testing.expectEqual(parent_subid.value, record.parent_subid.value);
+    try testing.expect(record.arg_matched);
+}
+
+fn testXactCallbackRollback() !void {
+    try watchCallbacks();
+    defer unwatchCallbacks();
+    callback_records.clearRetainingCapacity();
+
+    const outcome = pguana.subtransaction(failingInsert);
+    try testing.expectError(error.PgError, outcome);
+    try testing.expect(pguana.currentError().sqlstate == .division_by_zero);
+    try testing.expect(pguana.consumeError(error.PgError, .division_by_zero));
+
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const remaining = (try conn.queryOne(
+        i64,
+        "SELECT count(*)::bigint FROM spi_example WHERE title = 'subtransaction rollback'",
+        .{},
+    )) orelse 0;
+    try testing.expectEqual(@as(i64, 0), remaining);
+
+    try testing.expectEqual(@as(usize, 2), callback_records.items.len);
+    const start = callback_records.items[0];
+    const abort = callback_records.items[1];
+    try testing.expect(start.my_subid.isValid());
+    try testing.expect(start.parent_subid.isValid());
+    try testing.expect(start.my_subid.value != start.parent_subid.value);
+    try expectSubXactEvent(start, "start", start.my_subid, start.parent_subid);
+    try expectSubXactEvent(abort, "abort", start.my_subid, start.parent_subid);
+}
+
+const InnerFailure = struct {
+    pub fn call(_: InnerFailure) !void {
+        return pguana.raise(.raise_exception, "inner callback rollback", .{});
+    }
+};
+
+const OuterWithInner = struct {
+    pub fn call(_: OuterWithInner) !void {
+        pguana.subtransaction(InnerFailure{}) catch |e| {
+            if (!pguana.consumeError(e, .raise_exception)) return e;
+        };
+    }
+};
+
+fn testXactCallbackNested() !void {
+    try watchCallbacks();
+    defer unwatchCallbacks();
+    callback_records.clearRetainingCapacity();
+
+    try pguana.subtransaction(OuterWithInner{});
+
+    try testing.expectEqual(@as(usize, 5), callback_records.items.len);
+    const outer_start = callback_records.items[0];
+    const inner_start = callback_records.items[1];
+    const inner_abort = callback_records.items[2];
+    const outer_pre_commit = callback_records.items[3];
+    const outer_commit = callback_records.items[4];
+    try testing.expect(outer_start.my_subid.isValid());
+    try testing.expect(inner_start.my_subid.isValid());
+    try testing.expect(inner_start.parent_subid.value == outer_start.my_subid.value);
+    try testing.expect(inner_start.my_subid.value != outer_start.my_subid.value);
+    try expectSubXactEvent(
+        outer_start,
+        "start",
+        outer_start.my_subid,
+        outer_start.parent_subid,
+    );
+    try expectSubXactEvent(
+        inner_start,
+        "start",
+        inner_start.my_subid,
+        outer_start.my_subid,
+    );
+    try expectSubXactEvent(
+        inner_abort,
+        "abort",
+        inner_start.my_subid,
+        outer_start.my_subid,
+    );
+    try expectSubXactEvent(
+        outer_pre_commit,
+        "pre_commit",
+        outer_start.my_subid,
+        outer_start.parent_subid,
+    );
+    try expectSubXactEvent(
+        outer_commit,
+        "commit",
+        outer_start.my_subid,
+        outer_start.parent_subid,
+    );
+}
+
+const NoopSubtransaction = struct {
+    pub fn call(_: NoopSubtransaction) !void {}
+};
+
+fn testXactCallbackUnregister() !void {
+    try watchCallbacks();
+    defer unwatchCallbacks();
+    callback_records.clearRetainingCapacity();
+
+    try pguana.subtransaction(NoopSubtransaction{});
+    try testing.expectEqual(@as(usize, 3), callback_records.items.len);
+
+    var other_context: u8 = 0;
+    pguana.unregisterXactCallback(&recordXactCallback, &other_context);
+    pguana.unregisterSubXactCallback(&recordSubXactCallback, &other_context);
+    callback_records.clearRetainingCapacity();
+    try pguana.subtransaction(NoopSubtransaction{});
+    try testing.expectEqual(@as(usize, 3), callback_records.items.len);
+
+    unwatchCallbacks();
+    callback_records.clearRetainingCapacity();
+    try pguana.subtransaction(NoopSubtransaction{});
+    try testing.expectEqual(@as(usize, 0), callback_records.items.len);
 }
 
 fn testStaleRows() !void {

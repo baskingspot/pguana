@@ -1,0 +1,96 @@
+SELECT spi_xact_watch();
+ spi_xact_watch 
+----------------
+ t
+(1 row)
+
+BEGIN;
+SELECT spi_xact_reset();
+ spi_xact_reset 
+----------------
+ t
+(1 row)
+
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+COMMIT;
+SELECT spi_xact_events();
+       spi_xact_events       
+-----------------------------
+ xact:pre_commit,xact:commit
+(1 row)
+
+BEGIN;
+SELECT spi_xact_reset();
+ spi_xact_reset 
+----------------
+ t
+(1 row)
+
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+ROLLBACK;
+SELECT spi_xact_events();
+ spi_xact_events 
+-----------------
+ xact:abort
+(1 row)
+
+BEGIN;
+SELECT spi_xact_reset();
+ spi_xact_reset 
+----------------
+ t
+(1 row)
+
+SAVEPOINT xact_sp;
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+RELEASE SAVEPOINT xact_sp;
+ROLLBACK;
+SELECT spi_xact_events();
+                      spi_xact_events                       
+------------------------------------------------------------
+ subxact:start,subxact:pre_commit,subxact:commit,xact:abort
+(1 row)
+
+BEGIN;
+SELECT spi_xact_reset();
+ spi_xact_reset 
+----------------
+ t
+(1 row)
+
+SAVEPOINT xact_sp;
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+ROLLBACK TO SAVEPOINT xact_sp;
+ROLLBACK;
+SELECT spi_xact_events();
+                          spi_xact_events                           
+--------------------------------------------------------------------
+ subxact:start,subxact:abort,subxact:start,subxact:abort,xact:abort
+(1 row)
+
+SELECT spi_xact_unwatch();
+ spi_xact_unwatch 
+------------------
+ t
+(1 row)
+
