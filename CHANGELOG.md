@@ -12,6 +12,7 @@ All notable changes to pguana are recorded here. The format follows
 ### Added
 
 - Inspect PostgreSQL `DefElem` option lists with `pguana.DefElem`, `pguana.StatementOptions`, `pguana.NameParts`, and `pguana.TypeName`. `DefElem` exposes names, optional SET/ADD/DROP action, location, and checked `string()`, `boolean()`, `typeName()`, and `qualifiedName()` argument accessors with PostgreSQL `defGet*` semantics; `CopyStmt.options()`, `CreateFunctionStmt.options()`, `AlterFunctionStmt.actions()`, `DefineStmt.definition()`, `AlterForeignServerStmt.options()`, and `CreateStmt.options()` return the shared checked view.
+- Resolve schema and relation names with `pguana.QualifiedName`, `pguana.searchPath` and `pguana.RangeVar`. Use `RangeVar.resolve` with a `pguana.LockMode` to lock the relation.
 
 - Inspect utility statements with `args.statement()` and `Query.utility()`. `CopyStmt.endpoint()` distinguishes clients, files and programs. `ExecuteStmt.resolve()` returns an analyzed expression.
 

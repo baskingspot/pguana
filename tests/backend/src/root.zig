@@ -11,6 +11,7 @@ pub const extension = pguana.extension(.{
 });
 
 pub const tests = pguana.tests(.{
+    .setup_sql = "CREATE TABLE pguana_lock_target (id integer);",
     .cases = .{
         pguana.case("function hooks preserve the previous slot", testHookChain, .{}),
         pguana.case("memory contexts match PostgreSQL ownership", testMemoryContext, .{}),
@@ -23,8 +24,41 @@ pub const tests = pguana.tests(.{
         pguana.case("executor hook chains and restores previous", testExecutorChain, .{}),
         pguana.case("executor hook preserves deny and non-throwing paths", testExecutorDeny, .{}),
         pguana.case("executor hook propagates errors", testExecutorErrors, .{}),
+        pguana.case("range vars resolve with a relation lock", testRangeVarLock, .{}),
     },
 });
+
+fn testRangeVarLock() !void {
+    const target: pguana.QualifiedName = .{ .unqualified = "pguana_lock_target" };
+    const range: pguana.RangeVar = try .fromName(target);
+    try testing.expectEqualStrings("pguana_lock_target", range.relationName());
+    try testing.expect(range.schemaName() == null);
+    try testing.expect(range.catalogName() == null);
+    try testing.expectEqualStrings("pguana_lock_target", range.qualifiedName().?.objectName());
+
+    const resolved = (try range.resolve(.access_share, .raise)).?;
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const expected = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pguana_lock_target'::regclass::oid",
+        .{},
+    )).?;
+    try testing.expectEqual(expected.value, resolved.value);
+    const locked = (try conn.queryOne(
+        bool,
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() " ++
+            "AND relation = $1::oid AND mode = 'AccessShareLock' AND granted)",
+        .{try pguana.param(.oid, resolved.value)},
+    )).?;
+    try testing.expect(locked);
+
+    const missing: pguana.QualifiedName = .{ .unqualified = "pguana_missing_relation" };
+    const missing_range: pguana.RangeVar = try .fromName(missing);
+    try testing.expect((try missing_range.resolve(.access_share, .return_null)) == null);
+    try testing.expect(pguana.currentError().sqlstate == null);
+    try testing.expect(!pguana.guard.isPoisoned());
+}
 
 fn testMemoryContext() !void {
     const Context = pguana.MemoryContext;

@@ -33,6 +33,7 @@ pguana is incubating. [Try the extension](#install) or [see why we chose Zig](#w
 - [Triggers](#triggers): `pguana.Trigger`, `TriggerTuple`, and `TriggerResult`.
 - [GUCs](#gucs): typed custom configuration variables, registered in `_PG_init`, and scoped overrides of existing settings.
 - [Roles](#roles): read-only current, session, and authenticated identities, role lookup, membership, and SET ROLE state.
+- [Names and relations](#names-and-relations): namespace and relation lookups, the search path, identifier quoting, and typed `RangeVar` views.
 - [WAL inspection](#wal-inspection): `pguana.wal.Reader`, records, block references, and resource-manager descriptions.
 - [Logical decoding](#logical-decoding): `pguana.logical.outputPlugin`, typed change callbacks, and output writing.
 - [C API and hooks](#c-api-and-hooks): `pguana.c`, `pguana.guard.call`, and hook functions.
@@ -187,6 +188,7 @@ Start with a SQL function, then try an extension that changes what Postgres does
 - [Parser](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig): iterate raw statements and check `UPDATE`/`DELETE` `WHERE` clauses without `pguana.c`.
 - [Hooks](https://github.com/baskingspot/pguana/blob/main/examples/hooks/src/root.zig): reject an `UPDATE` or `DELETE` without a `WHERE` clause.
 - [Executor](https://github.com/baskingspot/pguana/blob/main/examples/executor/src/root.zig): observe relation privileges for reads, inserts, updates, and deletes.
+- [Names](https://github.com/baskingspot/pguana/blob/main/examples/names/src/root.zig): resolve schemas and relations, read the search path, quote identifiers, and inspect `RangeVar` nodes.
 - [Audit log](https://github.com/baskingspot/pguana/blob/main/examples/audit/src/root.zig): record each row change with a trigger and query the history through a table function.
 
 [All examples](https://github.com/baskingspot/pguana/tree/main/examples) include source and tests.
@@ -690,6 +692,26 @@ fn canReport() !bool {
 For an absent role, `findByName` and `findByOid` return null. Use `oidFromName` or `nameFromOid` for SQLSTATE `42704` instead. Name slices expire at the next reset of the current memory context.
 
 `hasRole(member, role, privilege)` checks the same privileges as `pg_has_role`. The [roles example](https://github.com/baskingspot/pguana/tree/main/examples/roles) compares those results against SQL.
+
+# Names and relations
+
+Postgres resolves names with its catalog rules. `pguana.QualifiedName` keeps unqualified and schema-qualified names distinct: `.unqualified` searches `search_path`, while `.qualified` uses the named schema. `findRelation` returns null for an absent relation; `relationOid` raises `undefined_table`:
+
+```zig
+fn relationOid(schema: ?[]const u8, name: []const u8) !?pguana.Oid {
+    const target: pguana.QualifiedName = if (schema) |value|
+        .{ .qualified = .{ .schema = value, .name = name } }
+    else
+        .{ .unqualified = name };
+    return pguana.findRelation(target);
+}
+```
+
+`findNamespace` and `namespaceOid` look up an explicit schema name. Existing schemas require `USAGE`, and `pg_temp` maps to the backend's temporary schema. `findNamespaceName` and `namespaceName` resolve an OID to a schema name. `searchPath(.full)` returns the active path including implicit `pg_catalog` and temporary entries; `searchPath(.explicit)` returns only the configured schemas. The list is valid until the current memory context resets.
+
+`quoteIdentifier` and `QualifiedName.quoted()` use PostgreSQL's own quoting rules and allocate their result in the current memory context. A NUL byte in a name raises `invalid_text_representation`.
+
+`RangeVar` views read raw parse nodes through `node.cast(pguana.RangeVar)` or create one with `RangeVar.fromName`. `find()` and `oid()` resolve without a relation lock; `resolve(lock, missing)` takes a `pguana.LockMode` such as `.access_share` and either raises or returns null for an absent relation. Names from `findNamespaceName`, `namespaceName`, `quoteIdentifier`, and `quoted()` expire when the current memory context resets. A `RangeVar` created by `fromName` and its copied strings live in that context too; a view from a parse node borrows the node.
 
 # WAL inspection
 

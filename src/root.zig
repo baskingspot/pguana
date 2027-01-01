@@ -107,6 +107,23 @@ pub const MemoryContext = palloc.MemoryContext;
 pub const panic = @import("panic.zig").panic;
 pub const role = @import("role.zig");
 pub const RolePrivilege = role.Privilege;
+
+// Names and relations.
+pub const namespace = @import("namespace.zig");
+pub const QualifiedName = namespace.QualifiedName;
+pub const RangeVar = namespace.RangeVar;
+pub const SearchPath = namespace.SearchPath;
+pub const SearchPathScope = namespace.SearchPathScope;
+pub const LockMode = @import("lock.zig").LockMode;
+pub const MissingName = namespace.MissingName;
+pub const findNamespace = namespace.findNamespace;
+pub const namespaceOid = namespace.namespaceOid;
+pub const findNamespaceName = namespace.findNamespaceName;
+pub const namespaceName = namespace.namespaceName;
+pub const searchPath = namespace.searchPath;
+pub const quoteIdentifier = namespace.quoteIdentifier;
+pub const findRelation = namespace.findRelation;
+pub const relationOid = namespace.relationOid;
 pub const txn = @import("txn.zig");
 pub const Snapshot = txn.Snapshot;
 pub const transaction = txn.transaction;
@@ -184,6 +201,7 @@ test {
     _ = @import("parse.zig");
     _ = @import("role.zig");
     _ = @import("oid.zig");
+    _ = @import("namespace.zig");
 
     _ = @import("fmgr.zig");
     _ = @import("executor.zig");

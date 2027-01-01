@@ -31,6 +31,7 @@ pub const NodeTag = enum(u32) {
     string = c.T_String,
     range_table_entry = c.T_RangeTblEntry,
     range_table_permission_info = c.T_RTEPermissionInfo,
+    range_var = c.T_RangeVar,
     list = c.T_List,
     int_list = c.T_IntList,
     oid_list = c.T_OidList,
@@ -735,6 +736,12 @@ pub const SelectStmt = struct {
 
     pub fn hasWhereClause(self: SelectStmt) bool {
         return self.raw.whereClause != null;
+    }
+
+    /// The FROM items as PostgreSQL nodes. Cast entries to `RangeVar` for
+    /// table references.
+    pub fn fromClause(self: SelectStmt) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.fromClause));
     }
 };
 
