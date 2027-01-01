@@ -1003,6 +1003,36 @@ fn ddlTarget(sql: []const u8) !?[]const u8 {
 }
 ```
 
+### Publications
+
+`pguana.CreatePublicationStmt` and `pguana.AlterPublicationStmt` inspect `CREATE PUBLICATION` and `ALTER PUBLICATION` parse trees without resolving names or changing the tree. Both expose `name()`, `options()` as a checked `pguana.StatementOptions`, `targets()` as a `pguana.List(pguana.PublicationObjSpec)` in source order, and `forAllTables()`. `forAllSequences()` reports PostgreSQL 19 `ALL SEQUENCES` and returns false before 19. `AlterPublicationStmt.action()` returns a `pguana.PublicationAction`: `.add`, `.drop`, or `.set`. The options-only `SET (...)` form reports `.set`, although PostgreSQL leaves its raw action at the zero value.
+
+`PublicationObjSpec.kind()` returns a `pguana.PublicationObjectKind`: `.table`, `.schema`, `.current_schema`, or PostgreSQL 19 `.except_table`. `name()` returns the schema name for `.schema` targets, `table()` returns a `PublicationTable` for table and `EXCEPT` targets, and `location()` returns the SQL byte offset. `PublicationTable.relation()` returns the target `RangeVar`; `columns()` returns a `List(PublicationColumn)` whose entries have `name()`; `whereClause()` returns the raw `WHERE` filter as a `pguana.Node` without analyzing it; and `isExcept()` reports PostgreSQL 19 `EXCEPT` membership, always false before 19. In PostgreSQL 19, `FOR ALL TABLES EXCEPT (...)` sets `forAllTables()` and puts the excluded tables in `targets()` as `.except_table` targets. All returned nodes, lists and strings borrow the parse tree until the current memory context resets. The [Parser example](https://github.com/baskingspot/pguana/blob/main/examples/parser/src/root.zig) builds `publication_targets(sql)` on these views.
+
+```zig
+fn publicationTables(sql: []const u8) !void {
+    const statements = try pguana.parse.raw(sql);
+    const raw = statements.get(0) orelse return;
+    const stmt = raw.stmt() orelse return;
+    const create = stmt.cast(pguana.CreatePublicationStmt) orelse return;
+    const options = try create.options();
+    if (try options.find("publish")) |publish| {
+        _ = try publish.string();
+    }
+    var targets = (try create.targets()).iterator();
+    while (targets.next()) |target| {
+        if (target.kind() != .table) continue;
+        const table = target.table() orelse continue;
+        _ = try table.relation();
+        var columns = (try table.columns()).iterator();
+        while (columns.next()) |column| {
+            _ = try column.name();
+        }
+        _ = table.whereClause();
+    }
+}
+```
+
 ## Hooks
 
 Install the common hooks from `_PG_init` with the typed wrappers. Call `args.next()` to forward to the previous hook (or, for `process_utility`, PostgreSQL's `standard_ProcessUtility` when no previous hook exists):

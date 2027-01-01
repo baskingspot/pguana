@@ -47,6 +47,10 @@ pub const extension = pguana.extension(.{
             .args = .{"sql"},
             .volatility = .stable,
         }),
+        .publication_targets = pguana.function(publicationTargets, .{
+            .args = .{"sql"},
+            .volatility = .stable,
+        }),
     },
 });
 
@@ -273,6 +277,69 @@ fn tableColumns(sql: []const u8) !pguana.Table(ColumnRow) {
     return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
 }
 
+const PublicationTargetRow = struct {
+    publication: []const u8,
+    kind: []const u8,
+    relation: ?[]const u8 = null,
+    schema: ?[]const u8 = null,
+    columns: ?[]const u8 = null,
+    has_filter: bool = false,
+    excluded: bool = false,
+};
+
+fn publicationColumns(table: pguana.PublicationTable) !?[]const u8 {
+    const columns = try table.columns();
+    if (columns.isEmpty()) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var iterator = columns.iterator();
+    while (iterator.next()) |column| {
+        if (out.items.len > 0) try out.append(pguana.allocator, ',');
+        try out.appendSlice(pguana.allocator, try column.name());
+    }
+    const value = try out.toOwnedSlice(pguana.allocator);
+    return value;
+}
+
+fn appendPublicationTargets(
+    rows: *std.ArrayList(PublicationTargetRow),
+    publication: []const u8,
+    targets: pguana.List(pguana.PublicationObjSpec),
+) !void {
+    var iterator = targets.iterator();
+    while (iterator.next()) |target| {
+        var row: PublicationTargetRow = .{
+            .publication = publication,
+            .kind = @tagName(target.kind()),
+        };
+        if (target.table()) |table| {
+            const relation = try table.relation();
+            row.relation = try relationText(relation);
+            row.schema = relation.schemaName();
+            row.columns = try publicationColumns(table);
+            row.has_filter = table.whereClause() != null;
+            row.excluded = table.isExcept();
+        } else {
+            row.schema = target.name();
+        }
+        try rows.append(pguana.allocator, row);
+    }
+}
+
+fn publicationTargets(sql: []const u8) !pguana.Table(PublicationTargetRow) {
+    const statements = try pguana.parse.raw(sql);
+    var rows: std.ArrayList(PublicationTargetRow) = .empty;
+    var iterator = statements.iterator();
+    while (iterator.next()) |raw_stmt| {
+        const stmt = raw_stmt.stmt() orelse continue;
+        if (stmt.cast(pguana.CreatePublicationStmt)) |create| {
+            try appendPublicationTargets(&rows, try create.name(), try create.targets());
+        } else if (stmt.cast(pguana.AlterPublicationStmt)) |alter| {
+            try appendPublicationTargets(&rows, try alter.name(), try alter.targets());
+        }
+    }
+    return .fromSlice(try rows.toOwnedSlice(pguana.allocator));
+}
+
 fn functionSupport(sql: []const u8) !?[]const u8 {
     const options = try functionOptions(sql) orelse return null;
     const option = try options.find("support") orelse return null;
@@ -477,6 +544,8 @@ pub const tests = pguana.tests(.{
         pguana.case("inspects ALTER TABLE subcommands", testAlterTable, .{}),
         pguana.case("finds relation targets across table DDL", testDdlTargets, .{}),
         pguana.case("runs the public table DDL helpers", testDdlHelpers, .{}),
+        pguana.case("inspects CREATE PUBLICATION", testCreatePublication, .{}),
+        pguana.case("inspects ALTER PUBLICATION", testAlterPublication, .{}),
     },
 });
 
@@ -484,6 +553,16 @@ fn statement(sql: []const u8) !pguana.Node {
     const parsed = try pguana.parse.raw(sql);
     const raw = parsed.get(0) orelse return error.MissingStatement;
     return raw.stmt() orelse error.MissingStatement;
+}
+
+fn createPublication(sql: []const u8) !pguana.CreatePublicationStmt {
+    const stmt = try statement(sql);
+    return stmt.cast(pguana.CreatePublicationStmt) orelse error.ExpectedCreatePublication;
+}
+
+fn alterPublication(sql: []const u8) !pguana.AlterPublicationStmt {
+    const stmt = try statement(sql);
+    return stmt.cast(pguana.AlterPublicationStmt) orelse error.ExpectedAlterPublication;
 }
 
 fn testUtility() !void {
@@ -1442,6 +1521,76 @@ fn testDdlTargets() !void {
         return error.ExpectedPolicy;
     try expectRelation(try alter_policy.relation(), "app", "events");
     try testing.expect((try statement("SELECT 1")).cast(pguana.CreateStmt) == null);
+}
+
+fn testCreatePublication() !void {
+    const sql = "CREATE PUBLICATION app_pub " ++
+        "FOR TABLE app.events (id, label) WHERE (id > 0), app.other, " ++
+        "TABLES IN SCHEMA analytics, CURRENT_SCHEMA " ++
+        "WITH (publish = 'insert, update', publish_via_partition_root = true)";
+    const create = try createPublication(sql);
+    try testing.expectEqualStrings("app_pub", try create.name());
+    const targets = try create.targets();
+    try testing.expectEqual(@as(usize, 4), targets.len());
+    const events = targets.get(0) orelse return error.MissingTarget;
+    try testing.expect(events.kind() == .table);
+    const events_table = events.table() orelse return error.MissingTable;
+    try expectRelation(try events_table.relation(), "app", "events");
+    const columns = try events_table.columns();
+    try testing.expectEqual(@as(usize, 2), columns.len());
+    try testing.expectEqualStrings("id", try columns.get(0).?.name());
+    try testing.expectEqualStrings("label", try columns.get(1).?.name());
+    try testing.expect(events_table.whereClause() != null);
+    const other = (targets.get(1) orelse return error.MissingTarget).table().?;
+    try expectRelation(try other.relation(), "app", "other");
+    const schema = targets.get(2) orelse return error.MissingTarget;
+    try testing.expectEqualStrings("analytics", schema.name().?);
+    const current = targets.get(3) orelse return error.MissingTarget;
+    try testing.expect(current.kind() == .current_schema);
+    const options = try create.options();
+    try testing.expectEqualStrings("insert, update", try (try options.find("publish")).?.string());
+    try testing.expect(try (try options.find("publish_via_partition_root")).?.boolean());
+    const all = try createPublication("CREATE PUBLICATION every FOR ALL TABLES");
+    try testing.expect(all.forAllTables());
+    if (comptime pguana.pg_version >= 190000) {
+        const pg19 = try createPublication(
+            "CREATE PUBLICATION modern FOR ALL TABLES EXCEPT (TABLE app.audit), ALL SEQUENCES",
+        );
+        try testing.expect(pg19.forAllSequences());
+        const excluded = (try pg19.targets()).get(0) orelse return error.MissingTarget;
+        try testing.expect(excluded.kind() == .except_table);
+        try expectRelation(try excluded.table().?.relation(), "app", "audit");
+        try testing.expect(excluded.table().?.isExcept());
+    }
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const n = (try conn.queryOne(i64, "SELECT count(*) FROM publication_targets($1)", .{sql})).?;
+    try testing.expectEqual(@as(i64, 4), n);
+}
+
+fn testAlterPublication() !void {
+    const add = try alterPublication("ALTER PUBLICATION app_pub ADD TABLE app.events (id)");
+    try testing.expect(add.action() == .add);
+    const target = (try add.targets()).get(0) orelse return error.MissingTarget;
+    try expectRelation(try target.table().?.relation(), "app", "events");
+    const drop = try alterPublication("ALTER PUBLICATION p DROP TABLE t");
+    try testing.expect(drop.action() == .drop);
+    try testing.expect((try alterPublication("ALTER PUBLICATION p SET TABLE t")).action() == .set);
+    const options = try alterPublication("ALTER PUBLICATION p SET (publish = 'truncate')");
+    try testing.expect(options.action() == .set);
+    try testing.expect((try options.targets()).isEmpty());
+    const publish = try (try options.options()).find("publish");
+    try testing.expectEqualStrings("truncate", try publish.?.string());
+    if (comptime pguana.pg_version >= 190000) {
+        const sequences = try alterPublication("ALTER PUBLICATION p SET ALL SEQUENCES");
+        try testing.expect(sequences.forAllSequences());
+        const except = try alterPublication(
+            "ALTER PUBLICATION p SET ALL TABLES EXCEPT (TABLE app.audit)",
+        );
+        try testing.expect(except.forAllTables());
+        const excluded = (try except.targets()).get(0) orelse return error.MissingTarget;
+        try testing.expect(excluded.table().?.isExcept());
+    }
 }
 
 fn testDdlHelpers() !void {

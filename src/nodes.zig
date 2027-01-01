@@ -112,6 +112,8 @@ pub const NodeTag = enum(u32) {
     alter_owner = c.T_AlterOwnerStmt,
     alter_policy = c.T_AlterPolicyStmt,
     alter_publication = c.T_AlterPublicationStmt,
+    publication_table = c.T_PublicationTable,
+    publication_obj_spec = c.T_PublicationObjSpec,
     alter_role_set = c.T_AlterRoleSetStmt,
     alter_role = c.T_AlterRoleStmt,
     alter_seq = c.T_AlterSeqStmt,
@@ -2155,3 +2157,182 @@ fn kindFor(comptime T: type) ListKind {
     }
     @compileError("pguana: unsupported List element type " ++ @typeName(T));
 }
+
+/// A borrowed column name from a publication table's column list.
+pub const PublicationColumn = struct {
+    raw: *c.String,
+    pub const node_tag: NodeTag = .string;
+
+    /// The column name. Borrows the parse tree.
+    pub fn name(self: PublicationColumn) err.Error![]const u8 {
+        return requiredText(self.raw.sval, "PostgreSQL publication column has no name");
+    }
+};
+
+/// The kind of a publication target in a raw parse tree. Non-exhaustive so a
+/// kind added by a later server still decodes.
+pub const PublicationObjectKind = enum(u32) {
+    table = c.PUBLICATIONOBJ_TABLE,
+    schema = c.PUBLICATIONOBJ_TABLES_IN_SCHEMA,
+    current_schema = c.PUBLICATIONOBJ_TABLES_IN_CUR_SCHEMA,
+    continuation = c.PUBLICATIONOBJ_CONTINUATION,
+    except_table = if (c.PG_VERSION_NUM >= 190000)
+        c.PUBLICATIONOBJ_EXCEPT_TABLE
+    else
+        std.math.maxInt(u32),
+    _,
+};
+
+/// A borrowed publication table target. The relation, columns and filter are
+/// read from the parse tree; nothing is resolved or analyzed.
+pub const PublicationTable = struct {
+    raw: *c.PublicationTable,
+    pub const node_tag: NodeTag = .publication_table;
+
+    /// The target relation. Borrows the node.
+    pub fn relation(self: PublicationTable) err.Error!RangeVar {
+        return castNode(RangeVar, self.raw.relation) orelse err.raise(
+            .internal_error,
+            "PostgreSQL publication table has no relation",
+            .{},
+        );
+    }
+
+    /// The column list in source order. An empty list publishes every column.
+    /// Borrows the parse tree.
+    pub fn columns(self: PublicationTable) err.Error!List(PublicationColumn) {
+        return List(PublicationColumn).init(@ptrCast(self.raw.columns));
+    }
+
+    /// The raw `WHERE` filter expression, not analyzed or copied. Borrows the
+    /// parse tree.
+    pub fn whereClause(self: PublicationTable) ?Node {
+        return Node.fromC(self.raw.whereClause);
+    }
+
+    /// True when this table is excluded by a PostgreSQL 19 `EXCEPT` clause.
+    /// Always false before PostgreSQL 19.
+    pub fn isExcept(self: PublicationTable) bool {
+        if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.except;
+        return false;
+    }
+};
+
+/// A borrowed publication target from a `FOR` or `ADD`/`DROP`/`SET` list.
+pub const PublicationObjSpec = struct {
+    raw: *c.PublicationObjSpec,
+    pub const node_tag: NodeTag = .publication_obj_spec;
+
+    /// The decoded target kind. PostgreSQL resolves continuation entries
+    /// before it returns the parse tree.
+    pub fn kind(self: PublicationObjSpec) PublicationObjectKind {
+        return @fromBackingInt(self.raw.pubobjtype);
+    }
+
+    /// The schema name for a `.schema` target, or null for other kinds.
+    /// Borrows the parse tree.
+    pub fn name(self: PublicationObjSpec) ?[]const u8 {
+        if (self.kind() != .schema) return null;
+        return spanText(self.raw.name);
+    }
+
+    /// The table target for `.table` or `.except_table`, or null for schema
+    /// targets. Borrows the parse tree.
+    pub fn table(self: PublicationObjSpec) ?PublicationTable {
+        return castNode(PublicationTable, self.raw.pubtable);
+    }
+
+    /// Byte offset of the target in the SQL string, or -1 when unknown.
+    pub fn location(self: PublicationObjSpec) i32 {
+        return self.raw.location;
+    }
+};
+
+/// The typed action of an `ALTER PUBLICATION` statement. Non-exhaustive so a
+/// future server action still decodes.
+pub const PublicationAction = enum(u32) {
+    add = c.AP_AddObjects,
+    drop = c.AP_DropObjects,
+    set = c.AP_SetObjects,
+    _,
+};
+
+/// A raw `CREATE PUBLICATION` statement. Targets and options borrow the parse
+/// tree; no catalog lookup or parse analysis runs.
+pub const CreatePublicationStmt = struct {
+    raw: *c.CreatePublicationStmt,
+    pub const node_tag: NodeTag = .create_publication;
+
+    /// The publication name. Borrows the parse tree.
+    pub fn name(self: CreatePublicationStmt) err.Error![]const u8 {
+        return requiredText(self.raw.pubname, "PostgreSQL CREATE PUBLICATION has no name");
+    }
+
+    /// The `WITH` options, checked as `DefElem` nodes. An empty list means no
+    /// options were written.
+    pub fn options(self: CreatePublicationStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+
+    /// The publication targets in source order. PostgreSQL 19 `EXCEPT` tables
+    /// appear as `.except_table` targets. Borrows the parse tree.
+    pub fn targets(self: CreatePublicationStmt) err.Error!List(PublicationObjSpec) {
+        return List(PublicationObjSpec).init(@ptrCast(self.raw.pubobjects));
+    }
+
+    /// True for `FOR ALL TABLES`.
+    pub fn forAllTables(self: CreatePublicationStmt) bool {
+        return self.raw.for_all_tables;
+    }
+
+    /// True for `FOR ALL SEQUENCES`, added by PostgreSQL 19. Always false
+    /// before PostgreSQL 19.
+    pub fn forAllSequences(self: CreatePublicationStmt) bool {
+        if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
+        return false;
+    }
+};
+
+/// A raw `ALTER PUBLICATION` statement. Targets and options borrow the parse
+/// tree; no catalog lookup or parse analysis runs.
+pub const AlterPublicationStmt = struct {
+    raw: *c.AlterPublicationStmt,
+    pub const node_tag: NodeTag = .alter_publication;
+
+    /// The publication name. Borrows the parse tree.
+    pub fn name(self: AlterPublicationStmt) err.Error![]const u8 {
+        return requiredText(self.raw.pubname, "PostgreSQL ALTER PUBLICATION has no name");
+    }
+
+    /// The `SET` options, checked as `DefElem` nodes. Empty for `ADD`, `DROP`
+    /// and object-list `SET` statements.
+    pub fn options(self: AlterPublicationStmt) err.Error!StatementOptions {
+        return StatementOptions.init(@ptrCast(self.raw.options));
+    }
+
+    /// The target list for `ADD`, `DROP` and object-list `SET`. Empty for
+    /// options-only `SET` statements. Borrows the parse tree.
+    pub fn targets(self: AlterPublicationStmt) err.Error!List(PublicationObjSpec) {
+        return List(PublicationObjSpec).init(@ptrCast(self.raw.pubobjects));
+    }
+
+    /// The `ADD`, `DROP` or `SET` action. `ALTER PUBLICATION ... SET (options)`
+    /// reports `.set`; PostgreSQL leaves the raw action at its zero value for
+    /// that form.
+    pub fn action(self: AlterPublicationStmt) PublicationAction {
+        if (self.raw.options != null) return .set;
+        return @fromBackingInt(self.raw.action);
+    }
+
+    /// True for `ADD`/`DROP`/`SET` with `ALL TABLES`, or a `SET` of all tables.
+    pub fn forAllTables(self: AlterPublicationStmt) bool {
+        return self.raw.for_all_tables;
+    }
+
+    /// True for `SET ALL SEQUENCES`, added by PostgreSQL 19. Always false
+    /// before PostgreSQL 19.
+    pub fn forAllSequences(self: AlterPublicationStmt) bool {
+        if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
+        return false;
+    }
+};
