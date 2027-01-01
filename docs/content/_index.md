@@ -758,6 +758,10 @@ fn relationOid(schema: ?[]const u8, name: []const u8) !?pguana.Oid {
 
 `RangeVar` views read raw parse nodes through `node.cast(pguana.RangeVar)` or create one with `RangeVar.fromName`. `find()` and `oid()` resolve without a relation lock; `resolve(lock, missing)` takes a `pguana.LockMode` such as `.access_share` and either raises or returns null for an absent relation. Names from `findNamespaceName`, `namespaceName`, `quoteIdentifier`, and `quoted()` expire when the current memory context resets. A `RangeVar` created by `fromName` and its copied strings live in that context too; a view from a parse node borrows the node.
 
+`try pguana.NameParts.parse(text)` uses Postgres identifier rules. For example, `App."With.Dot"` has two parts: `app` and `With.Dot`. `parts.qualifiedName()` borrows a `QualifiedName` from one or two parts. It returns null for a longer name instead of silently dropping a catalog qualifier.
+
+`pguana.findTextSearchConfig`, `pguana.findTextSearchDictionary` and `pguana.findCollation` accept a `QualifiedName`. Each returns an optional `Oid`. A missing name returns null. Other Postgres errors propagate.
+
 `findFunction(name, arg_types)` resolves an exact function signature from a `pguana.QualifiedName` and a slice of `pguana.TypeOid` values through PostgreSQL's `LookupFuncName`. `findFunction` returns null when no function matches, while `functionOid` raises `undefined_function`; a missing explicit schema raises `invalid_schema_name` from `functionOid` and returns null from `findFunction`. Argument types must match in order, with no default-argument or variadic expansion, and procedures are ignored. Temporary name nodes live in the current memory context.
 
 ```zig

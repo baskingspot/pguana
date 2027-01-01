@@ -319,17 +319,37 @@ fn lookupFunction(
     });
 }
 
+/// Find a text search configuration by name, or null if absent.
+pub fn findTextSearchConfig(name: QualifiedName) err.Error!?Oid {
+    return findNamed(c.get_ts_config_oid, name);
+}
+
+/// Find a text search dictionary by name, or null if absent.
+pub fn findTextSearchDictionary(name: QualifiedName) err.Error!?Oid {
+    return findNamed(c.get_ts_dict_oid, name);
+}
+
+/// Find a collation for the database encoding, or null if absent.
+pub fn findCollation(name: QualifiedName) err.Error!?Oid {
+    return findNamed(c.get_collation_oid, name);
+}
+
+fn findNamed(comptime lookup: anytype, name: QualifiedName) err.Error!?Oid {
+    const names = try nameList(name);
+    return oidFromRaw(try guard.call(lookup, .{ names, true }));
+}
+
 fn nameList(name: QualifiedName) err.Error!*c.List {
     var list: ?*c.List = null;
     switch (name) {
-        .unqualified => |value| try appendNamePart(&list, value, "function name"),
+        .unqualified => |value| try appendNamePart(&list, value, "object name"),
         .qualified => |value| {
             try appendNamePart(&list, value.schema, "schema name");
-            try appendNamePart(&list, value.name, "function name");
+            try appendNamePart(&list, value.name, "object name");
         },
     }
     if (list == null) {
-        return err.raise(.internal_error, "PostgreSQL returned no function name list", .{});
+        return err.raise(.internal_error, "PostgreSQL returned no object name list", .{});
     }
     return list.?;
 }

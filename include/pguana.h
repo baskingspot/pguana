@@ -60,6 +60,7 @@
 #include "utils/acl.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/regproc.h"
 #include "utils/datum.h"
 #include "utils/elog.h"
 #include "utils/guc.h"

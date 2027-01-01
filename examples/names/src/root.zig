@@ -144,6 +144,10 @@ pub const tests = pguana.tests(.{
     .setup = setup,
     .cases = .{
         pguana.case("search path matches current_schemas", testSearchPath, .{}),
+        pguana.case("parses names and resolves text objects", testTextNames, .{}),
+        pguana.case("rejects malformed identifiers", testBadName, .{
+            .expect_error = .{ .sqlstate = .invalid_name },
+        }),
         pguana.case("looks up schemas and optional missing names", testNamespaceLookup, .{}),
         pguana.case("maps the pg_temp alias to the temp namespace", testTempNamespace, .{}),
         pguana.case("resolves unqualified and qualified relations", testRelationResolution, .{}),
@@ -551,4 +555,31 @@ fn testMissingSchemaRelation() !void {
 
 fn testNulName() !void {
     _ = try pguana.findNamespace("names\x00alpha");
+}
+
+fn testBadName() !void {
+    _ = try pguana.NameParts.parse("app..label");
+}
+
+fn testTextNames() !void {
+    const parsed: pguana.NameParts = try .parse("App.\"With.Dot\"");
+    const quoted = parsed.qualifiedName().?;
+    try testing.expectEqualStrings("app", quoted.schemaName().?);
+    try testing.expectEqualStrings("With.Dot", quoted.objectName());
+    const catalog: pguana.NameParts = try .parse("db.app.label");
+    try testing.expect(catalog.qualifiedName() == null);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const simple = (try pguana.NameParts.parse("pg_catalog.simple")).qualifiedName().?;
+    const collation = (try pguana.NameParts.parse("\"C\"")).qualifiedName().?;
+    const config_oid = try conn.queryOne(pguana.Oid, "SELECT 'simple'::regconfig::oid", .{});
+    const dict_oid = try conn.queryOne(pguana.Oid, "SELECT 'simple'::regdictionary::oid", .{});
+    const coll_oid = try conn.queryOne(pguana.Oid, "SELECT '\"C\"'::regcollation::oid", .{});
+    try testing.expectEqual(config_oid.?, (try pguana.findTextSearchConfig(simple)).?);
+    try testing.expectEqual(dict_oid.?, (try pguana.findTextSearchDictionary(simple)).?);
+    try testing.expectEqual(coll_oid.?, (try pguana.findCollation(collation)).?);
+    const absent: pguana.QualifiedName = .{ .unqualified = "pguana_missing_name" };
+    try testing.expect(try pguana.findTextSearchConfig(absent) == null);
+    try testing.expect(try pguana.findTextSearchDictionary(absent) == null);
+    try testing.expect(try pguana.findCollation(absent) == null);
 }

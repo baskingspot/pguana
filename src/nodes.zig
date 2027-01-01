@@ -12,6 +12,7 @@ const guard = @import("guard.zig");
 const LockMode = @import("lock.zig").LockMode;
 const namespace = @import("namespace.zig");
 const RangeVar = namespace.RangeVar;
+const palloc = @import("palloc.zig");
 const shim = @import("shim.zig");
 const types = @import("types.zig");
 
@@ -628,6 +629,28 @@ pub const NameParts = struct {
         single: Part,
     };
     source: Source,
+
+    /// Split a dotted SQL name with PostgreSQL's quoting and case rules.
+    /// The result lives in the current memory context.
+    pub fn parse(text: []const u8) err.Error!NameParts {
+        if (std.mem.findScalar(u8, text, 0) != null) {
+            return err.raise(.invalid_text_representation, "name contains a NUL byte", .{});
+        }
+        const allocator = palloc.allocator;
+        const z = try allocator.dupeSentinel(u8, text, 0);
+        defer allocator.free(z);
+        const parts = try guard.call(c.stringToQualifiedNameList, .{ z.ptr, null });
+        return init(parts);
+    }
+
+    /// Borrow a one- or two-part name. Never discard a catalog qualifier.
+    pub fn qualifiedName(self: NameParts) ?namespace.QualifiedName {
+        return switch (self.len()) {
+            1 => .{ .unqualified = self.get(0).? },
+            2 => .{ .qualified = .{ .schema = self.get(0).?, .name = self.get(1).? } },
+            else => null,
+        };
+    }
 
     fn init(raw: ?*c.List) err.Error!NameParts {
         return initList(raw, 0);
