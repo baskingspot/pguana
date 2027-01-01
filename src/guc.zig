@@ -451,6 +451,8 @@ pub const Scope = struct {
     }
 
     /// Override an existing PostgreSQL setting for the rest of this scope.
+    /// Apply overrides before ordinary SQL changes to the same setting at
+    /// this level. Start a nested scope for an override after SQL.
     ///
     /// `T` is `bool`, `i32`, `f64`, or `[]const u8`. Numeric values use the
     /// setting's base unit, as with `get`. String values are copied during the
@@ -458,39 +460,49 @@ pub const Scope = struct {
     /// raise PostgreSQL's errors, with the same SQLSTATE a `SET` command
     /// would report.
     pub fn set(self: *Scope, comptime T: type, name: []const u8, value: T) err.Error!void {
+        if (!try self.apply(T, name, value, .required)) {
+            return err.raiseFmt(
+                .invalid_parameter_value,
+                "parameter \"{s}\" was not applied",
+                .{name},
+            );
+        }
+    }
+
+    /// Request an optional tuning change with PostgreSQL's USERSET context
+    /// and WARNING level. False means the value was not applied. An ERROR
+    /// from a hook, or cancellation, still propagates. Never use this for
+    /// settings that correctness depends on.
+    pub fn trySet(self: *Scope, comptime T: type, name: []const u8, value: T) err.Error!bool {
+        return self.apply(T, name, value, .optional);
+    }
+
+    const Policy = enum { required, optional };
+
+    fn apply(
+        self: *Scope,
+        comptime T: type,
+        name: []const u8,
+        value: T,
+        comptime policy: Policy,
+    ) err.Error!bool {
         if (self.level == 0) {
             return err.raise(.object_not_in_prerequisite_state, "GUC scope has ended", .{});
         }
-        return switch (T) {
-            bool => setRaw(name, if (value) "on" else "off"),
-            i32 => setIntValue(name, value),
-            f64 => setRealValue(name, value),
-            []const u8 => setRaw(name, value),
-            else => @compileError(
-                "pguana.GucScope.set supports bool, i32, f64, or []const u8, got " ++
-                    @typeName(T),
-            ),
+        var buf: [z_stack_len]u8 = undefined;
+        const text: []const u8 = switch (T) {
+            bool => if (value) "on" else "off",
+            i32, f64 => mem.printSentinel(&buf, "{d}", .{value}, 0) catch {
+                return err.raise(.invalid_parameter_value, "setting value is too long", .{});
+            },
+            []const u8 => value,
+            else => @compileError("GucScope supports bool, i32, f64, or []const u8"),
         };
+        return setRaw(name, text, policy);
     }
 };
 
-fn setIntValue(name: []const u8, value: i32) err.Error!void {
-    var buf: [z_stack_len]u8 = undefined;
-    const text = mem.printSentinel(&buf, "{d}", .{value}, 0) catch {
-        return err.raise(.invalid_parameter_value, "integer setting value is too long", .{});
-    };
-    return setRaw(name, text);
-}
-
-fn setRealValue(name: []const u8, value: f64) err.Error!void {
-    var buf: [z_stack_len]u8 = undefined;
-    const text = mem.printSentinel(&buf, "{d}", .{value}, 0) catch {
-        return err.raise(.invalid_parameter_value, "real setting value is too long", .{});
-    };
-    return setRaw(name, text);
-}
-
-fn setRaw(name: []const u8, value: []const u8) err.Error!void {
+fn setRaw(name: []const u8, value: []const u8, comptime policy: Scope.Policy) err.Error!bool {
     var name_buf: [z_stack_len]u8 = undefined;
     var value_buf: [z_stack_len]u8 = undefined;
     const name_z = try settingZ(name, &name_buf, "setting name");
@@ -498,7 +510,7 @@ fn setRaw(name: []const u8, value: []const u8) err.Error!void {
     const value_z = try settingZ(value, &value_buf, "setting value");
     defer releaseSettingZ(value, value_z);
 
-    const elevated = try guard.call(c.superuser, .{});
+    const elevated = policy == .required and try guard.call(c.superuser, .{});
     const context: c.GucContext = if (elevated) c.PGC_SUSET else c.PGC_USERSET;
     const source: c.GucSource = @intCast(c.PGC_S_SESSION);
     const action: c.GucAction = @intCast(c.GUC_ACTION_SAVE);
@@ -509,16 +521,10 @@ fn setRaw(name: []const u8, value: []const u8) err.Error!void {
         source,
         action,
         true,
-        0,
+        if (policy == .optional) c.WARNING else 0,
         false,
     });
-    if (result != 1) {
-        return err.raiseFmt(
-            .invalid_parameter_value,
-            "parameter \"{s}\" was not applied",
-            .{name},
-        );
-    }
+    return result == 1;
 }
 
 test "boolean GUC defaults to the declared value" {

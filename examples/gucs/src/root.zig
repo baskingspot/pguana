@@ -127,6 +127,8 @@ pub const tests = pguana.tests(.{
         pguana.case("reads typed existing settings", testReadSettings, .{}),
         pguana.case("nested work_mem scopes restore", testWorkMemScopes, .{}),
         pguana.case("finish preserves SQL changes but restores overrides", testFinish, .{}),
+        pguana.case("optional tuning can be declined", testOptionalTuning, .{}),
+        pguana.case("ordinary SET replaces a saved override", testSetAfterSave, .{}),
         pguana.case("superuser scope matches SET", testSuperuser, .{}),
         pguana.case("scoped search_path resolves and restores", testSearchPathScopes, .{}),
         pguana.case("scope restores on unexpected error", testUnexpectedErrorRestores, .{}),
@@ -370,4 +372,30 @@ fn testFinish() !void {
     try inner.finish();
     try testing.expectEqual(before, try pguana.guc.get(bool, "enable_sort"));
     try testing.expectEqual(42000, try pguana.guc.get(i32, "statement_timeout"));
+}
+
+fn testOptionalTuning() !void {
+    const before = try pguana.guc.get(i32, "work_mem");
+    var scope: pguana.GucScope = .init();
+    defer scope.end();
+    try testing.expect(!try scope.trySet(i32, "work_mem", -1));
+    try testing.expectEqual(before, try pguana.guc.get(i32, "work_mem"));
+    try testing.expect(try scope.trySet(i32, "work_mem", 8192));
+    try testing.expectEqual(8192, try pguana.guc.get(i32, "work_mem"));
+    scope.end();
+    try testing.expectEqual(before, try pguana.guc.get(i32, "work_mem"));
+}
+
+fn testSetAfterSave() !void {
+    var outer: pguana.GucScope = .init();
+    defer outer.end();
+    try outer.set(i32, "work_mem", 4096);
+    var inner: pguana.GucScope = .init();
+    defer inner.end();
+    try inner.set(i32, "work_mem", 8192);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("SET work_mem = '12MB'", .{});
+    try inner.finish();
+    try testing.expectEqual(12288, try pguana.guc.get(i32, "work_mem"));
 }
