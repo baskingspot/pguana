@@ -21,6 +21,7 @@
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/tuplestore.h"
+#include "utils/guc_tables.h"
 #include "access/genam.h"
 #include "access/rmgr.h"
 #include "access/table.h"
@@ -77,6 +78,7 @@ bool pguana_walk_tree(Node *node, pguana_visit_fn visit, void *ctx) {
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <time.h>
 #include "mb/pg_wchar.h"
 #include <string.h>
@@ -539,17 +541,21 @@ static void pguana_slot_store(int code, const char *message, const char *detail,
 
 /* sqlstate is the five ASCII bytes packed big-endian, the tag of
  * pg.sqlstate.SqlState. */
-void pguana_slot_setn(uint64_t sqlstate, const char *message, int message_len, const char *detail,
-                      int detail_len, const char *hint, int hint_len) {
-    pguana_free_saved_error();
+static int pguana_sqlstate_code(uint64_t sqlstate) {
     char bytes[5];
     bytes[0] = (char)(uint8_t)(sqlstate >> 32u);
     bytes[1] = (char)(uint8_t)(sqlstate >> 24u);
     bytes[2] = (char)(uint8_t)(sqlstate >> 16u);
     bytes[3] = (char)(uint8_t)(sqlstate >> 8u);
     bytes[4] = (char)(uint8_t)sqlstate;
-    int code = MAKE_SQLSTATE(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
-    pguana_slot_store_n(code, message, message_len, detail, detail_len, hint, hint_len);
+    return MAKE_SQLSTATE(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]);
+}
+
+void pguana_slot_setn(uint64_t sqlstate, const char *message, int message_len, const char *detail,
+                      int detail_len, const char *hint, int hint_len) {
+    pguana_free_saved_error();
+    pguana_slot_store_n(pguana_sqlstate_code(sqlstate), message, message_len, detail, detail_len,
+                        hint, hint_len);
 }
 
 void pguana_slot_set(uint64_t sqlstate, const char *message, const char *detail, const char *hint) {
@@ -1229,4 +1235,66 @@ uint32 pguana_xid_get(Datum d) {
 
 Datum pguana_xid_make(uint32 value) {
     return TransactionIdGetDatum((TransactionId)value);
+}
+
+/* --- existing string GUC check hooks ----------------------------------- */
+
+#if PG_VERSION_NUM >= 190000
+static struct config_string *pguana_guc_string_record(void *record) {
+    return &((struct config_generic *)record)->_string;
+}
+#else
+static struct config_string *pguana_guc_string_record(void *record) {
+    return (struct config_string *)record;
+}
+#endif
+
+/* 0 = unknown, 1 = not a string GUC, 2 = custom placeholder, 3 = string GUC. */
+int pguana_guc_string_lookup(const char *name, void **record) {
+    struct config_generic *gen = find_option(name, false, true, 0);
+    if (gen == NULL) return 0;
+    if (gen->vartype != PGC_STRING) return 1;
+    if (((unsigned int)gen->flags & (unsigned int)GUC_CUSTOM_PLACEHOLDER) != 0) return 2;
+    *record = gen;
+    return 3;
+}
+
+GucStringCheckHook pguana_guc_string_get_check_hook(void *record) {
+    return pguana_guc_string_record(record)->check_hook;
+}
+
+void pguana_guc_string_set_check_hook(void *record, GucStringCheckHook hook) {
+    pguana_guc_string_record(record)->check_hook = hook;
+}
+
+char *pguana_guc_dup_string(const char *data, size_t len) {
+    if (len == (size_t)-1) return NULL;
+    char *copy = (char *)guc_malloc(LOG, len + 1);
+    if (copy == NULL) return NULL;
+    if (len > 0) memcpy(copy, data, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+void pguana_guc_free(void *ptr) {
+    guc_free(ptr);
+}
+
+static int pguana_guc_text_len(size_t len) {
+    return len > (size_t)INT_MAX ? INT_MAX : (int)len;
+}
+
+static char *pguana_guc_copy_text(const char *data, size_t len) {
+    if (data == NULL) return NULL;
+    pre_format_elog_string(errno, TEXTDOMAIN);
+    return format_elog_string("%.*s", pguana_guc_text_len(len), data);
+}
+
+void pguana_guc_check_diagnostic(uint64_t sqlstate, const char *message, size_t message_len,
+                                 const char *detail, size_t detail_len, const char *hint,
+                                 size_t hint_len) {
+    GUC_check_errcode(pguana_sqlstate_code(sqlstate));
+    GUC_check_errmsg_string = pguana_guc_copy_text(message, message_len);
+    GUC_check_errdetail_string = pguana_guc_copy_text(detail, detail_len);
+    GUC_check_errhint_string = pguana_guc_copy_text(hint, hint_len);
 }

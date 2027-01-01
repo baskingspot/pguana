@@ -182,6 +182,23 @@ pub extern fn pguana_boundary_leave(clear_own: bool) void;
 pub extern fn pguana_now_ns() i64;
 
 pub extern fn pguana_log(level: c_int, msg: [*:0]const u8) void;
+pub extern fn pguana_guc_string_lookup(name: [*:0]const u8, record: *?*anyopaque) c_int;
+pub extern fn pguana_guc_string_get_check_hook(record: *anyopaque) c.GucStringCheckHook;
+pub extern fn pguana_guc_string_set_check_hook(
+    record: *anyopaque,
+    hook: c.GucStringCheckHook,
+) void;
+pub extern fn pguana_guc_dup_string(data: [*]const u8, len: usize) ?[*:0]u8;
+pub extern fn pguana_guc_free(ptr: ?*anyopaque) void;
+pub extern fn pguana_guc_check_diagnostic(
+    sqlstate: u64,
+    message: ?[*]const u8,
+    message_len: usize,
+    detail: ?[*]const u8,
+    detail_len: usize,
+    hint: ?[*]const u8,
+    hint_len: usize,
+) void;
 
 pub extern fn pguana_walk_tree(
     node: *c.Node,

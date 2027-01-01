@@ -687,7 +687,7 @@ fn currentMode() Mode {
 }
 ```
 
-`boolean`, `integer`, `real`, `string`, and `enumType` share `.name`, `.short`, `.long` (default empty), `.context` (default `.userset`; also `.internal`, `.postmaster`, `.sighup`, `.su_backend`, `.backend`, `.suset`), and `.flags` (raw PostgreSQL `GUC_*` bits, default `0`). `integer` and `real` require `.min` and `.max`; `string` defaults to empty and returns a borrowed slice from `get()`; `enumType` uses the enum tag names as the SQL setting values. Names follow PostgreSQL syntax: a segment that is a keyword such as `limit` or `verbose` needs quoting in `SET` (`SET myext."limit" = 10`). The typed declarations do not support custom check, assign or show hooks.
+`boolean`, `integer`, `real`, `string`, and `enumType` share `.name`, `.short`, `.long` (default empty), `.context` (default `.userset`; also `.internal`, `.postmaster`, `.sighup`, `.su_backend`, `.backend`, `.suset`), and `.flags` (raw PostgreSQL `GUC_*` bits, default `0`). `integer` and `real` require `.min` and `.max`; `string` defaults to empty and returns a borrowed slice from `get()`; `enumType` uses the enum tag names as the SQL setting values. Names follow PostgreSQL syntax: a segment that is a keyword such as `limit` or `verbose` needs quoting in `SET` (`SET myext."limit" = 10`). The custom declarations do not support check, assign, or show hooks; use `guc.checkString` for an existing string setting.
 
 `examples/gucs` declares one of each kind. Its tests check the SQL function result before and after `SET`. `SHOW` alone only proves that Postgres stored the value.
 
@@ -720,6 +720,44 @@ If a callback must preserve ordinary SQL changes, call `try scope.finish()` on s
 For optional tuning, `try scope.trySet(i32, "work_mem", 8192)` returns false if Postgres declines the change. It requests `USERSET` with `WARNING` severity. An `ERROR` from a hook still propagates. Use `set` for required changes.
 
 Postgres checks privileges as it does for `SET`. It accepts unknown dotted names as custom placeholders. See [examples/gucs](https://github.com/baskingspot/pguana/tree/main/examples/gucs) for nested scopes and rollback.
+
+## Check an existing string setting
+
+Declare a typed check hook for an existing PostgreSQL string GUC with `pguana.guc.checkString(name, handler)`, and call `install()` from `.init` or `_PG_init`:
+
+```zig
+const app_name_check = pguana.guc.checkString("application_name", checkApplicationName);
+
+fn checkApplicationName(
+    value: ?[]const u8,
+    source: pguana.GucSource,
+) pguana.GucCheckResult {
+    _ = source;
+    const text = value orelse return .accept;
+    if (text.len == 0) return .accept;
+    if (!std.mem.startsWith(u8, text, "pguana-")) return .{ .reject = .{
+        .message = "application_name must start with \"pguana-\"",
+        .hint = "SET application_name = 'pguana-demo'",
+    } };
+    return .accept;
+}
+
+fn installHooks() !void {
+    try app_name_check.install();
+}
+```
+
+`install()` adds the hook for the backend session. It rejects unknown names, non-string settings and placeholders. It does not check the current value. The proposed value can be null. `source.isInteractive()` distinguishes interactive changes from sources such as configuration files.
+
+The handler runs once per proposal. It can run outside a transaction. It must not raise a Postgres error. A successful check does not guarantee an assignment.
+
+- `.accept` passes the proposal to the previous hook.
+- `.replace` passes a copy of the replacement instead. A NUL byte or an allocation failure rejects the proposal.
+- `.reject` skips the previous hook. Supply a message, detail, hint or SQLSTATE as needed. The default code is `.invalid_parameter_value`.
+
+Return slices that outlive the handler, such as literals or a slice of the input. Never return a slice of a local buffer.
+
+The previous hook can still reject or change the value. Its diagnostics pass through unchanged. For example, Postgres can expand a control character in `application_name` after your length check. See [examples/gucs](https://github.com/baskingspot/pguana/tree/main/examples/gucs).
 
 # Roles
 

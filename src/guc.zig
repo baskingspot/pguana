@@ -14,6 +14,7 @@ const cstrings = @import("cstr.zig");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const palloc = @import("palloc.zig");
+const shim = @import("shim.zig");
 
 /// The GUC context, matching PostgreSQL's `GucContext`.
 pub const Context = enum(c.GucContext) {
@@ -341,6 +342,202 @@ pub fn enumType(comptime T: type, comptime options: EnumOptions(T)) type {
     };
 }
 
+/// The source of a proposed GUC value, matching PostgreSQL's `GucSource`.
+/// Check hooks can run for non-interactive sources, including outside a
+/// transaction.
+pub const Source = enum(c.GucSource) {
+    default = c.PGC_S_DEFAULT,
+    dynamic_default = c.PGC_S_DYNAMIC_DEFAULT,
+    env_var = c.PGC_S_ENV_VAR,
+    file = c.PGC_S_FILE,
+    argv = c.PGC_S_ARGV,
+    global = c.PGC_S_GLOBAL,
+    database = c.PGC_S_DATABASE,
+    user = c.PGC_S_USER,
+    database_user = c.PGC_S_DATABASE_USER,
+    client = c.PGC_S_CLIENT,
+    override = c.PGC_S_OVERRIDE,
+    interactive = c.PGC_S_INTERACTIVE,
+    @"test" = c.PGC_S_TEST,
+    session = c.PGC_S_SESSION,
+    _,
+
+    /// True when the source is interactive (`PGC_S_INTERACTIVE` or later),
+    /// matching PostgreSQL's check-hook guidance.
+    pub fn isInteractive(self: Source) bool {
+        return @backingInt(self) >= @backingInt(Source.interactive);
+    }
+};
+
+/// Diagnostics for a rejected string GUC value. PostgreSQL fills omitted
+/// fields with its generic invalid-value message.
+// ast-grep-ignore: public-struct-field-default -- rejection bag for pguana.guc.checkString
+pub const Rejection = struct {
+    code: err.SqlState = .invalid_parameter_value,
+    message: ?[]const u8 = null,
+    detail: ?[]const u8 = null,
+    hint: ?[]const u8 = null,
+};
+
+/// The result of a typed string GUC check handler.
+pub const CheckResult = union(enum) {
+    /// Accept the value as is.
+    accept,
+    /// Replace the value with a normalized value. The wrapper copies it into
+    /// GUC-managed storage before freeing the previous value.
+    replace: []const u8,
+    /// Reject the value with PostgreSQL check-hook diagnostics.
+    reject: Rejection,
+};
+
+// ziglint-ignore: Z005 -- the public API name is pguana.guc.checkString
+/// Declare a check hook for an existing PostgreSQL string GUC.
+///
+/// Call `install()` from `_PG_init` or the manifest `.init` function. The
+/// wrapper captures and chains to the check hook that was installed before it.
+/// `handler` has signature `fn (?[]const u8, Source) CheckResult` and runs once
+/// on the proposed value before the previous hook.
+///
+/// A `.reject` result returns false immediately with its diagnostics and does
+/// not run the previous hook. `.accept` and `.replace` call the previous hook
+/// exactly once with the resulting value and return its result; its diagnostics
+/// and `extra` pointer pass through untouched. A `.replace` copies the
+/// replacement into GUC-managed storage with `guc_malloc` before freeing the
+/// old value with `guc_free`, and only after that allocation succeeds. A NUL
+/// byte in a replacement is rejected.
+///
+/// Validation covers the proposed value, not values the previous hook
+/// normalizes afterward. Never return a slice of a local buffer.
+///
+/// A null value is possible for a string GUC whose boot value is null.
+/// Check hooks can run outside a transaction and without assigning the value,
+/// so a handler must not assume an assignment and must not raise PostgreSQL
+/// errors. Result slices must stay valid until the wrapper returns.
+pub fn checkString(
+    comptime name: []const u8,
+    comptime handler: fn (?[]const u8, Source) CheckResult,
+) type {
+    if (comptime mem.findScalar(u8, name, 0) != null) {
+        @compileError("pguana: GUC name must not contain a NUL byte");
+    }
+
+    return struct {
+        pub const guc_name = name;
+
+        const name_z = cstr(name);
+        var previous: c.GucStringCheckHook = null;
+        var installed: bool = false;
+
+        pub fn isInstalled() bool {
+            return installed;
+        }
+
+        pub fn install() err.Error!void {
+            if (installed) return;
+            var record: ?*anyopaque = null;
+            const Lookup = enum(c_int) {
+                missing = 0,
+                not_string = 1,
+                placeholder = 2,
+                found = 3,
+            };
+            const status: Lookup = @fromBackingInt(
+                try guard.call(shim.pguana_guc_string_lookup, .{ name_z, &record }),
+            );
+            switch (status) {
+                .missing => return err.raiseFmt(
+                    .undefined_object,
+                    "unrecognized configuration parameter \"{s}\"",
+                    .{name},
+                ),
+                .not_string => return err.raiseFmt(
+                    .datatype_mismatch,
+                    "parameter \"{s}\" is not a string",
+                    .{name},
+                ),
+                .placeholder => return err.raiseFmt(
+                    .feature_not_supported,
+                    "parameter \"{s}\" is only a placeholder",
+                    .{name},
+                ),
+                .found => {},
+            }
+            const rec = record orelse {
+                return err.raise(.internal_error, "GUC lookup returned no record", .{});
+            };
+            previous = shim.pguana_guc_string_get_check_hook(rec);
+            const hook: c.GucStringCheckHook = @ptrCast(&wrapper);
+            try guard.call(shim.pguana_guc_string_set_check_hook, .{ rec, hook });
+            installed = true;
+        }
+
+        fn wrapper(
+            newval: *?[*:0]u8,
+            extra: *?*anyopaque,
+            source_raw: c.GucSource,
+        ) callconv(.c) bool {
+            const source: Source = @fromBackingInt(source_raw);
+            const current = currentValue(newval);
+            switch (handler(current, source)) {
+                .accept => {},
+                .replace => |replacement| {
+                    if (containsNul(replacement)) {
+                        applyRejection(.{
+                            .message = "GUC check hook returned a value with a NUL byte",
+                        });
+                        return false;
+                    }
+                    if (!sameValue(current, replacement) and !replaceValue(newval, replacement)) {
+                        applyRejection(.{ .code = .out_of_memory, .message = "out of memory" });
+                        return false;
+                    }
+                },
+                .reject => |rejection| {
+                    applyRejection(rejection);
+                    return false;
+                },
+            }
+            if (previous) |hook| {
+                return hook(@ptrCast(newval), @ptrCast(extra), source_raw);
+            }
+            return true;
+        }
+    };
+}
+
+fn applyRejection(rejection: Rejection) void {
+    shim.pguana_guc_check_diagnostic(
+        @backingInt(rejection.code),
+        if (rejection.message) |text| text.ptr else null,
+        if (rejection.message) |text| text.len else 0,
+        if (rejection.detail) |text| text.ptr else null,
+        if (rejection.detail) |text| text.len else 0,
+        if (rejection.hint) |text| text.ptr else null,
+        if (rejection.hint) |text| text.len else 0,
+    );
+}
+
+fn currentValue(newval: *const ?[*:0]u8) ?[]const u8 {
+    const ptr = newval.* orelse return null;
+    return mem.span(ptr);
+}
+
+fn sameValue(current: ?[]const u8, replacement: []const u8) bool {
+    const text = current orelse return false;
+    return mem.eql(u8, text, replacement);
+}
+
+fn containsNul(text: []const u8) bool {
+    return mem.findScalar(u8, text, 0) != null;
+}
+
+fn replaceValue(newval: *?[*:0]u8, replacement: []const u8) bool {
+    const copy = shim.pguana_guc_dup_string(replacement.ptr, replacement.len) orelse return false;
+    if (newval.*) |old| shim.pguana_guc_free(@ptrCast(old));
+    newval.* = copy;
+    return true;
+}
+
 const z_stack_len = 256;
 
 fn settingZ(text: []const u8, buf: *[z_stack_len]u8, what: []const u8) err.Error![:0]u8 {
@@ -566,4 +763,11 @@ test "enum GUC maps its declared tags" {
         .default = .warn,
     });
     try testing.expectEqual(Mode.warn, g.get());
+}
+
+test "GUC sources classify interactive values" {
+    try testing.expect(Source.session.isInteractive());
+    try testing.expect(Source.@"test".isInteractive());
+    try testing.expect(!Source.file.isInteractive());
+    try testing.expect(!Source.default.isInteractive());
 }

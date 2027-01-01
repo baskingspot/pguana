@@ -80,6 +80,14 @@ Oid pguana_fn_arg_type(FunctionCallInfo fcinfo, int argnum);
 Oid pguana_fn_ret_type(FunctionCallInfo fcinfo);
 Oid pguana_array_element_type(Oid array_oid);
 void pguana_log(int level, const char *msg);
+int pguana_guc_string_lookup(const char *name, void **record);
+GucStringCheckHook pguana_guc_string_get_check_hook(void *record);
+void pguana_guc_string_set_check_hook(void *record, GucStringCheckHook hook);
+char *pguana_guc_dup_string(const char *data, size_t len);
+void pguana_guc_free(void *ptr);
+void pguana_guc_check_diagnostic(uint64_t sqlstate, const char *message, size_t message_len,
+                                 const char *detail, size_t detail_len, const char *hint,
+                                 size_t hint_len);
 Datum pguana_pointer_datum(const void *ptr);
 int pguana_tupdesc_natts(TupleDesc desc);
 Oid pguana_tupdesc_attr_typid(TupleDesc desc, int i);
