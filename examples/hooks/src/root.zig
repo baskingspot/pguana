@@ -60,7 +60,13 @@ fn forward(args: *const pguana.hooks.process_utility.Args) !void {
 fn postParseAnalyzeHook(args: *const pguana.hooks.post_parse_analyze.Args) void {
     if (probe) |visitor| {
         if (args.analyzedQuery()) |query| {
-            visitor.stopped = query.walk(visitor) catch |e| pguana.rethrow(e);
+            if (query.utility()) |stmt| {
+                if (stmt.callExpression()) |call| {
+                    visitor.stopped = call.walk(visitor) catch |e| pguana.rethrow(e);
+                }
+            } else {
+                visitor.stopped = query.walk(visitor) catch |e| pguana.rethrow(e);
+            }
         }
     }
     const command = args.commandType() orelse return args.next();
@@ -173,6 +179,7 @@ const RunSql = struct {
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("reads resolved expression IDs and constants", testExpressions, .{}),
+        pguana.case("walks procedure inputs only after analysis", testCall, .{}),
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
         pguana.case("walks nested queries and stops at a function", testWalk, .{}),
         pguana.case("propagates visitor errors", testWalkError, .{
@@ -247,6 +254,8 @@ const Probe = struct {
     table: ?pguana.Oid = null,
     number: ?i32 = null,
     null_int: bool = false,
+    first_routine: ?pguana.Oid = null,
+    saw_text: bool = false,
     mode: enum { all, first, fail } = .all,
 
     pub fn visit(self: *Probe, node: pguana.Node) pguana.Error!pguana.Visit {
@@ -273,7 +282,11 @@ const Probe = struct {
             },
             else => {},
         }
-        if (node.functionId() != null) {
+        if (node.expression()) |expr| {
+            if (try expr.typeOid() == .text) self.saw_text = true;
+        }
+        if (node.functionId()) |oid| {
+            if (self.first_routine == null) self.first_routine = oid;
             self.functions += 1;
             switch (self.mode) {
                 .all => {},
@@ -329,6 +342,30 @@ fn testExpressions() !void {
     inline for (expected) |item| {
         try testing.expectEqual(try conn.queryOne(pguana.Oid, item[1], .{}), item[0]);
     }
+}
+
+fn testCall() !void {
+    const sql = "CALL echo_text(upper('a'))";
+    const raw = try pguana.parse.raw(sql);
+    try testing.expect(raw.get(0).?.stmt().?.callExpression() == null);
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec(
+        "CREATE PROCEDURE echo_text(text) LANGUAGE SQL AS 'SELECT 1'",
+        .{},
+    );
+    const expected = try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'echo_text(text)'::regprocedure::oid",
+        .{},
+    );
+    var visitor: Probe = .{};
+    probe = &visitor;
+    defer probe = null;
+    _ = try conn.exec(sql, .{});
+    try testing.expectEqual(expected, visitor.first_routine);
+    try testing.expect(visitor.saw_text);
+    try testing.expectEqual(2, visitor.functions);
 }
 
 fn testWalkError() !void {

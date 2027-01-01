@@ -26,6 +26,20 @@ pub const NodeTag = enum(u32) {
     null_if = c.T_NullIfExpr,
     collate_expr = c.T_CollateExpr,
     constant = c.T_Const,
+    variable = c.T_Var,
+    parameter = c.T_Param,
+    coerce_to_domain = c.T_CoerceToDomain,
+    coerce_via_io = c.T_CoerceViaIO,
+    relabel_type = c.T_RelabelType,
+    array_coerce = c.T_ArrayCoerceExpr,
+    convert_rowtype = c.T_ConvertRowtypeExpr,
+    case_expr = c.T_CaseExpr,
+    coalesce = c.T_CoalesceExpr,
+    min_max = c.T_MinMaxExpr,
+    row_expr = c.T_RowExpr,
+    array_expr = c.T_ArrayExpr,
+    field_select = c.T_FieldSelect,
+    subscript = c.T_SubscriptingRef,
     def_elem = c.T_DefElem,
     type_name = c.T_TypeName,
     string = c.T_String,
@@ -189,6 +203,49 @@ pub const Node = struct {
             },
             else => return null,
         }
+    }
+
+    /// The resolved procedure call and its input arguments. Raw CALL statements
+    /// have no resolved expression. OUT-only arguments are not inputs.
+    pub fn callExpression(self: Node) ?Expression {
+        if (self.tag() != .call) return null;
+        const stmt: *c.CallStmt = @ptrCast(@alignCast(self.raw));
+        const call = stmt.funcexpr orelse return null;
+        return .{ .raw = @ptrCast(call) };
+    }
+
+    /// Inspect a value in an analyzed tree. Return null for structural nodes
+    /// and unrecognized expression kinds. Do not pass a raw parser node.
+    pub fn expression(self: Node) ?Expression {
+        // exprType raises ERROR for Query, TargetEntry and other structural
+        // nodes. Only dispatch the expression tags the public API recognizes.
+        return switch (self.tag()) {
+            .constant,
+            .variable,
+            .parameter,
+            .function_call,
+            .operator_call,
+            .aggregate,
+            .window_function,
+            .scalar_array_op,
+            .distinct_expr,
+            .null_if,
+            .collate_expr,
+            .coerce_to_domain,
+            .coerce_via_io,
+            .relabel_type,
+            .array_coerce,
+            .convert_rowtype,
+            .case_expr,
+            .coalesce,
+            .min_max,
+            .row_expr,
+            .array_expr,
+            .field_select,
+            .subscript,
+            => .{ .raw = self.raw },
+            else => null,
+        };
     }
 
     /// Relation OID of an analyzed range table entry, or null for other sources.

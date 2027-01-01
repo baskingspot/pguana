@@ -974,6 +974,10 @@ Use `args.statement()` in a utility hook or `query.utility()` after analysis. Bo
 
 For `EXECUTE`, `stmt.parameters()` returns a list of raw argument nodes. `try stmt.resolve(0)` analyzes a copy of the first argument before coercion to the prepared parameter type. The result is a `?pguana.Expression`. Use `try expr.typeOid()` for its type or `try expr.walk(&visitor)` for its tree. Analysis can invoke type input functions and raise errors. It is not a sandbox.
 
+In a visitor, `node.expression()` returns a view for recognized value expressions. Use `try expr.typeOid()` to read the result type. A query or range table entry returns null. Use this method only on analyzed trees.
+
+`Query.walk` skips utility statements. For `CALL`, use `query.utility()` and then `stmt.callExpression()`. The result includes the resolved procedure and its input arguments. The raw parser has no procedure ID and returns null.
+
 `node.functionId()` identifies the routine for a function, aggregate, window function or operator. `node.operatorId()` identifies the operator itself. The two IDs refer to different catalogs. `node.collationId()` reports an explicit `COLLATE` clause.
 
 Use `node.cast(pguana.Constant)` for an analyzed literal. `literal.typeOid()` preserves the type even when `literal.value()` returns null for SQL NULL. For `regclass` and other object references, `literal.objectId()` returns the OID. An integer with the same value is not an object reference.
