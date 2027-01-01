@@ -16,13 +16,13 @@ Start in an empty directory as a non-root user. Choose one setup.
 **With Zig and Postgres**, use Zig 0.17.1 and PostgreSQL 18 or 19 with server headers on [Linux](guide/#platforms-and-compatibility). Put `pg_config` on `PATH` or set `PG_CONFIG` to its path. Check `pg_config --bindir` for `postgres`, `initdb`, `pg_ctl` and `psql`.
 
 ```sh
-curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
+curl -fsSL https://baskingspot.dev/pguana/v0.1.0.tar.gz | tar -xz --strip-components=2 pguana-0.1.0/starter
 ```
 
-**With Nix**, use the same starter with a development shell:
+**With Nix**, the starter includes a development shell with Zig 0.17.1 and PostgreSQL 18 or 19.
 
 ```sh
-nix flake init -t github:baskingspot/pguana
+nix flake init -t github:baskingspot/pguana/v0.1.0
 nix develop              # or nix develop .#pg19 for PostgreSQL 19
 ```
 
@@ -31,7 +31,7 @@ nix develop              # or nix develop .#pg19 for PostgreSQL 19
 With either setup, add pguana and call `greet`:
 
 ```sh
-zig fetch --save git+https://github.com/baskingspot/pguana
+zig fetch --save https://baskingspot.dev/pguana/v0.1.0.tar.gz
 zig build run -- -c "SELECT greet('Zig')"
 ```
 

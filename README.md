@@ -25,7 +25,7 @@ fn greet(name: []const u8) ![]const u8 {
 
 `SELECT greet('Zig')` returns `Hello, Zig!`. Postgres frees the string when it resets the current memory context. pguana generates the SQL declaration and C entry point from the same function.
 
-pguana is incubating. [Try it](#install) or read [why we chose Zig](https://baskingspot.dev/pguana/guide/#why-zig).
+[Try it](#install) or read [why we chose Zig](https://baskingspot.dev/pguana/guide/#why-zig).
 
 ## What is in it
 
@@ -45,20 +45,20 @@ Start in an empty directory as a non-root user. Both options give you the same e
 **With Zig and Postgres installed**, use Zig 0.17.1 and PostgreSQL 18 or 19 on Linux (x86_64 or aarch64, glibc). Install the server headers and `pg_config`. Check the directory from `pg_config --bindir` for the server binaries and `psql`. Put `pg_config` on `PATH` or set `PG_CONFIG` to its path.
 
 ```sh
-curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
+curl -fsSL https://baskingspot.dev/pguana/v0.1.0.tar.gz | tar -xz --strip-components=2 pguana-0.1.0/starter
 ```
 
 **With Nix (optional)**, the [baskingspot/nix](https://github.com/baskingspot/nix) shell provides Zig, PostgreSQL 18, `ziglint`, Shed and `just`.
 
 ```sh
-nix flake init -t github:baskingspot/pguana
+nix flake init -t github:baskingspot/pguana/v0.1.0
 nix develop              # or nix develop .#pg19 for PostgreSQL 19
 ```
 
 **With either setup**, add pguana and run your first query:
 
 ```sh
-zig fetch --save git+https://github.com/baskingspot/pguana
+zig fetch --save https://baskingspot.dev/pguana/v0.1.0.tar.gz
 zig build run -- -c "SELECT greet('Zig')"
 ```
 

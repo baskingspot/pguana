@@ -5,8 +5,8 @@ Check `zig version` and `pg_config --version`. Use Zig 0.17.1 and PostgreSQL 18 
 From an empty directory only:
 
 ```sh
-curl -fsSL https://github.com/baskingspot/pguana/archive/refs/heads/main.tar.gz | tar -xz --strip-components=2 pguana-main/starter
-zig fetch --save git+https://github.com/baskingspot/pguana
+curl -fsSL https://baskingspot.dev/pguana/v0.1.0.tar.gz | tar -xz --strip-components=2 pguana-0.1.0/starter
+zig fetch --save https://baskingspot.dev/pguana/v0.1.0.tar.gz
 zig build run -- -c "SELECT greet('Zig')"
 zig build test
 zig build stop

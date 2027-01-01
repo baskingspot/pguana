@@ -149,7 +149,7 @@ Build a separate package for each target. Select the target installation by its 
 zig build package -Dpg-config=/path/to/pg_config
 ```
 
-After the first tag, patch releases preserve the public Zig API and build requirements within a minor line. Before 1.0, a minor release can change either. For example, a move from 0.1 to 0.2 can require a new function signature or a new Zig version. The [changelog](https://github.com/baskingspot/pguana/blob/main/CHANGELOG.md) lists each incompatible change and the steps to update your extension.
+Patch releases preserve the public Zig API and build requirements within a minor line. Before 1.0, a minor release can change either. For example, a move from 0.1 to 0.2 can require a new function signature or a new Zig version. The [changelog](https://github.com/baskingspot/pguana/blob/main/CHANGELOG.md) lists each incompatible change and the steps to update your extension.
 
 # Why Zig
 

@@ -4,7 +4,7 @@ Working notes for AI coding agents in baskingspot/pguana.
 
 ## What this is
 
-A toolkit for writing PostgreSQL extensions in Zig, with pgrx's ergonomics. It is incubating: unstable, with no promises about its API. Targets Zig 0.17.1 and PostgreSQL 18 and 19 on Linux (x86_64 and aarch64, glibc).
+A toolkit for PostgreSQL extensions in Zig. Patch releases preserve the public API and build requirements within a minor line. Before 1.0, minor releases can change either. Targets Zig 0.17.1 and PostgreSQL 18 and 19 on Linux (x86_64 and aarch64, glibc).
 
 The API design proposal is `docs/slop/api.md`; read it before changing the public shape.
 
@@ -59,7 +59,6 @@ Pass `std.mem.Allocator` to independent Zig helpers. Zig allocators can subdivid
 - A dependency a user does not need is lazy. Call `b.dependencyLazy`, and put every use that needs a value inside `if (dep) |d| { ... }`. The first configure pass returns null, and the build runner fetches the package after it. An unwrap outside that block panics, and it reads as a broken build script. A warm `zig-pkg` hides this, so check with `rm -rf zig-pkg .zig-cache && zig build test`.
 - A change to a hot path brings its benchmark rows. Run `just bench --count=5 --filter=NAME` before and after, and put both in the commit's report. The rows run inside a real backend through `pguana.benchmark` in `examples/bench/src/bench.zig`, with the bodies in `bench_impl.zig`. `just bench-smoke` runs every row in CI and measures nothing.
 - This repo's GitHub settings come from `baskingspot/.github`, with `just settings`. Do not change them by hand.
-- To graduate the project, follow the `baskingspot-new-repo` skill: logos, a real README, and the audit passing.
 
 ## Changelog
 

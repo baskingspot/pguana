@@ -5,12 +5,15 @@ All notable changes to pguana are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2027-01-01
+
+This first release supports Zig 0.17.1 and PostgreSQL 18 and 19 on Linux (x86_64 and aarch64, glibc).
+
+The [quickstart](https://baskingspot.dev/pguana/) takes you from an empty directory to a SQL function in a private Postgres cluster. The [guide](https://baskingspot.dev/pguana/guide/) covers memory contexts, hooks, tests and extension packages.
+
 ### Changed
 - Change `process_utility`, `post_parse_analyze`, `executor_run` and `object_access` handlers from `void` to `!void`. Replace `args.next()` and `try args.nextGuarded()` with `try args.next()`. Use `args.nextUnchecked()` only for a direct handoff without cleanup. Restore the original memory context before utility forwarding.
-
 - pguana now uses Apache-2.0 instead of MIT. The starter template remains under MIT.
-
-
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
@@ -39,29 +42,23 @@ All notable changes to pguana are recorded here. The format follows
 - Inspect transaction and extension script state with `pguana.inTransaction()` and `pguana.currentExtensionOid()`. Advance the command counter with `pguana.advanceCommandCounter()`.
 - Inspect `ALTER FUNCTION`, `CREATE AGGREGATE`/`OPERATOR`/`TYPE`/`COLLATION`/`TEXT SEARCH` definitions, and `ALTER TEXT SEARCH DICTIONARY` parse trees with typed `pguana.ObjectType` and `pguana.ObjectRef` targets. `AlterFunctionStmt.object()` returns the routine signature, `DefineStmt` adds `objectType()`, `name()`, `object()`, `oldStyle()`, `ifNotExists()`, and `replace()`, and `pguana.AlterTsDictionaryStmt` exposes `name()`, `object()`, and `options()`.
 - Use `args.copyForRewrite()` to change a utility statement without edits to the original plan. `RangeVar.qualify(schema)` preserves explicit schema names.
-
 - Inspect `CREATE PUBLICATION` and `ALTER PUBLICATION` parse trees with `pguana.CreatePublicationStmt`, `pguana.AlterPublicationStmt`, `pguana.PublicationObjSpec`, `pguana.PublicationTable`, `pguana.ColumnName`, `pguana.PublicationAction`, and `pguana.PublicationObjectKind`. Accessors expose publication names, `ADD`/`DROP`/`SET` actions, `WITH`/`SET` options, `FOR ALL TABLES` and PostgreSQL 19 `ALL SEQUENCES` flags, table targets with column lists and raw `WHERE` filters, schema and `CURRENT_SCHEMA` targets, and PostgreSQL 19 `EXCEPT` targets without resolving names or modifying the parse tree.
 - Inspect `CREATE EXTENSION`, `ALTER EXTENSION`, `ALTER EXTENSION ADD/DROP`, `ALTER OWNER` and `ALTER SET SCHEMA` parse trees with typed statement wrappers and a shared `pguana.ObjectRef` (`pguana.ObjectType`, `pguana.ObjectWithArgs`, `pguana.RoleSpec`, `pguana.ExtensionAction`, and single-name `pguana.NameParts`) without resolving catalog OIDs.
 - Resolve DDL targets with `pguana.resolveObjectRef` or `pguana.findObjectRef`. Postgres retains the requested lock until transaction end.
 - Inspect table DDL with typed raw parse views: `CreateStmt.relation()`, `tableElements()`, `inhRelations()`, `partitionSpec()`, and `partitionBound()`; `ColumnDef`, `Constraint`, `TableLikeClause`, `PartitionSpec`, `PartitionElem`, `PartitionBoundSpec`, `PartitionCmd`, `AlterTableStmt`, `AlterTableCmd`, `AlterTableAction`, and `RawConstant` expose names, raw defaults, LIKE options, inheritance, partition bounds, and ALTER TABLE subcommands including ATTACH PARTITION and ALTER COLUMN TYPE USING. `IndexStmt`, `CreateTrigStmt`, `CreatePolicyStmt`, and `AlterPolicyStmt` join `CreateStmt` and `AlterTableStmt` with a consistent `relation()` target.
 - Inspect `SET`, `SET LOCAL`, `RESET`, and `ALTER ROLE` parse nodes with `pguana.VariableSetStmt`, `pguana.AlterRoleStmt`, `pguana.AlterRoleSetStmt`, and `pguana.RoleSpec`. `VariableSetStmt` exposes `name()`, `kind()`, `scope()`, raw `values()` as `pguana.RawConstant` nodes with typed `value()` literals, and `formatted()` through PostgreSQL's `ExtractSetVariableArgs`; `RoleSpec` exposes `CURRENT_USER`, `SESSION_USER`, `CURRENT_ROLE`, and `PUBLIC` with optional `find()` role ID resolution and raising `oid()`.
-
 - Inspect PostgreSQL `DefElem` option lists with `pguana.DefElem`, `pguana.StatementOptions`, `pguana.NameParts`, and `pguana.TypeName`. `DefElem` exposes names, optional SET/ADD/DROP action, location, and checked `string()`, `boolean()`, `typeName()`, and `qualifiedName()` argument accessors with PostgreSQL `defGet*` semantics; `CopyStmt.options()`, `CreateFunctionStmt.options()`, `AlterFunctionStmt.actions()`, `DefineStmt.definition()`, `AlterForeignServerStmt.options()`, and `CreateStmt.options()` return the shared checked view.
 - Resolve schema and relation names with `pguana.QualifiedName`, `pguana.searchPath` and `pguana.RangeVar`. Use `RangeVar.resolve` with a `pguana.LockMode` to lock the relation. Resolve exact function signatures with `pguana.findFunction(name, arg_types)` and `pguana.functionOid(name, arg_types)`, and parsed type names with `pguana.TypeName.findTypeOid()` and `TypeName.typeOid()`.
-
 - Inspect utility statements with `args.statement()` and `Query.utility()`. `CopyStmt.endpoint()` distinguishes clients, files and programs. `ExecuteStmt.resolve()` returns an analyzed expression. Use `CopyStmt.resolveWhere()` to analyze a filter against the target table.
-
 - `pguana.currentError().sqlstate` returns `?SqlState`. Compare it with `.unique_violation` or use `pguana.consumeError(e, .unique_violation)` to match and clear a recoverable error.
 - Read system catalogs with `pguana.lookupSysCache`, `Relation.catalogScan` and `Relation.catalogScanBy`. The compiler checks the key types and count. Tuple reads check column types.
 - Read the relation kind, owner, schema and view properties with `Relation.kind()`, `owner()`, `namespaceOid()` and `viewOptions()`.
-
 - `pguana.TypeOid`, named built-in PostgreSQL type OIDs (including `event_trigger`) with `toOid()`/`fromOid()` conversion to the general `pguana.Oid`; `Oid` keeps `.value` and gains `Oid.invalid` and `isValid()`. Custom type OIDs round-trip through SQL and SPI. `AnyElement.typeOid()`, `AnyArray.elementOid()` and `logical.Relation.columnType()` return `TypeOid`. `FnCall.collation()` returns `Oid`.
 - `pguana.parse.raw(sql)` for guarded raw SQL parsing, `pguana.List(T)` for borrowed typed PostgreSQL lists, and `pguana.nodes` with `NodeTag`, `Node.tag()`/`cast()`, and typed `RawStmt`, `UpdateStmt`, `DeleteStmt`, and `SelectStmt` wrappers. Parse errors return `error.PgError` without poisoning; query cancellation stays fatal. `pguana.hooks.UtilityTag` is now an alias for `pguana.NodeTag`.
 - Inspect analyzed expressions with `args.analyzedQuery()` and `Query.walk`. Use `Query.commandType()` for nested commands, `Node.expression()` for result types and `Node.callExpression()` for procedure inputs. Read routine, operator and collation IDs from `Node` and typed literals from `Constant`.
-
 - Object and extension introspection: root types `pguana.ObjectAddress`, `pguana.ObjectClass`, `pguana.Dependency`, `pguana.DependencyKind`, and `pguana.Extension`; root functions `findExtension`, `extensionOid`, `extensions`, `extensionInfo`, `extensionMembers`, `dependencies`, `dependents`, and `extensionOf`, also under `pguana.objects`. `ObjectAddress.extensionOid()` and `extensionOf` report extension membership. `extensionMembers` includes extension dependency records only; auto-extension records remain dependencies. Dependency queries match an object and its subobjects when `object_sub_id` is zero. `examples/objects` covers extension membership and dependent views.
 - `pguana.role` for read-only role queries: `currentUser`/`currentUserId`, `sessionUser`/`sessionUserId`, `authenticatedUser`/`authenticatedUserId`, `outerUserId`, `findByName`/`findByOid` returning null without a pending error when a role is missing, `oidFromName`/`nameFromOid` raising `undefined_object` for a missing role, `hasRole`/`currentHasRole` for `pg_has_role`-style `member`, `usage`, `set`, and `admin` checks, `canSetRole`, `setRoleId`/`isSetRoleActive`, and `isSuperuser`/`isSuperuserRole`.
-- `nix flake init -t github:baskingspot/pguana` creates the starter with optional development shells for PostgreSQL 18 and 19.
+- `nix flake init -t github:baskingspot/pguana/v0.1.0` creates the starter with optional development shells for PostgreSQL 18 and 19.
 - Install the optional agent skill for PostgreSQL extensions with `npx skills add baskingspot/pguana`.
 - A minimal starter project in `starter/` with a valid `build.zig.zon` fingerprint, `greet(text)` returning `text`, and an in-backend SPI test. Extract it from the repository tarball into an empty directory, add pguana with `zig fetch --save`, then run `zig build test` and `zig build run -- -c "SELECT greet('Zig')"`.
 - `pguana.extension` and `pguana.function`: comptime manifest, argument names, defaults, volatility, parallel safety, STRICT inference, generated `CREATE FUNCTION` SQL, and the C ABI symbol exports.
