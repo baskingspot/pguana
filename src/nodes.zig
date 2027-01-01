@@ -3,6 +3,8 @@
 //! Nodes and lists belong to the memory context that produced them. These
 //! wrappers borrow those objects; they do not free or copy them.
 
+const std = @import("std");
+
 const c = @import("pguana_c");
 
 const err = @import("err.zig");
@@ -158,6 +160,34 @@ pub const Node = struct {
         return @fromBackingInt(self.raw.type);
     }
 
+    /// Borrow the query inside EXPLAIN, CREATE TABLE AS or DECLARE CURSOR.
+    /// Before analysis this can be a raw statement instead of a Query.
+    pub fn innerStatement(self: Node) ?Node {
+        switch (self.tag()) {
+            .explain => {
+                const stmt: *c.ExplainStmt = @ptrCast(@alignCast(self.raw));
+                return fromC(stmt.query);
+            },
+            .create_table_as => {
+                const stmt: *c.CreateTableAsStmt = @ptrCast(@alignCast(self.raw));
+                return fromC(stmt.query);
+            },
+            .declare_cursor => {
+                const stmt: *c.DeclareCursorStmt = @ptrCast(@alignCast(self.raw));
+                return fromC(stmt.query);
+            },
+            else => return null,
+        }
+    }
+
+    /// Relation OID of an analyzed range table entry, or null for other sources.
+    pub fn relationId(self: Node) ?types.Oid {
+        if (self.tag() != .range_table_entry) return null;
+        const entry: *c.RangeTblEntry = @ptrCast(@alignCast(self.raw));
+        if (entry.rtekind != c.RTE_RELATION) return null;
+        return .{ .value = entry.relid };
+    }
+
     /// The function that Postgres resolved for a function or operator call.
     pub fn functionId(self: Node) ?types.Oid {
         switch (self.tag()) {
@@ -205,31 +235,118 @@ pub const Query = struct {
         return .{ .raw = @ptrCast(@alignCast(node.raw)) };
     }
 
+    /// Borrow the utility statement, if present. Query.walk skips this subtree.
+    pub fn utility(self: Query) ?Node {
+        return Node.fromC(self.raw.utilityStmt);
+    }
+
     /// Visit the query and its expressions in preorder, including subqueries
     /// and range table entries. Postgres skips utility statement payloads.
     /// The visitor must expose `pub fn visit(self: *T, node: Node) pguana.Error!Visit`.
     /// Return true for an early stop. Propagate visitor errors after Postgres returns.
     pub fn walk(self: Query, visitor: anytype) err.Error!bool {
-        const State = struct {
-            target: @TypeOf(visitor),
-            failure: ?err.Error = null,
-        };
-        const Callback = struct {
-            fn visit(ptr: *c.Node, ctx: *anyopaque) callconv(.c) bool {
-                const state: *State = @ptrCast(@alignCast(ctx));
-                const action = state.target.visit(Node{ .raw = ptr }) catch |e| {
-                    state.failure = e;
-                    return true;
-                };
-                return action == .stop;
-            }
-        };
-        var state: State = .{ .target = visitor };
-        const stopped = try guard.call(shim.pguana_walk_query, .{
-            self.raw, Callback.visit, &state,
+        return walkTree(@ptrCast(self.raw), visitor);
+    }
+};
+
+/// A resolved expression. Postgres owns the node and its children.
+pub const Expression = struct {
+    raw: *c.Node,
+
+    pub fn typeOid(self: Expression) err.Error!types.TypeOid {
+        return @fromBackingInt(try guard.call(c.exprType, .{self.raw}));
+    }
+
+    /// Use the same visitor contract as Query.walk.
+    pub fn walk(self: Expression, visitor: anytype) err.Error!bool {
+        return walkTree(self.raw, visitor);
+    }
+};
+
+fn walkTree(root: *c.Node, visitor: anytype) err.Error!bool {
+    const State = struct {
+        target: @TypeOf(visitor),
+        failure: ?err.Error = null,
+    };
+    const Callback = struct {
+        fn visit(ptr: *c.Node, ctx: *anyopaque) callconv(.c) bool {
+            const state: *State = @ptrCast(@alignCast(ctx));
+            const action = state.target.visit(Node{ .raw = ptr }) catch |e| {
+                state.failure = e;
+                return true;
+            };
+            return action == .stop;
+        }
+    };
+    var state: State = .{ .target = visitor };
+    const stopped = try guard.call(shim.pguana_walk_tree, .{
+        root, Callback.visit, &state,
+    });
+    if (state.failure) |e| return e;
+    return stopped;
+}
+
+/// An EXECUTE statement. The arguments are raw expressions, not evaluated values.
+pub const ExecuteStmt = struct {
+    raw: *c.ExecuteStmt,
+    pub const node_tag: NodeTag = .execute;
+
+    fn fromNode(node: Node) ExecuteStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    pub fn name(self: ExecuteStmt) [:0]const u8 {
+        return std.mem.span(@as([*:0]const u8, @ptrCast(self.raw.name)));
+    }
+
+    pub fn parameters(self: ExecuteStmt) err.Error!List(Node) {
+        return List(Node).init(@ptrCast(self.raw.params));
+    }
+
+    /// Resolve one argument before coercion to the prepared parameter type.
+    /// Postgres analyzes the expression without a prepared statement lookup. It
+    /// belongs to the current context. A missing position returns null.
+    pub fn resolve(self: ExecuteStmt, index: usize) err.Error!?Expression {
+        const param = (try self.parameters()).get(index) orelse return null;
+        // transformExpr may modify its input. As in Postgres EvaluateParams,
+        // preserve the original parse tree for the executor.
+        const copy = try guard.call(c.copyObjectImpl, .{param.raw});
+        const state = try guard.call(c.make_parsestate, .{null});
+        const result = try guard.call(c.transformExpr, .{
+            state, @ptrCast(@alignCast(copy)), c.EXPR_KIND_EXECUTE_PARAMETER,
         });
-        if (state.failure) |e| return e;
-        return stopped;
+        // free_parsestate can raise ERROR. On failure the transaction owns cleanup.
+        try guard.call(c.free_parsestate, .{state});
+        return .{ .raw = result orelse return err.raise(
+            .internal_error,
+            "Postgres returned no expression",
+            .{},
+        ) };
+    }
+};
+
+/// A COPY statement. A null filename denotes the client connection.
+pub const CopyStmt = struct {
+    raw: *c.CopyStmt,
+    pub const node_tag: NodeTag = .copy;
+    pub const Endpoint = union(enum) { client, file: [:0]const u8, program: [:0]const u8 };
+
+    fn fromNode(node: Node) CopyStmt {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    pub fn endpoint(self: CopyStmt) Endpoint {
+        const name = self.raw.filename orelse return .client;
+        const text = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
+        return if (self.raw.is_program) .{ .program = text } else .{ .file = text };
+    }
+
+    pub fn isFrom(self: CopyStmt) bool {
+        return self.raw.is_from;
+    }
+
+    pub fn whereClause(self: CopyStmt) ?Node {
+        return Node.fromC(self.raw.whereClause);
     }
 };
 
@@ -323,10 +440,11 @@ fn nodeTagOf(ptr: *anyopaque) NodeTag {
 
 /// A borrowed PostgreSQL List, typed by its element kind.
 ///
-/// `T` is a pointer type, a node wrapper type (a struct with a `raw` pointer
+/// `T` is a pointer type, `Node`, a node wrapper type (a struct with a `raw` pointer
 /// field and a `node_tag`), `i32`, `pguana.Oid`, or `pguana.Xid`. The list's
 /// `NodeTag` is checked at construction; for node wrappers every non-null
-/// element's node tag is checked too. Empty lists are represented by `null`
+/// element must match its declared tag. `List(Node)` accepts mixed node tags.
+/// Empty lists are represented by `null`
 /// in PostgreSQL and are valid for every element type.
 ///
 /// `get(i)` returns null for an out-of-range index or a null pointer cell.
@@ -358,7 +476,7 @@ pub fn List(comptime T: type) type {
                         .{},
                     );
                 }
-                if (comptime kind == .node) {
+                if (comptime kind == .node and T != Node) {
                     const count: usize = if (list.length > 0) @intCast(list.length) else 0;
                     var i: usize = 0;
                     while (i < count) : (i += 1) {
@@ -397,7 +515,7 @@ pub fn List(comptime T: type) type {
             if (comptime kind == .xid) return .{ .value = cell.xid_value };
             const ptr = cell.ptr_value orelse return null;
             if (comptime kind == .pointer) return @ptrCast(@alignCast(ptr));
-            if (nodeTagOf(ptr) != T.node_tag) return null;
+            if (T != Node and nodeTagOf(ptr) != T.node_tag) return null;
             return .{ .raw = @ptrCast(@alignCast(ptr)) };
         }
 
@@ -426,6 +544,7 @@ const ListKind = enum { pointer, node, int, oid, xid };
 
 fn kindFor(comptime T: type) ListKind {
     if (comptime @typeInfo(T) == .pointer) return .pointer;
+    if (T == Node) return .node;
     if (T == types.Oid) return .oid;
     if (T == types.Xid) return .xid;
     if (T == i32 or T == c_int) return .int;

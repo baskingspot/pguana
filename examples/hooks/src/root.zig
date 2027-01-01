@@ -126,13 +126,15 @@ var probe: ?*Probe = null;
 const Probe = struct {
     queries: usize = 0,
     functions: usize = 0,
+    entries: usize = 0,
     relations: usize = 0,
     stopped: bool = false,
     mode: enum { all, first, fail } = .all,
 
     pub fn visit(self: *Probe, node: pguana.Node) pguana.Error!pguana.Visit {
         if (node.is(pguana.Query)) self.queries += 1;
-        if (node.tag() == .range_table_entry) self.relations += 1;
+        if (node.tag() == .range_table_entry) self.entries += 1;
+        if (node.relationId() != null) self.relations += 1;
         if (node.functionId() != null) {
             self.functions += 1;
             switch (self.mode) {
@@ -155,7 +157,8 @@ fn testWalk() !void {
     _ = try conn.exec(sql, .{});
     try testing.expectEqual(@as(usize, 2), visitor.queries);
     try testing.expectEqual(@as(usize, 2), visitor.functions);
-    try testing.expectEqual(@as(usize, 2), visitor.relations);
+    try testing.expectEqual(@as(usize, 2), visitor.entries);
+    try testing.expectEqual(@as(usize, 1), visitor.relations);
     try testing.expect(!visitor.stopped);
     visitor = .{ .mode = .first };
     _ = try conn.exec(sql, .{});

@@ -93,12 +93,16 @@ pub const process_utility = struct {
             }
         }
 
+        /// The utility statement borrows the plan. Do not modify it.
+        pub fn statement(self: *const Args) ?nodes.Node {
+            const plan: *c.PlannedStmt = self.pstmt orelse return null;
+            return .{ .raw = plan.utilityStmt orelse return null };
+        }
+
         /// The utility statement's node tag, or null when there is none.
         pub fn utilityTag(self: *const Args) ?UtilityTag {
-            if (self.pstmt == null) return null;
-            const utility = self.pstmt[0].utilityStmt;
-            if (utility == null) return null;
-            return @fromBackingInt(utility[0].type);
+            const node = self.statement() orelse return null;
+            return node.tag();
         }
 
         /// True when the current user is a superuser.

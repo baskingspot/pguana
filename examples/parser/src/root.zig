@@ -1,4 +1,4 @@
-//! parser: inspect raw PostgreSQL parse trees through pguana.parse and pguana.nodes.
+//! parser: inspect raw PostgreSQL parse trees through pguana.parse.
 
 const std = @import("std");
 const testing = std.testing;
@@ -61,6 +61,11 @@ fn hasWhereClause(sql: []const u8, operation_text: []const u8) !bool {
 pub const tests = pguana.tests(.{
     .cases = .{
         pguana.case("parses valid SQL", testParseValid, .{}),
+        pguana.case("inspects COPY and EXPLAIN without execution", testUtility, .{}),
+        pguana.case("resolves EXECUTE arguments without evaluation", testExecute, .{}),
+        pguana.case("reports an unresolved EXECUTE argument", testUnresolved, .{
+            .expect_error = .{ .sqlstate = .undefined_function },
+        }),
         pguana.case("recovers a parse error without poisoning", testParseError, .{}),
         pguana.case("rejects embedded NUL bytes", testNul, .{
             .expect_error = .{
@@ -71,6 +76,56 @@ pub const tests = pguana.tests(.{
         pguana.case("checks UPDATE and DELETE WHERE clauses", testWhereClause, .{}),
     },
 });
+
+fn statement(sql: []const u8) !pguana.Node {
+    const parsed = try pguana.parse.raw(sql);
+    const raw = parsed.get(0) orelse return error.MissingStatement;
+    return raw.stmt() orelse error.MissingStatement;
+}
+
+fn testUtility() !void {
+    const input = try statement("COPY items FROM STDIN WHERE id > 1");
+    const copy = input.cast(pguana.CopyStmt) orelse return error.ExpectedCopy;
+    try testing.expect(copy.isFrom());
+    try testing.expect(copy.endpoint() == .client);
+    try testing.expect(copy.whereClause() != null);
+    const output = try statement("COPY items TO '/tmp/items.csv'");
+    const destination = output.cast(pguana.CopyStmt) orelse return error.ExpectedCopy;
+    try testing.expect(!destination.isFrom());
+    try testing.expectEqualStrings("/tmp/items.csv", destination.endpoint().file);
+    const plan = try statement("EXPLAIN SELECT 1");
+    try testing.expect(plan.innerStatement().?.is(pguana.SelectStmt));
+}
+
+const Count = struct {
+    calls: usize = 0,
+
+    pub fn visit(self: *Count, node: pguana.Node) pguana.Error!pguana.Visit {
+        if (node.functionId() != null) self.calls += 1;
+        return .descend;
+    }
+};
+
+fn testExecute() !void {
+    const node = try statement("EXECUTE demo(lower(upper('a')), 1 / 0)");
+    const stmt = node.cast(pguana.ExecuteStmt) orelse return error.ExpectedExecute;
+    try testing.expectEqualStrings("demo", stmt.name());
+    try testing.expectEqual(2, (try stmt.parameters()).len());
+    const expr = (try stmt.resolve(0)).?;
+    var count: Count = .{};
+    try testing.expect(!try expr.walk(&count));
+    try testing.expectEqual(2, count.calls);
+    try testing.expect(try expr.typeOid() == .text);
+    try testing.expect(try (try stmt.resolve(1)).?.typeOid() == .int4);
+    try testing.expect(try stmt.resolve(2) == null);
+    try testing.expect(try (try stmt.resolve(0)).?.typeOid() == .text);
+}
+
+fn testUnresolved() !void {
+    const node = try statement("EXECUTE demo(pguana_missing_fn(1))");
+    const stmt = node.cast(pguana.ExecuteStmt) orelse return error.ExpectedExecute;
+    _ = try stmt.resolve(0);
+}
 
 fn testParseValid() !void {
     try testing.expect(try parseOk("SELECT 1"));

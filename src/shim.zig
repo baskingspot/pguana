@@ -183,8 +183,8 @@ pub extern fn pguana_now_ns() i64;
 
 pub extern fn pguana_log(level: c_int, msg: [*:0]const u8) void;
 
-pub extern fn pguana_walk_query(
-    query: *c.Query,
+pub extern fn pguana_walk_tree(
+    node: *c.Node,
     visit: *const fn (*c.Node, *anyopaque) callconv(.c) bool,
     ctx: *anyopaque,
 ) bool;

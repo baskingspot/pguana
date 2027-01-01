@@ -68,9 +68,9 @@ static bool pguana_walk_node(Node *node, void *opaque) {
     return expression_tree_walker(node, pguana_walk_node, walk);
 }
 
-bool pguana_walk_query(Query *query, pguana_visit_fn visit, void *ctx) {
+bool pguana_walk_tree(Node *node, pguana_visit_fn visit, void *ctx) {
     PguanaWalk walk = {visit, ctx};
-    return pguana_walk_node((Node *)query, &walk);
+    return pguana_walk_node(node, &walk);
 }
 
 #include <pthread.h>
