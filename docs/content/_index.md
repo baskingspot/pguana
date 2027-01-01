@@ -886,6 +886,10 @@ Use `args.statement()` in a utility hook or `query.utility()` after analysis. Bo
 
 For `EXECUTE`, `stmt.parameters()` returns a list of raw argument nodes. `try stmt.resolve(0)` analyzes a copy of the first argument before coercion to the prepared parameter type. The result is a `?pguana.Expression`. Use `try expr.typeOid()` for its type or `try expr.walk(&visitor)` for its tree. Analysis can invoke type input functions and raise errors. It is not a sandbox.
 
+`node.functionId()` identifies the routine for a function, aggregate, window function or operator. `node.operatorId()` identifies the operator itself. The two IDs refer to different catalogs. `node.collationId()` reports an explicit `COLLATE` clause.
+
+Use `node.cast(pguana.Constant)` for an analyzed literal. `literal.typeOid()` preserves the type even when `literal.value()` returns null for SQL NULL. For `regclass` and other object references, `literal.objectId()` returns the OID. An integer with the same value is not an object reference.
+
 The walk visits the query before its children. It includes subqueries and range table entries, but skips the payload of utility statements. The nodes belong to Postgres. Keep only the copied OID after the hook returns.
 
 For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.fail(.raise_exception, "message", .{})` (or `pguana.rethrow(pguana.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.

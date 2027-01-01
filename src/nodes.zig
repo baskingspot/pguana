@@ -19,6 +19,12 @@ pub const NodeTag = enum(u32) {
     query = c.T_Query,
     function_call = c.T_FuncExpr,
     operator_call = c.T_OpExpr,
+    aggregate = c.T_Aggref,
+    window_function = c.T_WindowFunc,
+    scalar_array_op = c.T_ScalarArrayOpExpr,
+    distinct_expr = c.T_DistinctExpr,
+    null_if = c.T_NullIfExpr,
+    collate_expr = c.T_CollateExpr,
     constant = c.T_Const,
     range_table_entry = c.T_RangeTblEntry,
     list = c.T_List,
@@ -188,14 +194,50 @@ pub const Node = struct {
         return .{ .value = entry.relid };
     }
 
-    /// The function that Postgres resolved for a function or operator call.
+    /// The operator OID, distinct from its implementation function.
+    pub fn operatorId(self: Node) ?types.Oid {
+        switch (self.tag()) {
+            .operator_call, .distinct_expr, .null_if => {
+                const op: *c.OpExpr = @ptrCast(@alignCast(self.raw));
+                return .{ .value = op.opno };
+            },
+            .scalar_array_op => {
+                const op: *c.ScalarArrayOpExpr = @ptrCast(@alignCast(self.raw));
+                return .{ .value = op.opno };
+            },
+            else => return null,
+        }
+    }
+
+    /// The explicit COLLATE clause, not a collation inferred from an input.
+    pub fn collationId(self: Node) ?types.Oid {
+        if (self.tag() != .collate_expr) return null;
+        const expr: *c.CollateExpr = @ptrCast(@alignCast(self.raw));
+        return .{ .value = expr.collOid };
+    }
+
+    /// The routine OID for a function, aggregate, window function or operator.
+    /// Some operators do not have an implementation OID until planning.
     pub fn functionId(self: Node) ?types.Oid {
         switch (self.tag()) {
             .function_call => {
                 const call: *c.FuncExpr = @ptrCast(@alignCast(self.raw));
                 return .{ .value = call.funcid };
             },
-            .operator_call => {
+            .aggregate => {
+                const call: *c.Aggref = @ptrCast(@alignCast(self.raw));
+                return .{ .value = call.aggfnoid };
+            },
+            .window_function => {
+                const call: *c.WindowFunc = @ptrCast(@alignCast(self.raw));
+                return .{ .value = call.winfnoid };
+            },
+            .scalar_array_op => {
+                const call: *c.ScalarArrayOpExpr = @ptrCast(@alignCast(self.raw));
+                if (call.opfuncid == c.InvalidOid) return null;
+                return .{ .value = call.opfuncid };
+            },
+            .operator_call, .distinct_expr, .null_if => {
                 const call: *c.OpExpr = @ptrCast(@alignCast(self.raw));
                 if (call.opfuncid == c.InvalidOid) return null;
                 return .{ .value = call.opfuncid };
@@ -246,6 +288,48 @@ pub const Query = struct {
     /// Return true for an early stop. Propagate visitor errors after Postgres returns.
     pub fn walk(self: Query, visitor: anytype) err.Error!bool {
         return walkTree(@ptrCast(self.raw), visitor);
+    }
+};
+
+/// A typed literal in an analyzed expression. Even SQL NULL has a type.
+pub const Constant = struct {
+    raw: *c.Const,
+    pub const node_tag: NodeTag = .constant;
+
+    fn fromNode(node: Node) Constant {
+        return .{ .raw = @ptrCast(@alignCast(node.raw)) };
+    }
+
+    pub fn typeOid(self: Constant) types.TypeOid {
+        return @fromBackingInt(self.raw.consttype);
+    }
+
+    /// Null for SQL NULL. Pass-by-reference values borrow the tree's context.
+    pub fn value(self: Constant) ?types.AnyElement {
+        if (self.raw.constisnull) return null;
+        return .{ .datum = self.raw.constvalue, .oid = self.raw.consttype };
+    }
+
+    /// An OID literal or one of PostgreSQL's reg* object references.
+    /// Use typeOid() to identify the catalog. Integers are not OIDs.
+    pub fn objectId(self: Constant) ?types.Oid {
+        const literal = self.value() orelse return null;
+        return switch (self.typeOid()) {
+            .oid,
+            .regproc,
+            .regprocedure,
+            .regoper,
+            .regoperator,
+            .regclass,
+            .regtype,
+            .regconfig,
+            .regdictionary,
+            .regnamespace,
+            .regrole,
+            .regcollation,
+            => .{ .value = @truncate(literal.datum) },
+            else => null,
+        };
     }
 };
 

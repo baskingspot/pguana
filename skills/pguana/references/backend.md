@@ -42,6 +42,9 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 ## Hooks
 
 For raw SQL, iterate the result of `try pguana.parse.raw(sql)` with `.iterator()`. Use `node.cast(pguana.UpdateStmt)` to check a tag before field access. Raw nodes have no resolved function IDs.
+For `EXECUTE`, `try stmt.resolve(index)` analyzes a copy of an argument. Analysis can call type input functions. For analyzed literals, use `node.cast(pguana.Constant)`. Check `typeOid()` before you interpret an object ID.
+
+For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` even if `needs` selects one function. Use `args.getOrInit(T, initial)` on `.start` and `args.state(T)` on `.end` or `.abort`. Never raise or allocate on `.abort`.
 
 To forward a statement, call the next hook once. If cleanup must run on a Postgres error, use `try args.nextGuarded()` inside a fallible helper. In a post-analysis hook, use `args.analyzedQuery()` and `query.walk(&visitor)` for resolved expressions. The walk skips utility statement payloads.
 

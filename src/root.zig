@@ -120,6 +120,7 @@ pub const RawStmt = nodes.RawStmt;
 pub const CopyStmt = nodes.CopyStmt;
 pub const ExecuteStmt = nodes.ExecuteStmt;
 pub const Expression = nodes.Expression;
+pub const Constant = nodes.Constant;
 pub const DeleteStmt = nodes.DeleteStmt;
 pub const SelectStmt = nodes.SelectStmt;
 pub const UpdateStmt = nodes.UpdateStmt;

@@ -172,6 +172,7 @@ const RunSql = struct {
 
 pub const tests = pguana.tests(.{
     .cases = .{
+        pguana.case("reads resolved expression IDs and constants", testExpressions, .{}),
         pguana.case("utility errors run defers before rethrow", testForwardError, .{}),
         pguana.case("walks nested queries and stops at a function", testWalk, .{}),
         pguana.case("propagates visitor errors", testWalkError, .{
@@ -239,12 +240,37 @@ const Probe = struct {
     entries: usize = 0,
     relations: usize = 0,
     stopped: bool = false,
+    aggregate: ?pguana.Oid = null,
+    window: ?pguana.Oid = null,
+    operator: ?pguana.Oid = null,
+    collation: ?pguana.Oid = null,
+    table: ?pguana.Oid = null,
+    number: ?i32 = null,
+    null_int: bool = false,
     mode: enum { all, first, fail } = .all,
 
     pub fn visit(self: *Probe, node: pguana.Node) pguana.Error!pguana.Visit {
         if (node.is(pguana.Query)) self.queries += 1;
         if (node.tag() == .range_table_entry) self.entries += 1;
         if (node.relationId() != null) self.relations += 1;
+        switch (node.tag()) {
+            .aggregate => self.aggregate = node.functionId(),
+            .window_function => self.window = node.functionId(),
+            .scalar_array_op => self.operator = node.operatorId(),
+            .collate_expr => self.collation = node.collationId(),
+            .constant => {
+                const literal = node.cast(pguana.Constant).?;
+                if (literal.typeOid() == .regclass) self.table = literal.objectId();
+                if (literal.typeOid() == .int4) {
+                    if (literal.value()) |value| {
+                        self.number = try value.get(i32);
+                    } else {
+                        self.null_int = true;
+                    }
+                }
+            },
+            else => {},
+        }
         if (node.functionId() != null) {
             self.functions += 1;
             switch (self.mode) {
@@ -274,6 +300,33 @@ fn testWalk() !void {
     _ = try conn.exec(sql, .{});
     try testing.expect(visitor.stopped);
     try testing.expectEqual(@as(usize, 1), visitor.functions);
+}
+
+fn testExpressions() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    var visitor: Probe = .{};
+    {
+        probe = &visitor;
+        defer probe = null;
+        _ = try conn.exec(
+            \\SELECT count(*), row_number() OVER (), 'hooks_items'::regclass,
+            \\       'a' COLLATE "C", 42 = ANY ('{42}'::int[]), NULL::integer
+            \\FROM hooks_items
+        , .{});
+    }
+    try testing.expect(visitor.null_int);
+    try testing.expectEqual(42, visitor.number.?);
+    const expected = .{
+        .{ visitor.aggregate, "SELECT 'count()'::regprocedure::oid" },
+        .{ visitor.window, "SELECT 'row_number()'::regprocedure::oid" },
+        .{ visitor.operator, "SELECT '=(integer,integer)'::regoperator::oid" },
+        .{ visitor.collation, "SELECT '\"C\"'::regcollation::oid" },
+        .{ visitor.table, "SELECT 'hooks_items'::regclass::oid" },
+    };
+    inline for (expected) |item| {
+        try testing.expectEqual(try conn.queryOne(pguana.Oid, item[1], .{}), item[0]);
+    }
 }
 
 fn testWalkError() !void {
