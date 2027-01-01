@@ -4,6 +4,7 @@
 //! wrappers borrow those objects; they do not free or copy them.
 
 const std = @import("std");
+const mem = std.mem;
 
 const c = @import("pguana_c");
 
@@ -33,7 +34,7 @@ fn requiredRangeVar(ptr: anytype) err.Error!RangeVar {
 fn spanText(ptr: anytype) ?[]const u8 {
     if (ptr == null) return null;
     const text: [*:0]const u8 = @ptrCast(ptr);
-    return std.mem.span(text);
+    return mem.span(text);
 }
 
 fn requiredText(ptr: anytype, message: []const u8) err.Error![]const u8 {
@@ -419,7 +420,7 @@ pub const Node = struct {
 
     /// True when this node is of type `T`.
     pub fn is(self: Node, comptime T: type) bool {
-        if (comptime !@hasDecl(T, "node_tag")) {
+        if (!@hasDecl(T, "node_tag")) {
             @compileError("pguana: node type must declare node_tag");
         }
         return self.tag() == T.node_tag;
@@ -428,7 +429,7 @@ pub const Node = struct {
     /// Check the node tag and return the typed view, or null when the node has
     /// a different tag.
     pub fn cast(self: Node, comptime T: type) ?T {
-        if (comptime !@hasDecl(T, "node_tag")) {
+        if (!@hasDecl(T, "node_tag")) {
             @compileError("pguana: node type must declare node_tag");
         }
         if (self.tag() != T.node_tag) return null;
@@ -595,7 +596,7 @@ pub const DefElem = struct {
             return err.raise(.internal_error, "PostgreSQL option has no name", .{});
         }
         const text: [*:0]const u8 = @ptrCast(ptr);
-        return std.mem.span(text);
+        return mem.span(text);
     }
 
     /// The option namespace (`defnamespace`), or null when unqualified.
@@ -603,7 +604,7 @@ pub const DefElem = struct {
         const ptr = self.raw.defnamespace;
         if (ptr == null) return null;
         const text: [*:0]const u8 = @ptrCast(ptr);
-        return std.mem.span(text);
+        return mem.span(text);
     }
 
     /// The SET, ADD or DROP action, or null when unspecified.
@@ -632,7 +633,7 @@ pub const DefElem = struct {
             return err.raise(.internal_error, "PostgreSQL returned no option string", .{});
         }
         const text: [*:0]const u8 = @ptrCast(ptr);
-        return std.mem.span(text);
+        return mem.span(text);
     }
 
     /// The argument as a boolean with `defGetBoolean` semantics: a bare
@@ -680,7 +681,7 @@ pub const NameParts = struct {
     /// Split a dotted SQL name with PostgreSQL's quoting and case rules.
     /// The result lives in the current memory context.
     pub fn parse(text: []const u8) err.Error!NameParts {
-        if (std.mem.findScalar(u8, text, 0) != null) {
+        if (mem.findScalar(u8, text, 0) != null) {
             return err.raise(.invalid_text_representation, "name contains a NUL byte", .{});
         }
         const allocator = palloc.allocator;
@@ -731,7 +732,7 @@ pub const NameParts = struct {
 
     fn stringPart(part: Part) ?[]const u8 {
         if (part.raw.sval == null) return null;
-        return std.mem.span(@as([*:0]const u8, @ptrCast(part.raw.sval)));
+        return mem.span(@as([*:0]const u8, @ptrCast(part.raw.sval)));
     }
 
     pub fn len(self: NameParts) usize {
@@ -842,7 +843,7 @@ pub const StatementOptions = struct {
     pub fn find(self: StatementOptions, name: []const u8) err.Error!?DefElem {
         var it = self.iterator();
         while (it.next()) |option| {
-            if (std.mem.eql(u8, try option.name(), name)) return option;
+            if (mem.eql(u8, try option.name(), name)) return option;
         }
         return null;
     }
@@ -1108,7 +1109,7 @@ pub const ExecuteStmt = struct {
     pub const node_tag: NodeTag = .execute;
 
     pub fn name(self: ExecuteStmt) [:0]const u8 {
-        return std.mem.span(@as([*:0]const u8, @ptrCast(self.raw.name)));
+        return mem.span(@as([*:0]const u8, @ptrCast(self.raw.name)));
     }
 
     pub fn parameters(self: ExecuteStmt) err.Error!List(Node) {
@@ -1218,7 +1219,7 @@ pub const VariableSetStmt = struct {
     pub fn name(self: VariableSetStmt) ?[]const u8 {
         const ptr = self.raw.name;
         if (ptr == null) return null;
-        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+        return mem.span(@as([*:0]const u8, @ptrCast(ptr)));
     }
 
     /// The raw value nodes in source order. `SET` values are usually
@@ -1239,7 +1240,7 @@ pub const VariableSetStmt = struct {
         if (assignment != .set_value and assignment != .set_current) return null;
         const ptr = try guard.call(c.ExtractSetVariableArgs, .{self.raw});
         if (ptr == null) return null;
-        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+        return mem.span(@as([*:0]const u8, @ptrCast(ptr)));
     }
 };
 
@@ -1274,7 +1275,7 @@ pub const RoleSpec = struct {
         if (self.kind() != .name) return null;
         const ptr = self.raw.rolename;
         if (ptr == null) return null;
-        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+        return mem.span(@as([*:0]const u8, @ptrCast(ptr)));
     }
 
     /// Resolve the role ID through PostgreSQL's `get_rolespec_oid`. Returns
@@ -1360,7 +1361,7 @@ pub const AlterRoleSetStmt = struct {
     pub fn database(self: AlterRoleSetStmt) ?[]const u8 {
         const ptr = self.raw.database;
         if (ptr == null) return null;
-        return std.mem.span(@as([*:0]const u8, @ptrCast(ptr)));
+        return mem.span(@as([*:0]const u8, @ptrCast(ptr)));
     }
 
     /// The embedded `SET` or `RESET` statement.
@@ -1402,7 +1403,7 @@ pub const CopyStmt = struct {
 
     pub fn endpoint(self: CopyStmt) Endpoint {
         const name = self.raw.filename orelse return .client;
-        const text = std.mem.span(@as([*:0]const u8, @ptrCast(name)));
+        const text = mem.span(@as([*:0]const u8, @ptrCast(name)));
         return if (self.raw.is_program) .{ .program = text } else .{ .file = text };
     }
 
@@ -1810,8 +1811,8 @@ pub const PartitionBoundSpec = struct {
         const field = fields.get(0) orelse return null;
         if (field.tag() != .string) return null;
         const name = try stringText(field);
-        if (std.mem.eql(u8, name, "minvalue")) return .minvalue;
-        if (std.mem.eql(u8, name, "maxvalue")) return .maxvalue;
+        if (mem.eql(u8, name, "minvalue")) return .minvalue;
+        if (mem.eql(u8, name, "maxvalue")) return .maxvalue;
         return null;
     }
 
@@ -2431,7 +2432,7 @@ pub fn List(comptime T: type) type {
 const ListKind = enum { pointer, node, int, oid, xid };
 
 fn kindFor(comptime T: type) ListKind {
-    if (comptime @typeInfo(T) == .pointer) return .pointer;
+    if (@typeInfo(T) == .pointer) return .pointer;
     if (T == Node) return .node;
     if (T == types.Oid) return .oid;
     if (T == types.Xid) return .xid;
@@ -2502,7 +2503,7 @@ pub const PublicationTable = struct {
     /// True when this table is excluded by a PostgreSQL 19 `EXCEPT` clause.
     /// Always false before PostgreSQL 19.
     pub fn isExcept(self: PublicationTable) bool {
-        if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.except;
+        if (c.PG_VERSION_NUM >= 190000) return self.raw.except;
         return false;
     }
 };
@@ -2577,7 +2578,7 @@ pub const CreatePublicationStmt = struct {
     /// True for `FOR ALL SEQUENCES`, added by PostgreSQL 19. Always false
     /// before PostgreSQL 19.
     pub fn forAllSequences(self: CreatePublicationStmt) bool {
-        if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
+        if (c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
         return false;
     }
 };
@@ -2621,7 +2622,7 @@ pub const AlterPublicationStmt = struct {
     /// True for `SET ALL SEQUENCES`, added by PostgreSQL 19. Always false
     /// before PostgreSQL 19.
     pub fn forAllSequences(self: AlterPublicationStmt) bool {
-        if (comptime c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
+        if (c.PG_VERSION_NUM >= 190000) return self.raw.for_all_sequences;
         return false;
     }
 };
@@ -3032,7 +3033,7 @@ pub const ReindexStmt = struct {
         var options_it = (try self.options()).iterator();
         var enabled = false;
         while (options_it.next()) |option| {
-            if (std.mem.eql(u8, try option.name(), "concurrently")) {
+            if (mem.eql(u8, try option.name(), "concurrently")) {
                 enabled = try option.boolean();
             }
         }

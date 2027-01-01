@@ -1,6 +1,7 @@
 //! gucs: typed custom GUCs declared in a pguana manifest.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const pguana = @import("pguana");
@@ -72,7 +73,7 @@ fn checkApplicationName(value: ?[]const u8, source: pguana.GucSource) pguana.Guc
             .hint = "Use a shorter name.",
         } };
     }
-    if (!std.mem.startsWith(u8, text, "pguana-")) {
+    if (!mem.startsWith(u8, text, "pguana-")) {
         return .{ .reject = .{
             .message = "application_name must start with \"pguana-\"",
             .detail = "This example allows only pguana-prefixed names.",
@@ -91,7 +92,7 @@ fn normalizeApplicationName(
     _ = source;
     const text = value orelse return .accept;
     normalization_checks +|= 1;
-    if (std.mem.startsWith(u8, text, "UPPER:")) {
+    if (mem.startsWith(u8, text, "UPPER:")) {
         return .{ .replace = text["UPPER:".len..] };
     }
     return .accept;
@@ -104,12 +105,12 @@ fn acceptStringSetting(_: ?[]const u8, _: pguana.GucSource) pguana.GucCheckResul
 fn replaceDateStyle(value: ?[]const u8, source: pguana.GucSource) pguana.GucCheckResult {
     _ = source;
     const text = value orelse return .accept;
-    if (std.mem.eql(u8, text, "BOGUS")) return .{ .replace = "bogus" };
+    if (mem.eql(u8, text, "BOGUS")) return .{ .replace = "bogus" };
     return .accept;
 }
 
 fn rejectDateStyle(value: ?[]const u8, _: pguana.GucSource) pguana.GucCheckResult {
-    if (!std.mem.eql(u8, value orelse return .accept, "local-invalid")) return .accept;
+    if (!mem.eql(u8, value orelse return .accept, "local-invalid")) return .accept;
     return .{ .reject = .{ .message = "custom DateStyle rejection" } };
 }
 
@@ -610,12 +611,12 @@ fn testPreviousDiagnostics() !void {
     try testing.expectError(error.PgError, pguana.subtransaction(failDateStyle));
     const report = pguana.currentError();
     try testing.expect(report.sqlstate == .invalid_parameter_value);
-    try testing.expect(std.mem.find(
+    try testing.expect(mem.find(
         u8,
         report.message,
         "invalid value for parameter \"DateStyle\"",
     ) != null);
-    try testing.expect(std.mem.find(u8, report.detail, "Unrecognized key word") != null);
+    try testing.expect(mem.find(u8, report.detail, "Unrecognized key word") != null);
     try testing.expect(pguana.consumeError(error.PgError, .invalid_parameter_value));
 }
 
@@ -659,12 +660,12 @@ fn testReplacedValuePreviousFails() !void {
     try date_style_replace.install();
     try testing.expectError(error.PgError, pguana.subtransaction(failUpperCaseDateStyle));
     const report = pguana.currentError();
-    try testing.expect(std.mem.find(
+    try testing.expect(mem.find(
         u8,
         report.message,
         "invalid value for parameter \"DateStyle\": \"bogus\"",
     ) != null);
-    try testing.expect(std.mem.find(u8, report.detail, "Unrecognized key word") != null);
+    try testing.expect(mem.find(u8, report.detail, "Unrecognized key word") != null);
     try testing.expect(pguana.consumeError(error.PgError, .invalid_parameter_value));
 }
 

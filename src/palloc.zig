@@ -208,7 +208,7 @@ fn pinnedAlloc(
 
 fn pallocAlloc(mc: c.MemoryContext, len: usize, alignment: Alignment) ?[*]u8 {
     const bytes = pg_alloc.alloc(mc, len, alignment) orelse return null;
-    if (comptime runtime_safety) Tracker.record(mc, bytes, len, alignment);
+    if (runtime_safety) Tracker.record(mc, bytes, len, alignment);
     return bytes;
 }
 
@@ -220,7 +220,7 @@ fn currentFree(
 ) void {
     _ = ctx;
     _ = ret_addr;
-    if (comptime runtime_safety) {
+    if (runtime_safety) {
         Tracker.freeChecked(memory, alignment, null);
     } else if (memory.len > 0) {
         c.pfree(@ptrCast(memory.ptr));
@@ -234,7 +234,7 @@ fn pinnedFree(
     ret_addr: usize,
 ) void {
     _ = ret_addr;
-    if (comptime runtime_safety) {
+    if (runtime_safety) {
         const mc: c.MemoryContext = @ptrCast(@alignCast(ctx));
         Tracker.freeChecked(memory, alignment, mc);
     } else if (memory.len > 0) {

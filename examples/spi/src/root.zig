@@ -1125,7 +1125,7 @@ fn testXactCallbackUnregister() !void {
 }
 
 fn testStaleRows() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT 1::int", .{});
@@ -1134,7 +1134,7 @@ fn testStaleRows() !void {
 }
 
 fn testStaleStmt() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var stmt = try conn.prepare("SELECT 1::int", .{});
@@ -1143,7 +1143,7 @@ fn testStaleStmt() !void {
 }
 
 fn testFreedStmt() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var stmt = try conn.prepare("SELECT 1::int", .{});
@@ -1152,7 +1152,7 @@ fn testFreedStmt() !void {
 }
 
 fn testStaleCursor() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var cursor = try conn.openCursor("SELECT generate_series(1, 3)", .{});
@@ -1161,7 +1161,7 @@ fn testStaleCursor() !void {
 }
 
 fn testClosedCursor() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var cursor = try conn.openCursor("SELECT generate_series(1, 3)", .{});
@@ -1170,7 +1170,7 @@ fn testClosedCursor() !void {
 }
 
 fn testStaleCursorBatch() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var cursor = try conn.openCursor("SELECT generate_series(1, 6)", .{});
@@ -1181,7 +1181,7 @@ fn testStaleCursorBatch() !void {
 }
 
 fn testRowBeforeNext() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT 1::int", .{});
@@ -1189,7 +1189,7 @@ fn testRowBeforeNext() !void {
 }
 
 fn testSnapshotOutOfOrder() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var first = pguana.freshSnapshot();
     var second = pguana.freshSnapshot();
     defer second.end();
@@ -1197,7 +1197,7 @@ fn testSnapshotOutOfOrder() !void {
 }
 
 fn testRowAfterEnd() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     var rows = try conn.query("SELECT 1::int", .{});

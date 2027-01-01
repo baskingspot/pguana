@@ -46,7 +46,7 @@ comptime {
 }
 
 fn snapshotToken() SnapshotToken {
-    if (comptime runtime_safety) return DebugState.push();
+    if (runtime_safety) return DebugState.push();
     return {};
 }
 
@@ -156,7 +156,7 @@ pub const Snapshot = struct {
 
     pub fn end(self: *Snapshot) void {
         if (!self.active) return;
-        if (comptime runtime_safety) DebugState.pop(self.token);
+        if (runtime_safety) DebugState.pop(self.token);
         self.active = false;
         c.PopActiveSnapshot();
     }
@@ -177,7 +177,7 @@ pub fn freshSnapshot() Snapshot {
 
 fn invokeCatching(func: anytype) CallResult(@TypeOf(func)) {
     const F = @TypeOf(func);
-    if (comptime @typeInfo(F) == .@"fn") {
+    if (@typeInfo(F) == .@"fn") {
         const Ctx = struct {
             result: CallResult(F) = undefined,
         };

@@ -1,6 +1,7 @@
 //! parser: inspect raw PostgreSQL parse trees through pguana.parse.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const pguana = @import("pguana");
@@ -73,7 +74,7 @@ pub const extension = pguana.extension(.{
 const Operation = enum { update, delete };
 
 fn parseOperation(text: []const u8) ?Operation {
-    const trimmed = std.mem.trim(u8, text, " \t\r\n\x0b\x0c");
+    const trimmed = mem.trim(u8, text, " \t\r\n\x0b\x0c");
     if (std.ascii.eqlIgnoreCase(trimmed, "update")) return .update;
     if (std.ascii.eqlIgnoreCase(trimmed, "delete")) return .delete;
     return null;
@@ -1511,7 +1512,7 @@ fn testOptionErrorRecovered() !void {
     try testing.expectError(error.PgError, format.string());
     const report = pguana.currentError();
     try testing.expect(report.sqlstate == .syntax_error);
-    try testing.expect(std.mem.find(u8, report.message, "requires a parameter") != null);
+    try testing.expect(mem.find(u8, report.message, "requires a parameter") != null);
     try testing.expect(pguana.consumeError(error.PgError, .syntax_error));
     try testing.expect(!pguana.guard.isPoisoned());
     try testing.expect(try (try options.find("header")).?.boolean());
@@ -1565,7 +1566,7 @@ fn testCreateTable() !void {
         if (element.cast(pguana.ColumnDef)) |column| {
             columns += 1;
             const name = try column.name();
-            if (std.mem.eql(u8, name, "id")) {
+            if (mem.eql(u8, name, "id")) {
                 try testing.expectEqualStrings("int4", try typeText(column.typeName().?));
                 try testing.expect(column.rawDefault() == null);
                 try testing.expectEqualStrings("7", (try columnDefaultLiteral(column)).?);
@@ -1575,12 +1576,12 @@ fn testCreateTable() !void {
                 try testing.expect(constraint.name() == null);
                 const raw = constraint.rawExpression() orelse return error.MissingDefault;
                 try testing.expectEqualStrings("7", (try literalText(raw)).?);
-            } else if (std.mem.eql(u8, name, "label")) {
+            } else if (mem.eql(u8, name, "label")) {
                 try testing.expectEqualStrings("text", try typeText(column.typeName().?));
                 try testing.expectEqualStrings("draft", (try columnDefaultLiteral(column)).?);
-            } else if (std.mem.eql(u8, name, "active")) {
+            } else if (mem.eql(u8, name, "active")) {
                 try testing.expectEqualStrings("true", (try columnDefaultLiteral(column)).?);
-            } else if (std.mem.eql(u8, name, "blank")) {
+            } else if (mem.eql(u8, name, "blank")) {
                 try testing.expectEqualStrings("NULL", (try columnDefaultLiteral(column)).?);
                 const constraints = try column.constraints();
                 const constraint = constraints.get(0) orelse return error.MissingConstraint;
@@ -1588,7 +1589,7 @@ fn testCreateTable() !void {
                 const constant = raw.cast(pguana.RawConstant) orelse return error.ExpectedConstant;
                 try testing.expect(constant.isNull());
                 try testing.expect((try constant.value()) == null);
-            } else if (std.mem.eql(u8, name, "payload")) {
+            } else if (mem.eql(u8, name, "payload")) {
                 const type_name = try column.typeName().?.qualifiedName();
                 try testing.expectEqual(@as(usize, 2), type_name.len());
                 try testing.expectEqualStrings("app", type_name.get(0).?);
@@ -2321,7 +2322,7 @@ fn testCreatePublication() !void {
     try testing.expect(try (try options.find("publish_via_partition_root")).?.boolean());
     const all = try createPublication("CREATE PUBLICATION every FOR ALL TABLES");
     try testing.expect(all.forAllTables());
-    if (comptime pguana.pg_version >= 190000) {
+    if (pguana.pg_version >= 190000) {
         const pg19 = try createPublication(
             "CREATE PUBLICATION modern FOR ALL TABLES EXCEPT (TABLE app.audit), ALL SEQUENCES",
         );
@@ -2350,7 +2351,7 @@ fn testAlterPublication() !void {
     try testing.expect((try options.targets()).isEmpty());
     const publish = try (try options.options()).find("publish");
     try testing.expectEqualStrings("truncate", try publish.?.string());
-    if (comptime pguana.pg_version >= 190000) {
+    if (pguana.pg_version >= 190000) {
         const sequences = try alterPublication("ALTER PUBLICATION p SET ALL SEQUENCES");
         try testing.expect(sequences.forAllSequences());
         const except = try alterPublication(

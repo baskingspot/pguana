@@ -145,7 +145,7 @@ fn hasInlineLayout(comptime T: type) bool {
 /// TimestampTz, Oid, Char); it returns null for nulls, more than one
 /// dimension, or an alignment it cannot honor.
 pub fn Array(comptime T: type) type {
-    if (comptime @typeInfo(T) == .optional) {
+    if (@typeInfo(T) == .optional) {
         @compileError("pguana: Array(T) element type must not be optional; use []const ?T");
     }
     return struct {
@@ -479,7 +479,7 @@ pub const FnCall = struct {
         const alloc = try self.allocator();
         const alignment = comptime mem.Alignment.fromByteUnits(extraAlignment(T));
         const offset = comptime extraValueOffset(T);
-        const total = comptime offset + @max(@sizeOf(T), 1);
+        const total = offset + @max(@sizeOf(T), 1);
         const bytes = try alloc.alignedAlloc(u8, alignment, total);
         const header: *ExtraHeader = @ptrCast(@alignCast(bytes.ptr));
         header.* = .{ .type_tag = extraTypeTag(T) };
@@ -596,7 +596,7 @@ fn Rows(comptime T: type, comptime kind: SrfKind) type {
                     s.deinit();
                 }
             };
-            const has_deinit = comptime @hasDecl(State, "deinit");
+            const has_deinit = @hasDecl(State, "deinit");
             return .{ .source = .{ .iter = .{
                 .ctx = copy,
                 .next_fn = Fn.next,
@@ -849,7 +849,7 @@ pub fn checkOidWith(
     comptime Registry: type,
 ) err.Error!void {
     if (oid == 0) return;
-    if (comptime @typeInfo(T) == .optional) {
+    if (@typeInfo(T) == .optional) {
         return checkOidWith(@typeInfo(T).optional.child, oid, Registry);
     }
     if (T == AnyElement or T == FnCall or T == void) return;
@@ -1135,7 +1135,7 @@ fn decodeArrayWith(
     comptime Registry: type,
 ) err.Error!T {
     const E = @typeInfo(T).pointer.child;
-    const optional_elem = comptime @typeInfo(E) == .optional;
+    const optional_elem = @typeInfo(E) == .optional;
     const Elem = if (optional_elem) @typeInfo(E).optional.child else E;
     const actual_elm_oid = if (array_oid != 0)
         shim.pguana_array_element_type(array_oid)
@@ -1155,7 +1155,7 @@ fn decodeArrayWith(
     const out = try palloc.allocator.alloc(E, n);
     var i: usize = 0;
     while (i < n) : (i += 1) {
-        if (comptime optional_elem) {
+        if (optional_elem) {
             if (nulls[i]) {
                 out[i] = null;
             } else {
@@ -1178,7 +1178,7 @@ fn encodeArrayWith(
     comptime Registry: type,
 ) err.Error!c.Datum {
     const E = @typeInfo(T).pointer.child;
-    const optional_elem = comptime @typeInfo(E) == .optional;
+    const optional_elem = @typeInfo(E) == .optional;
     const Elem = if (optional_elem) @typeInfo(E).optional.child else E;
     const elm_oid = if (comptime Registry.has(Elem))
         if (array_oid != 0)
@@ -1194,7 +1194,7 @@ fn encodeArrayWith(
     const nulls = try gpa.alloc(bool, n);
     defer gpa.free(nulls);
     for (items, 0..) |item, i| {
-        if (comptime optional_elem) {
+        if (optional_elem) {
             if (item) |v| {
                 datums[i] = try encodeDatumInner(Elem, v, elm_oid, Registry);
                 nulls[i] = false;
@@ -1233,7 +1233,7 @@ pub fn encodeMaybeWith(
 }
 
 fn pureScalar(comptime T: type) bool {
-    if (comptime @typeInfo(T) == .optional) return pureScalar(@typeInfo(T).optional.child);
+    if (@typeInfo(T) == .optional) return pureScalar(@typeInfo(T).optional.child);
     return T == bool or T == i16 or T == i32 or T == i64 or T == f32 or T == f64 or
         T == Date or T == Time or T == Timestamp or T == TimestampTz or
         T == Oid or T == Char or T == Lsn or T == Xid;
@@ -1269,7 +1269,7 @@ fn encodeSrfWith(
     );
     const expands_composite = comptime kind == .setof and Registry.has(row_type) and
         Registry.desc(row_type).kind == .composite;
-    const ncols: usize = if (comptime kind == .table or expands_composite)
+    const ncols: usize = if (kind == .table or expands_composite)
         @typeInfo(row_type).@"struct".field_names.len
     else
         1;
@@ -1287,7 +1287,7 @@ fn encodeSrfWith(
     const needs_scratch = comptime srfNeedsScratch(kind, row_type, expands_composite);
     const previous: palloc.MemoryContext = .current();
     const scratch: ?palloc.MemoryContext = if (needs_scratch)
-        try palloc.MemoryContext.init("pguana srf row", .{})
+        try .init("pguana srf row", .{})
     else
         null;
     defer if (scratch) |ctx| ctx.deinit();
@@ -1301,7 +1301,7 @@ fn encodeSrfWith(
         };
         var datums: [ncols]c.Datum = undefined;
         var nulls: [ncols]bool = undefined;
-        if (comptime kind == .table or expands_composite) {
+        if (kind == .table or expands_composite) {
             const info = @typeInfo(row_type).@"struct";
             inline for (info.field_names, info.field_types, 0..) |fname, ftype, i| {
                 const encoded = try encodeMaybeWith(

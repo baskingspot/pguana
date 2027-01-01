@@ -419,7 +419,7 @@ pub fn checkString(
     comptime name: []const u8,
     comptime handler: fn (?[]const u8, Source) CheckResult,
 ) type {
-    if (comptime mem.findScalar(u8, name, 0) != null) {
+    if (mem.findScalar(u8, name, 0) != null) {
         @compileError("pguana: GUC name must not contain a NUL byte");
     }
 

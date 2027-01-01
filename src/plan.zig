@@ -262,7 +262,7 @@ pub const Plan = struct {
 
     /// True when this plan node has type `T`.
     pub fn is(self: Plan, comptime T: type) bool {
-        if (comptime !@hasDecl(T, "node_tag")) {
+        if (!@hasDecl(T, "node_tag")) {
             @compileError("pguana: plan view type must declare node_tag");
         }
         return self.tag() == T.node_tag;
@@ -271,7 +271,7 @@ pub const Plan = struct {
     /// Check the plan tag and return the typed view, or null for another node
     /// kind.
     pub fn cast(self: Plan, comptime T: type) ?T {
-        if (comptime !@hasDecl(T, "node_tag")) {
+        if (!@hasDecl(T, "node_tag")) {
             @compileError("pguana: plan view type must declare node_tag");
         }
         if (self.tag() != T.node_tag) return null;

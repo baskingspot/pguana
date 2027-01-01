@@ -156,7 +156,7 @@ pub const Boundary = struct {
             shim.pguana_boundary_leave(false);
             rethrow(error.PgError);
         }
-        if (comptime runtime_safety) {
+        if (runtime_safety) {
             assert(c.CurrentMemoryContext == self.entry_mc);
         }
         const depth = shim.pguana_boundary_depth;
@@ -189,7 +189,7 @@ pub const Boundary = struct {
 };
 
 fn captureCurrentContext() EntryMc {
-    if (comptime runtime_safety) return c.CurrentMemoryContext;
+    if (runtime_safety) return c.CurrentMemoryContext;
     return {};
 }
 

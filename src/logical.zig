@@ -68,7 +68,7 @@ comptime {
 }
 
 fn debugWritable(value: bool) Writable {
-    if (comptime runtime_safety) return value;
+    if (runtime_safety) return value;
     return {};
 }
 
@@ -104,7 +104,7 @@ pub const Context = struct {
     }
 
     pub fn prepareWrite(self: *Context, last_write: bool) err.Error!void {
-        if (comptime runtime_safety) assert(self.writable);
+        if (runtime_safety) assert(self.writable);
         try guard.call(shim.pguana_logical_prepare_write, .{ self.raw, last_write });
         self.prepared = true;
     }

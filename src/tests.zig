@@ -206,7 +206,7 @@ pub fn tests(comptime options: anytype) type {
         if (@hasField(@TypeOf(options), "postgresql_conf")) break :blk options.postgresql_conf;
         break :blk &.{};
     };
-    const has_setup = comptime @hasField(@TypeOf(options), "setup");
+    const has_setup = @hasField(@TypeOf(options), "setup");
     return struct {
         pub fn writeSchema(writer: anytype) !void {
             @setEvalBranchQuota(1_000_000);

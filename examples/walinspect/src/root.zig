@@ -118,7 +118,7 @@ fn testBadStart() !void {
 }
 
 fn testStaleRecord() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     var conn = try pguana.spi.connect();
     defer conn.finish();
     const start = pguana.wal.currentLsn();

@@ -49,7 +49,7 @@ pub fn logFn(
         .info => .log,
         .debug => .debug,
     };
-    if (comptime scope == .default) {
+    if (scope == .default) {
         emit(pg_level, format, args);
     } else {
         emit(pg_level, @tagName(scope) ++ ": " ++ format, args);

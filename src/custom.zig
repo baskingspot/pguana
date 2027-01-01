@@ -66,7 +66,7 @@ pub fn Registry(comptime table: anytype) type {
 
         // ziglint-ignore: Z005 -- Registry-style lookup returns a type
         pub fn desc(comptime ZigType: type) type {
-            const i = comptime indexOf(ZigType);
+            const i = indexOf(ZigType);
             if (i == names.len) {
                 @compileError(
                     "pguana: type " ++ @typeName(ZigType) ++ " is not declared in .types",
@@ -125,7 +125,7 @@ pub fn enumType(comptime T: type, comptime options: anytype) type {
     if (@typeInfo(T) != .@"enum") {
         @compileError("pguana: pguana.enumType requires an enum type, got " ++ @typeName(T));
     }
-    const name_override = comptime stringOption(options, "name");
+    const name_override = stringOption(options, "name");
     return struct {
         pub const kind: Kind = .@"enum";
         pub const ZigType = T;
@@ -190,7 +190,7 @@ pub fn composite(comptime T: type, comptime options: anytype) type {
     if (info.@"struct".field_names.len == 0) {
         @compileError("pguana: pguana.composite requires at least one field");
     }
-    const name_override = comptime stringOption(options, "name");
+    const name_override = stringOption(options, "name");
     return struct {
         pub const kind: Kind = .composite;
         pub const ZigType = T;
@@ -312,7 +312,7 @@ pub fn base(comptime T: type, comptime options: anytype) type {
     if (!hasSet(options, "decode")) {
         @compileError("pguana: pguana.base requires .decode");
     }
-    const name_override = comptime stringOption(options, "name");
+    const name_override = stringOption(options, "name");
     return struct {
         const Self = @This();
 

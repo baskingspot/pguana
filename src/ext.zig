@@ -137,21 +137,21 @@ pub fn function(comptime impl: anytype, comptime options: anytype) type {
     if (fn_info.is_generic) @compileError("pguana: generic functions cannot be exported");
     if (fn_info.attrs.varargs) @compileError("pguana: C variadic functions cannot be exported");
 
-    const args = comptime argsFromOptions(options);
-    const sql_name: ?[]const u8 = comptime optionOrDefault(?[]const u8, options, "name", null);
-    const volatility: Volatility = comptime optionOrDefault(
+    const args = argsFromOptions(options);
+    const sql_name: ?[]const u8 = optionOrDefault(?[]const u8, options, "name", null);
+    const volatility: Volatility = optionOrDefault(
         Volatility,
         options,
         "volatility",
         .@"volatile",
     );
-    const parallel: Parallel = comptime optionOrDefault(Parallel, options, "parallel", .unsafe);
-    const strict_opt: Strict = comptime optionOrDefault(Strict, options, "strict", .infer);
-    const schema: ?[]const u8 = comptime optionOrDefault(?[]const u8, options, "schema", null);
-    const cost: ?f64 = comptime optionOrDefault(?f64, options, "cost", null);
-    const rows: ?f64 = comptime optionOrDefault(?f64, options, "rows", null);
-    const leakproof: bool = comptime optionOrDefault(bool, options, "leakproof", false);
-    const security: Security = comptime optionOrDefault(Security, options, "security", .invoker);
+    const parallel: Parallel = optionOrDefault(Parallel, options, "parallel", .unsafe);
+    const strict_opt: Strict = optionOrDefault(Strict, options, "strict", .infer);
+    const schema: ?[]const u8 = optionOrDefault(?[]const u8, options, "schema", null);
+    const cost: ?f64 = optionOrDefault(?f64, options, "cost", null);
+    const rows: ?f64 = optionOrDefault(?f64, options, "rows", null);
+    const leakproof: bool = optionOrDefault(bool, options, "leakproof", false);
+    const security: Security = optionOrDefault(Security, options, "security", .invoker);
 
     const param_count = comptime blk: {
         var n: usize = 0;

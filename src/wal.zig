@@ -54,7 +54,7 @@ const DebugState = if (runtime_safety) struct {
 } else struct {};
 
 inline fn assertRecordLive(token: ReaderToken) void {
-    if (comptime runtime_safety) DebugState.assertToken(token);
+    if (runtime_safety) DebugState.assertToken(token);
 }
 
 comptime {
@@ -174,8 +174,8 @@ pub const Reader = struct {
             .desc_context = desc_context,
             .mode = options.mode,
             .at_end = false,
-            .reader_id = if (comptime runtime_safety) DebugState.newReader() else {},
-            .generation = if (comptime runtime_safety) 0 else {},
+            .reader_id = if (runtime_safety) DebugState.newReader() else {},
+            .generation = if (runtime_safety) 0 else {},
         };
         errdefer reader.deinit();
         const found = try guard.call(shim.pguana_wal_find_next, .{
@@ -189,7 +189,7 @@ pub const Reader = struct {
     }
 
     pub fn deinit(self: *Reader) void {
-        if (comptime runtime_safety) DebugState.removeReader(self.reader_id);
+        if (runtime_safety) DebugState.removeReader(self.reader_id);
         // ziglint-ignore: Z026 -- cleanup drops XLogReaderFree status; it returns void
         _ = guard.call(shim.pguana_wal_reader_free, .{self.state}) catch {};
         self.context.deinit();
@@ -240,14 +240,14 @@ pub const Reader = struct {
     }
 
     inline fn bumpGeneration(self: *Reader) void {
-        if (comptime runtime_safety) {
+        if (runtime_safety) {
             self.generation += 1;
             DebugState.setGeneration(self.reader_id, self.generation);
         }
     }
 
     inline fn token(self: *const Reader) ReaderToken {
-        if (comptime runtime_safety) {
+        if (runtime_safety) {
             return .{ .id = self.reader_id, .generation = self.generation };
         }
         return {};

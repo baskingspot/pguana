@@ -2,6 +2,7 @@
 //! cross-check the safe wrappers against PostgreSQL directly.
 
 const std = @import("std");
+const mem = std.mem;
 const testing = std.testing;
 
 const pguana = @import("pguana");
@@ -245,13 +246,15 @@ fn testHookChain() !void {
     defer pguana.hooks.fmgr.remove();
     const context: pguana.MemoryContext = try .init("hook chain", .{});
     defer context.deinit();
-    var info = std.mem.zeroes(c.FmgrInfo);
+    var info = mem.zeroes(c.FmgrInfo);
     info.fn_mcxt = context.raw;
     var private: c.Datum = 0;
     for (0..2) |_| {
         for (0..2) |_| {
+            // ziglint-ignore-start: Z035 -- set() replaces c.fmgr_hook; `old` is only for restore
             c.fmgr_hook.?(c.FHET_START, &info, &private);
             c.fmgr_hook.?(c.FHET_END, &info, &private);
+            // ziglint-ignore-end
         }
         context.reset();
     }
@@ -419,7 +422,7 @@ const ManualHook = struct {
             });
         }
         var self: ManualHook = .{
-            .info = std.mem.zeroes(pguana.c.FmgrInfo),
+            .info = mem.zeroes(pguana.c.FmgrInfo),
             .slot = 0,
             .context = context,
             .old_hook = old_hook,
@@ -996,8 +999,8 @@ fn expectFnExtraTagMismatch(
     second_initial: Second,
 ) !void {
     var fcinfo: pguana.c.FunctionCallInfoBaseData =
-        std.mem.zeroes(pguana.c.FunctionCallInfoBaseData);
-    var flinfo: pguana.c.FmgrInfo = std.mem.zeroes(pguana.c.FmgrInfo);
+        mem.zeroes(pguana.c.FunctionCallInfoBaseData);
+    var flinfo: pguana.c.FmgrInfo = mem.zeroes(pguana.c.FmgrInfo);
     const context: pguana.MemoryContext = try .init("fn extra mismatch", .{});
     defer context.deinit();
     flinfo.fn_mcxt = context.raw;
@@ -1062,7 +1065,7 @@ fn testFnExtraNoCallSite() !void {
         "SELECT 'fn_extra_direct(integer)'::regprocedure::oid",
         .{},
     )).?;
-    var info: pguana.c.FmgrInfo = std.mem.zeroes(pguana.c.FmgrInfo);
+    var info: pguana.c.FmgrInfo = mem.zeroes(pguana.c.FmgrInfo);
     try pguana.guard.call(pguana.c.fmgr_info, .{ oid.value, &info });
     const Direct = struct {
         const Self = @This();

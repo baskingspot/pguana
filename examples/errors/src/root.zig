@@ -348,7 +348,7 @@ fn testMemoryContext() !void {
 }
 
 fn testPallocDoubleFree() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     const gpa = pguana.allocator;
     const buf = try gpa.alloc(u8, 8);
     gpa.free(buf);
@@ -356,14 +356,14 @@ fn testPallocDoubleFree() !void {
 }
 
 fn testPallocWrongLength() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     const gpa = pguana.allocator;
     const buf = try gpa.alloc(u8, 8);
     gpa.free(buf[0..4]);
 }
 
 fn testPallocAfterReset() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     const ctx: pguana.MemoryContext = try .init("pguana debug reset test", .{});
     const gpa = ctx.allocator();
     const buf = try gpa.alloc(u8, 8);
@@ -372,7 +372,7 @@ fn testPallocAfterReset() !void {
 }
 
 fn testPallocWrongContext() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     const first: pguana.MemoryContext = try .init("pguana first", .{});
     const second: pguana.MemoryContext = try .init("pguana second", .{});
     const buf = try first.allocator().alloc(u8, 8);
@@ -380,7 +380,7 @@ fn testPallocWrongContext() !void {
 }
 
 fn testDeleteCurrentContext() !void {
-    if (comptime !runtime_safety) return;
+    if (!runtime_safety) return;
     const ctx: pguana.MemoryContext = .current();
     ctx.deinit();
 }

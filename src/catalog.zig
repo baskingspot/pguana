@@ -496,12 +496,12 @@ pub fn lookup(comptime cache: SysCache, keys: anytype) err.Error!?SysCacheTuple 
 }
 
 fn keyKindFor(comptime T: type) ?cache_specs.KeyKind {
-    if (comptime T == types.Oid) return .oid;
+    if (T == types.Oid) return .oid;
     if (comptime isNameKey(T)) return .name;
-    if (comptime T == i16) return .int2;
-    if (comptime T == i32 or T == c_int) return .int4;
-    if (comptime T == types.Char) return .char;
-    if (comptime T == bool) return .bool;
+    if (T == i16) return .int2;
+    if (T == i32 or T == c_int) return .int4;
+    if (T == types.Char) return .char;
+    if (T == bool) return .bool;
     return null;
 }
 
@@ -537,17 +537,17 @@ fn isNameKey(comptime T: type) bool {
 
 fn keyDatum(value: anytype, name_buf: *types.Name) err.Error!c.Datum {
     const T = @TypeOf(value);
-    if (comptime T == types.Oid) return c.ObjectIdGetDatum(value.value);
-    if (comptime T == types.Char) return c.CharGetDatum(value.value);
+    if (T == types.Oid) return c.ObjectIdGetDatum(value.value);
+    if (T == types.Char) return c.CharGetDatum(value.value);
     if (comptime isNameKey(T)) {
         const name_ptr: *const anyopaque = @ptrCast(&name_buf.data);
-        if (comptime T == types.Name) {
+        if (T == types.Name) {
             if (value.data[types.name_data_len - 1] != 0) {
                 return err.raise(.invalid_text_representation, "unterminated catalog name", .{});
             }
             name_buf.* = value;
         } else {
-            const bytes: []const u8 = if (comptime T == []const u8) value else value[0..];
+            const bytes: []const u8 = if (T == []const u8) value else value[0..];
             if (mem.findScalar(u8, bytes, 0) != null) {
                 return err.raise(.invalid_text_representation, "NUL in catalog name", .{});
             }
@@ -556,9 +556,9 @@ fn keyDatum(value: anytype, name_buf: *types.Name) err.Error!c.Datum {
         }
         return c.PointerGetDatum(name_ptr);
     }
-    if (comptime T == i16) return c.Int16GetDatum(value);
-    if (comptime T == i32 or T == c_int) return c.Int32GetDatum(value);
-    if (comptime T == bool) return c.BoolGetDatum(value);
+    if (T == i16) return c.Int16GetDatum(value);
+    if (T == i32 or T == c_int) return c.Int32GetDatum(value);
+    if (T == bool) return c.BoolGetDatum(value);
     @compileError("pguana: unsupported syscache key type " ++ @typeName(T));
 }
 
