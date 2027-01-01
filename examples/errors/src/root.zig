@@ -103,17 +103,9 @@ fn wrapCurrent() !i32 {
     });
 }
 
-fn isSyntaxError() bool {
-    const code = pguana.err.SqlState.fromSlice(pguana.err.current().sqlstate) orelse return false;
-    return code == .syntax_error;
-}
-
 fn parseOk(sql: []const u8) !bool {
     _ = pguana.parse.raw(sql) catch |e| {
-        if (e == error.PgError and isSyntaxError()) {
-            pguana.err.clear();
-            return false;
-        }
+        if (pguana.err.consume(e, .syntax_error)) return false;
         return e;
     };
     return true;
@@ -128,6 +120,7 @@ fn logMessages() i32 {
 
 pub const tests = pguana.tests(.{
     .cases = .{
+        pguana.case("custom SQLSTATE survives a mismatch", testCustomState, .{}),
         pguana.case("raises a message", testRaise, .{
             .expect_error = .{
                 .sqlstate = .invalid_parameter_value,
@@ -302,6 +295,20 @@ fn testWrapCurrentDetail() !void {
     try testing.expectEqualStrings("wrapped", report.message);
     try testing.expectEqualStrings("division by zero", report.detail);
     pguana.err.clear();
+}
+
+fn testCustomState() !void {
+    const state: pguana.err.SqlState = .fromBytes("ZZ999");
+    const e = pguana.err.raise(state, "custom", .{ .detail = "detail", .hint = "hint" });
+    try testing.expect(!pguana.err.consume(e, .unique_violation));
+    const report = pguana.err.current();
+    try testing.expect(report.sqlstate == state);
+    try testing.expectEqualStrings("custom", report.message);
+    try testing.expectEqualStrings("detail", report.detail);
+    try testing.expectEqualStrings("hint", report.hint);
+    try testing.expect(pguana.err.consume(e, state));
+    try testing.expect(pguana.err.current().sqlstate == null);
+    try testing.expectEqualStrings("ZZ999", &report.sqlstate.?.code());
 }
 
 fn testParseOk() !void {

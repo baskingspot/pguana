@@ -357,16 +357,16 @@ fn testSetRoleState() !void {
 fn testUnknownRoleCaught() !void {
     try testing.expect((try pguana.role.findByName("pguana_roles_missing")) == null);
     try testing.expect((try pguana.role.findByOid(.{ .value = 2147483647 })) == null);
-    try testing.expectEqualStrings("", pguana.err.current().sqlstate);
+    try testing.expect(pguana.err.current().sqlstate == null);
     try testing.expectEqualStrings("", pguana.err.current().message);
     try testing.expect(!pguana.guard.isPoisoned());
     try testing.expectError(error.PgError, pguana.role.oidFromName("pguana_roles_missing"));
     const report = pguana.err.current();
-    try testing.expectEqualStrings("42704", report.sqlstate);
+    try testing.expect(report.sqlstate == .undefined_object);
     try testing.expect(mem.find(u8, report.message, "does not exist") != null);
     pguana.err.clear();
     try testing.expect((try pguana.role.findByName("pguana_roles_missing")) == null);
-    try testing.expectEqualStrings("", pguana.err.current().sqlstate);
+    try testing.expect(pguana.err.current().sqlstate == null);
     try testing.expect(!pguana.guard.isPoisoned());
     var conn = try pguana.spi.connect();
     defer conn.finish();

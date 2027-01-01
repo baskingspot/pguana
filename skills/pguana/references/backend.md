@@ -24,7 +24,7 @@ Use `pguana.allocator` for backend allocations. Never use `std.heap.c_allocator`
 
 ## Postgres errors
 
-Wrap recoverable database work in `pguana.txn.subtransaction`. Pass a function or a struct with `pub fn call(self: @This()) !void`. Catch outside the subtransaction. After rollback compare `pguana.err.current().sqlstate` as bytes with `std.mem.eql(u8, state, "23505")` for a unique violation. Clear only an expected error with `pguana.err.clear()`. Propagate every other error, including cancellation. A Zig `catch` alone cannot repair a failed transaction.
+Wrap recoverable database work in `pguana.txn.subtransaction`. Pass a function or a struct with `pub fn call(self: @This()) !void`. Catch outside the subtransaction. After rollback, use `if (!pguana.err.consume(e, .unique_violation)) return e;` to clear only that error. Inspect `pguana.err.current().sqlstate` as a nullable enum. Never put `clear()` in an `errdefer`: the caller needs the report on failure. A Zig `catch` alone cannot repair a failed transaction.
 
 Prefer typed wrappers. For a raw call, check the matching Postgres source for `ERROR`, ownership and cleanup requirements. A C signature alone cannot establish them.
 

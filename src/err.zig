@@ -95,26 +95,45 @@ pub fn rethrow(e: anyerror) noreturn {
 }
 
 pub const Report = struct {
-    sqlstate: []const u8,
+    /// Null when no report is pending. Unnamed codes retain their five bytes.
+    sqlstate: ?SqlState,
     message: []const u8,
     detail: []const u8,
     hint: []const u8,
 };
 
-/// The pending report, borrowed from the shim's slot.
+fn pendingState() ?SqlState {
+    if (!shim.pguana_slot_live) return null;
+    return .fromBytes(shim.pguana_slot_sqlstate()[0..5]);
+}
+
+/// The SQLSTATE is a value. The message, detail, and hint borrow the pending slot.
 pub fn current() Report {
     return .{
-        .sqlstate = mem.span(shim.pguana_slot_sqlstate()),
+        .sqlstate = pendingState(),
         .message = mem.span(shim.pguana_slot_message()),
         .detail = mem.span(shim.pguana_slot_detail()),
         .hint = mem.span(shim.pguana_slot_hint()),
     };
 }
 
-pub fn clear() void {
-    if (shim.pguana_is_poisoned() or shim.pguana_is_cancel_pending()) return;
-    if (shim.pguana_slot_is_outer()) return;
+/// Clear a matching, recoverable Postgres error and return true.
+/// On false, propagate the original error. Its report remains intact.
+pub fn consume(e: anyerror, expected: SqlState) bool {
+    if (e != error.PgError or expected == .query_canceled) return false;
+    if (pendingState() != expected or !canClear()) return false;
     shim.pguana_slot_clear();
+    return true;
+}
+
+fn canClear() bool {
+    return !shim.pguana_is_poisoned() and
+        !shim.pguana_is_cancel_pending() and !shim.pguana_slot_is_outer();
+}
+
+/// Discard a handled report. Prefer consume when you expect one SQLSTATE.
+pub fn clear() void {
+    if (canClear()) shim.pguana_slot_clear();
 }
 
 /// One exported function/callback boundary. Enter before running user code,

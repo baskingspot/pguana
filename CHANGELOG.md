@@ -11,6 +11,8 @@ All notable changes to pguana are recorded here. The format follows
 
 ### Added
 
+- `pguana.err.current().sqlstate` returns `?SqlState`. Compare it with `.unique_violation` or use `pguana.err.consume(e, .unique_violation)` to match and clear a recoverable error.
+
 - `pguana.TypeOid`, named built-in PostgreSQL type OIDs (including `event_trigger`) with `toOid()`/`fromOid()` conversion to the general `pguana.Oid`; `Oid` keeps `.value` and gains `Oid.invalid` and `isValid()`. Custom type OIDs round-trip through SQL and SPI. `AnyElement.typeOid()`, `AnyArray.elementOid()` and `logical.Relation.columnType()` return `TypeOid`. `FnCall.collation()` returns `Oid`.
 - `pguana.parse.raw(sql)` for guarded raw SQL parsing, `pguana.List(T)` for borrowed typed PostgreSQL lists, and `pguana.nodes` with `NodeTag`, `Node.tag()`/`cast()`, and typed `RawStmt`, `UpdateStmt`, `DeleteStmt`, and `SelectStmt` wrappers. Parse errors return `error.PgError` without poisoning; query cancellation stays fatal. `pguana.hooks.UtilityTag` is now an alias for `pguana.NodeTag`.
 - Inspect analyzed expressions with `args.analyzedQuery()` and `Query.walk`. Use `args.nextGuarded()` when a hook must run cleanup after a Postgres error.

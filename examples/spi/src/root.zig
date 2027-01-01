@@ -151,9 +151,8 @@ fn failingInsert() !void {
 
 fn spiSubtransactionRecover() !i64 {
     pguana.txn.subtransaction(failingInsert) catch |e| {
-        if (e != error.PgError) return e;
+        if (!pguana.err.consume(e, .division_by_zero)) return e;
     };
-    pguana.err.clear();
     var conn = try pguana.spi.connect();
     defer conn.finish();
     return (try conn.queryOne(
@@ -486,7 +485,8 @@ fn testDomainAndTextFamily() !void {
 fn testCancelRethrows() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
-    _ = conn.exec("SELECT pg_cancel_backend(pg_backend_pid())", .{}) catch {
+    _ = conn.exec("SELECT pg_cancel_backend(pg_backend_pid())", .{}) catch |e| {
+        try testing.expect(!pguana.err.consume(e, .query_canceled));
         pguana.err.clear();
     };
 }
@@ -517,7 +517,8 @@ fn testSwallowedSpiError() !void {
     var conn = try pguana.spi.connect();
     defer conn.finish();
     _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
-    _ = conn.exec("INSERT INTO pguana_uq VALUES (1), (1)", .{}) catch {
+    _ = conn.exec("INSERT INTO pguana_uq VALUES (1), (1)", .{}) catch |e| {
+        try testing.expect(!pguana.err.consume(e, .unique_violation));
         pguana.err.clear();
     };
 }
@@ -527,8 +528,14 @@ fn testPartialInsert() !void {
     defer conn.finish();
     _ = try conn.exec("CREATE TEMP TABLE pguana_uq (k int primary key)", .{});
     try testing.expectError(error.PgError, pguana.txn.subtransaction(FailingInsert{}));
-    try testing.expectEqualStrings("23505", pguana.err.current().sqlstate);
-    pguana.err.clear();
+    const report = pguana.err.current();
+    try testing.expect(report.sqlstate == .unique_violation);
+    try testing.expect(!pguana.err.consume(error.OutOfMemory, .unique_violation));
+    try testing.expect(!pguana.err.consume(error.PgError, .division_by_zero));
+    try testing.expect(pguana.err.current().sqlstate == .unique_violation);
+    try testing.expect(pguana.err.consume(error.PgError, .unique_violation));
+    try testing.expect(pguana.err.current().sqlstate == null);
+    try testing.expect(!pguana.err.consume(error.PgError, .unique_violation));
     const count = (try conn.execRowsOne(i64, "SELECT count(*) FROM pguana_uq", .{})).?;
     try testing.expectEqual(@as(i64, 0), count);
 }
@@ -800,10 +807,10 @@ fn testSpiPreparedMismatch() !void {
     var stmt = try conn.prepare("SELECT $1::bigint", .{i64});
     defer stmt.free();
     try testing.expectError(error.PgError, stmt.queryOne(i64, .{@as(i32, 1)}));
-    try testing.expectEqualStrings("42804", pguana.err.current().sqlstate);
+    try testing.expect(pguana.err.current().sqlstate == .datatype_mismatch);
     pguana.err.clear();
     try testing.expectError(error.PgError, stmt.queryOne(i64, .{}));
-    try testing.expectEqualStrings("22023", pguana.err.current().sqlstate);
+    try testing.expect(pguana.err.current().sqlstate == .invalid_parameter_value);
     pguana.err.clear();
 }
 
@@ -813,7 +820,7 @@ fn testSpiStatusError() !void {
     const result = conn.query("SELECT 1", .{});
     try testing.expectError(error.PgError, result);
     const report = pguana.err.current();
-    try testing.expectEqualStrings("XX000", report.sqlstate);
+    try testing.expect(report.sqlstate == .internal_error);
     try testing.expect(mem.find(u8, report.message, "SPI query failed") != null);
     try testing.expect(mem.find(u8, report.message, "SPI_ERROR_UNCONNECTED") != null);
     pguana.err.clear();
@@ -823,7 +830,7 @@ fn testSubtransactionRollback() !void {
     const outcome = pguana.txn.subtransaction(failingInsert);
     try testing.expectError(error.PgError, outcome);
     const report = pguana.err.current();
-    try testing.expectEqualStrings("22012", report.sqlstate);
+    try testing.expect(report.sqlstate == .division_by_zero);
     try testing.expect(mem.find(u8, report.message, "division by zero") != null);
     pguana.err.clear();
 

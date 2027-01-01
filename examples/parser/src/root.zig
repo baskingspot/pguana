@@ -27,17 +27,9 @@ fn parseOperation(text: []const u8) ?Operation {
     return null;
 }
 
-fn isSyntaxError() bool {
-    const code = pguana.err.SqlState.fromSlice(pguana.err.current().sqlstate) orelse return false;
-    return code == .syntax_error;
-}
-
 fn parseOk(sql: []const u8) !bool {
     _ = pguana.parse.raw(sql) catch |e| {
-        if (e == error.PgError and isSyntaxError()) {
-            pguana.err.clear();
-            return false;
-        }
+        if (pguana.err.consume(e, .syntax_error)) return false;
         return e;
     };
     return true;
@@ -46,10 +38,7 @@ fn parseOk(sql: []const u8) !bool {
 fn hasWhereClause(sql: []const u8, operation_text: []const u8) !bool {
     const operation = parseOperation(operation_text) orelse return false;
     const statements = pguana.parse.raw(sql) catch |e| {
-        if (e == error.PgError and isSyntaxError()) {
-            pguana.err.clear();
-            return false;
-        }
+        if (pguana.err.consume(e, .syntax_error)) return false;
         return e;
     };
     var saw = false;

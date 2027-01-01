@@ -115,9 +115,7 @@ fn testForwardError() !void {
     watch_forward = true;
     defer watch_forward = false;
     pguana.txn.subtransaction(Duplicate{}) catch |e| {
-        if (e != error.PgError) return e;
-        if (!std.mem.eql(u8, pguana.err.current().sqlstate, "42P07")) return e;
-        pguana.err.clear();
+        if (!pguana.err.consume(e, .duplicate_table)) return e;
         return testing.expect(cleaned_up);
     };
     return error.ExpectedDuplicateTable;
