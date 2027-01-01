@@ -233,7 +233,7 @@ fn stripNulls(input: []const ?i32) ![]const i32 {
 
 Xata made [the same observation about Zig and Postgres](https://xata.io/blog/introducing-pgzx) in its introduction to pgzx. See the [array extension](https://github.com/baskingspot/pguana/blob/main/examples/arrays/src/root.zig#L148-L154) for the full example.
 
-What if Postgres resets the context first and your Zig code tries to free the list later? In `Debug` and `ReleaseSafe`, [pguana checks for that mistake](#memory-context-checks).
+What if Postgres resets the context first and your Zig code tries to free the list later? In `debug` and `safe`, [pguana checks for that mistake](#memory-context-checks).
 
 <a id="beyond-the-wrappers"></a>
 
@@ -478,7 +478,7 @@ A switch changes the backend pointer, not the tree. If you create two children o
 
 ## Memory context checks
 
-Postgres can free a buffer without a call to Zig's `free`. In `Debug` and `ReleaseSafe`, pguana registers a callback with Postgres for each context that holds tracked allocations. When Postgres resets or deletes the context, the callback removes those allocations from the tracker.
+Postgres can free a buffer without a call to Zig's `free`. In `debug` and `safe`, pguana registers a callback with Postgres for each context that holds tracked allocations. When Postgres resets or deletes the context, the callback removes those allocations from the tracker.
 
 For example, suppose you allocate eight bytes in one context and free them through an allocator pinned to another. Postgres can find the original context from the pointer alone, so `pfree` does not need to know which allocator you used. The [backend test](https://github.com/baskingspot/pguana/blob/main/examples/errors/src/root.zig#L364-L370) deliberately mixes up the allocators:
 
