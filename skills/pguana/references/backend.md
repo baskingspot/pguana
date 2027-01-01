@@ -53,10 +53,14 @@ Prefer typed wrappers. For a raw call, check the matching Postgres source for `E
 ## Hooks
 
 For raw SQL, iterate the result of `try pguana.parse.raw(sql)` with `.iterator()`. Use `node.cast(pguana.UpdateStmt)` to check a tag before field access. Raw nodes have no resolved function IDs.
-In `Query.walk`, check each `query.commandType()` for data changes in a `WITH` clause. The outer command can be `SELECT`.
+In `Query.walk`, check each `query.commandType()` and `query.hasWhereClause()` for data changes in a `WITH` clause. The outer command can be `SELECT`.
 For utility statements, inspect `args.statement()` or `query.utility()`. Use `node.cast(pguana.AlterTableStmt)` and other typed views. Do not walk a raw expression as an analyzed one. Use `stmt.resolveWhere()` on `COPY FROM` and `stmt.callExpression()` on an analyzed `CALL` node. Treat `VariableSetStmt.formatted()` as fallible server work.
 
 For `EXECUTE`, `try stmt.resolve(index)` analyzes a copy of an argument. Analysis can call type input functions. For analyzed literals, use `node.cast(pguana.Constant)`. Use `pguana.ObjectAddress.fromConstant(literal)` for a `reg*` reference. A plain OID does not identify a catalog.
+
+For execution plans, use `args.plannedStatement()` in `pguana.hooks.executor_run`. Walk the main tree and subplans with `stmt.walk`. A plan node does not prove execution. `walkExpressions` omits join conditions and index qualifications.
+
+For object events, use `pguana.hooks.object_access` and `args.address()`. For transaction cleanup, register an infallible `XactCallback` or `SubXactCallback`. Registration survives rollback.
 
 For function instrumentation, use `pguana.hooks.fmgr.set`. Filter on `args.oid` even if `needs` selects one function. Use `args.getOrInit(T, initial)` on `.start` and `args.state(T)` on `.end` or `.abort`. Set `.order = .outer` to see `.start` before the previous hook and `.end` or `.abort` after it. Never raise or allocate on `.abort`.
 

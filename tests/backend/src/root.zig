@@ -6,6 +6,8 @@ const testing = std.testing;
 
 const pguana = @import("pguana");
 
+const plan_tests = @import("plan_tests.zig");
+
 pub const extension = pguana.extension(.{
     .functions = .{
         .installing_extension = pguana.function(installingExtension, .{}),
@@ -58,6 +60,13 @@ pub const tests = pguana.tests(.{
         pguana.case("executor hook chains and restores previous", testExecutorChain, .{}),
         pguana.case("executor hook preserves deny and non-throwing paths", testExecutorDeny, .{}),
         pguana.case("executor hook propagates errors", testExecutorErrors, .{}),
+        pguana.case(
+            "object access hook chains and keeps prior denials",
+            testObjectAccessChain,
+            .{},
+        ),
+        pguana.case("executor run remove keeps later hooks", testExecutorRunRemoveLater, .{}),
+        pguana.case("object access remove keeps later hooks", testObjectAccessRemoveLater, .{}),
         pguana.case("range vars resolve with a relation lock", testRangeVarLock, .{}),
         pguana.case("syscache tuples read typed fields", testSysCacheRead, .{}),
         pguana.case("syscache tuples reject a wrong field type", testSysCacheWrongType, .{
@@ -83,6 +92,8 @@ pub const tests = pguana.tests(.{
             testCatalogTupleIndexing,
             .{},
         ),
+        pguana.case("inspects real plan trees and subplans", plan_tests.testRealPlans, .{}),
+        pguana.case("walks node-specific plan children", plan_tests.testSyntheticPlanTree, .{}),
     },
 });
 
@@ -913,4 +924,126 @@ fn testDiscardPlans() !void {
     try testing.expect(!pguana.c.SPI_plan_is_valid(stmt.plan));
     try testing.expectEqual(42, (try stmt.queryOne(i32, .{})).?);
     try testing.expect(pguana.c.SPI_plan_is_valid(stmt.plan));
+}
+
+var saved_executor_run_hook: @TypeOf(pguana.c.ExecutorRun_hook) = null;
+var saved_object_access_hook: @TypeOf(pguana.c.object_access_hook) = null;
+var installed_executor_run_hook: @TypeOf(pguana.c.ExecutorRun_hook) = null;
+var installed_object_access_hook: @TypeOf(pguana.c.object_access_hook) = null;
+
+const ObjectAccessPrevious = struct {
+    const c = pguana.c;
+    const params = @typeInfo(pguana.hookFn(c.object_access_hook_type)).@"fn".param_types;
+
+    var calls: u32 = 0;
+    var deny = false;
+
+    fn hook(
+        _: params[0].?,
+        _: params[1].?,
+        _: params[2].?,
+        _: params[3].?,
+        arg: params[4].?,
+    ) callconv(.c) void {
+        calls += 1;
+        if (!deny) return;
+        const payload: *c.ObjectAccessNamespaceSearch =
+            @ptrCast(@alignCast(arg orelse return));
+        payload.result = false;
+    }
+
+    fn later(
+        _: params[0].?,
+        _: params[1].?,
+        _: params[2].?,
+        _: params[3].?,
+        _: params[4].?,
+    ) callconv(.c) void {}
+};
+
+const ObjectAccessHandler = struct {
+    var calls: u32 = 0;
+    var saw_denial = false;
+
+    fn handle(args: *const pguana.ObjectAccessArgs) void {
+        calls += 1;
+        args.next();
+        if (args.namespaceSearch()) |search| {
+            saw_denial = !search.result();
+            search.deny();
+        }
+    }
+};
+
+fn testObjectAccessChain() !void {
+    const c = pguana.c;
+    saved_object_access_hook = c.object_access_hook;
+    defer c.object_access_hook = saved_object_access_hook;
+    ObjectAccessPrevious.calls = 0;
+    ObjectAccessPrevious.deny = true;
+    ObjectAccessHandler.calls = 0;
+    ObjectAccessHandler.saw_denial = false;
+    c.object_access_hook = ObjectAccessPrevious.hook;
+    pguana.hooks.object_access.set(ObjectAccessHandler.handle);
+    defer pguana.hooks.object_access.remove();
+
+    const allowed = try pguana.guard.call(
+        c.RunNamespaceSearchHook,
+        .{ c.NamespaceRelationId, false },
+    );
+    try testing.expect(!allowed);
+    try testing.expectEqual(@as(u32, 1), ObjectAccessPrevious.calls);
+    try testing.expectEqual(@as(u32, 1), ObjectAccessHandler.calls);
+    try testing.expect(ObjectAccessHandler.saw_denial);
+}
+
+const ExecutorRunHooks = struct {
+    const c = pguana.c;
+    const params = @typeInfo(pguana.hookFn(c.ExecutorRun_hook_type)).@"fn".param_types;
+
+    fn first(
+        _: params[0].?,
+        _: params[1].?,
+        _: params[2].?,
+    ) callconv(.c) void {}
+
+    fn later(
+        _: params[0].?,
+        _: params[1].?,
+        _: params[2].?,
+    ) callconv(.c) void {}
+
+    fn handle(_: *const pguana.ExecutorRunArgs) void {}
+};
+
+fn testExecutorRunRemoveLater() !void {
+    const c = pguana.c;
+    saved_executor_run_hook = c.ExecutorRun_hook;
+    defer c.ExecutorRun_hook = saved_executor_run_hook;
+    c.ExecutorRun_hook = ExecutorRunHooks.first;
+    pguana.hooks.executor_run.set(ExecutorRunHooks.handle);
+    installed_executor_run_hook = c.ExecutorRun_hook;
+    c.ExecutorRun_hook = ExecutorRunHooks.later;
+    pguana.hooks.executor_run.remove();
+    try testing.expectEqual(ExecutorRunHooks.later, c.ExecutorRun_hook);
+
+    c.ExecutorRun_hook = installed_executor_run_hook;
+    pguana.hooks.executor_run.remove();
+    try testing.expectEqual(ExecutorRunHooks.first, c.ExecutorRun_hook);
+}
+
+fn testObjectAccessRemoveLater() !void {
+    const c = pguana.c;
+    saved_object_access_hook = c.object_access_hook;
+    defer c.object_access_hook = saved_object_access_hook;
+    c.object_access_hook = ObjectAccessPrevious.hook;
+    pguana.hooks.object_access.set(ObjectAccessHandler.handle);
+    installed_object_access_hook = c.object_access_hook;
+    c.object_access_hook = ObjectAccessPrevious.later;
+    pguana.hooks.object_access.remove();
+    try testing.expectEqual(ObjectAccessPrevious.later, c.object_access_hook);
+
+    c.object_access_hook = installed_object_access_hook;
+    pguana.hooks.object_access.remove();
+    try testing.expectEqual(ObjectAccessPrevious.hook, c.object_access_hook);
 }

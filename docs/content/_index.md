@@ -1273,6 +1273,42 @@ The walk visits the query before its children. It includes subqueries and range 
 
 For other hook globals, `pguana.hookFn(HookType)` turns an optional hook pointer type into its function type so parameter types can be read with `@typeInfo`. A hook callback returns nothing, so raise with `pguana.fail(.raise_exception, "message", .{})` (or `pguana.rethrow(pguana.raise(...))`). Fixed-size C string buffers use `pguana.print(buf, text)`, a NUL-terminating copy shorthand.
 
+## Inspect an execution plan
+
+`pguana.hooks.executor_run` runs each time the executor advances a query. A cursor can cause several calls for one plan. The plan belongs to PostgreSQL. Do not retain pointers after the hook returns.
+
+```zig
+fn onRun(args: *const pguana.ExecutorRunArgs) void {
+    if (args.plannedStatement()) |stmt| {
+        var scans: CountScans = .{};
+        _ = stmt.walk(&scans) catch |e| pguana.rethrow(e);
+        pguana.log.debug("{d} sequential scans in plan", .{scans.count});
+    }
+    args.next();
+}
+
+const CountScans = struct {
+    count: usize = 0,
+
+    pub fn visit(self: *CountScans, node: pguana.Plan) pguana.Error!pguana.Visit {
+        if (node.cast(pguana.SeqScan) != null) self.count += 1;
+        return .descend;
+    }
+};
+```
+
+Install the handler with `pguana.hooks.executor_run.set(onRun)`. Forward each call once. Without `args.next()` or `try args.nextGuarded()`, PostgreSQL does not execute the plan.
+
+`PlannedStatement.walk` visits the main tree and each non-null subplan. `Plan.walk` visits only that subtree. `try scan.relationOid(stmt)` resolves a sequential scan through the range table. The presence of a node does not prove that PostgreSQL ran it.
+
+`walkExpressions` visits target lists, qualifications, initialization plans, function scan expressions and custom scan expressions. It omits other node-specific fields such as join conditions and index qualifications. Do not use it as an exhaustive list of function calls.
+
+## Observe object access
+
+Install an object hook with `pguana.hooks.object_access.set(handler)`. The handler takes `*const pguana.ObjectAccessArgs`. Read `args.event` and `args.address()`. The optional payloads, such as `args.postCreate()` and `args.namespaceSearch()`, expire when the hook returns.
+
+Call `args.next()` to preserve the previous hook. For a namespace search, `search.deny()` can change the result to false but cannot reverse an earlier denial. If `search.ereportOnViolation()` is true, report the denial as an error.
+
 ## Instrument function calls
 
 Postgres calls a function manager hook before and after a function runs. Install the hook from `_PG_init`. This example counts calls at each call site:

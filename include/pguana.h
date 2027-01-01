@@ -17,6 +17,7 @@
 #include "fmgr.h"
 #undef args
 #include "access/rmgr.h"
+#include "access/sdir.h"
 #include "access/xlog.h"
 #include "access/xlog_internal.h"
 #include "access/xlogreader.h"
@@ -29,6 +30,7 @@
 #include "access/table.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
+#include "catalog/objectaccess.h"
 #include "catalog/catalog.h"
 #include "access/genam.h"
 #include "access/skey.h"
@@ -37,6 +39,7 @@
 #include "catalog/pg_attribute.h"
 #include "commands/trigger.h"
 #include "commands/extension.h"
+#include "executor/execdesc.h"
 #include "executor/executor.h"
 #include "catalog/pg_type.h"
 #include "executor/spi.h"

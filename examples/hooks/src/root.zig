@@ -32,6 +32,8 @@ fn init() void {
     fmgr.set(.{ .needs = fmgrNeeds, .hook = fmgrHook });
     pguana.hooks.process_utility.set(processUtilityHook);
     pguana.hooks.post_parse_analyze.set(postParseAnalyzeHook);
+    pguana.hooks.executor_run.set(executorRunHook);
+    pguana.hooks.object_access.set(objectAccessHook);
 }
 
 fn fail(message: []const u8) noreturn {
@@ -88,6 +90,121 @@ fn walkStatement(query: pguana.Query, visitor: *Probe) pguana.Error!bool {
         current = inner.cast(pguana.Query) orelse return false;
     }
     return current.walk(visitor);
+}
+
+// --- executor-run hook example -------------------------------------------
+
+const max_executor_events = 64;
+
+const ExecutorRecord = struct {
+    has_plan: bool,
+    count: u64,
+};
+
+var executor_buffer: [max_executor_events]ExecutorRecord = undefined;
+var executor_events: std.ArrayList(ExecutorRecord) = .initBuffer(&executor_buffer);
+var watch_executor = false;
+var executor_forward = false;
+var executor_cleaned_up = false;
+
+fn executorRunHook(args: *const pguana.hooks.executor_run.Args) void {
+    if (executor_forward) {
+        forwardExecutor(args) catch |e| pguana.rethrow(e);
+        return;
+    }
+    if (watch_executor) recordExecutor(args);
+    args.next();
+}
+
+fn recordExecutor(args: *const pguana.hooks.executor_run.Args) void {
+    executor_events.appendBounded(.{
+        .has_plan = args.plannedStatement() != null,
+        .count = args.count,
+    }) catch return;
+}
+
+fn forwardExecutor(args: *const pguana.hooks.executor_run.Args) !void {
+    defer executor_cleaned_up = true;
+    try args.nextGuarded();
+}
+
+// --- object-access hook example -----------------------------------------
+
+const max_object_access = 128;
+
+const ObjectAccessRecord = struct {
+    event: pguana.ObjectAccessEvent,
+    class_id: pguana.Oid,
+    object_id: pguana.Oid,
+    sub_id: i32,
+    is_internal: ?bool = null,
+    drop_flags: ?i32 = null,
+    auxiliary_id: ?pguana.Oid = null,
+    ereport_on_violation: ?bool = null,
+    result: ?bool = null,
+};
+
+var object_access_buffer: [max_object_access]ObjectAccessRecord = undefined;
+var object_access_records: std.ArrayList(ObjectAccessRecord) = .initBuffer(&object_access_buffer);
+var watch_object_access = false;
+var deny_namespace: pguana.Oid = .invalid;
+
+fn objectAccessHook(args: *const pguana.hooks.object_access.Args) void {
+    if (deny_namespace.isValid() and args.event == .namespace_search and
+        args.object_id.value == deny_namespace.value)
+    {
+        if (args.namespaceSearch()) |search| search.deny();
+    }
+    if (watch_object_access) recordObjectAccess(args);
+    args.next();
+}
+
+fn recordObjectAccess(args: *const pguana.hooks.object_access.Args) void {
+    const address = args.address();
+    var record: ObjectAccessRecord = .{
+        .event = args.event,
+        .class_id = address.class_id,
+        .object_id = address.object_id,
+        .sub_id = address.object_sub_id,
+    };
+    switch (args.event) {
+        .post_create => {
+            if (args.postCreate()) |payload| record.is_internal = payload.isInternal();
+        },
+        .drop => {
+            if (args.drop()) |payload| record.drop_flags = payload.dropFlags();
+        },
+        .post_alter => {
+            if (args.postAlter()) |payload| {
+                record.auxiliary_id = payload.auxiliaryId();
+                record.is_internal = payload.isInternal();
+            }
+        },
+        .namespace_search => {
+            if (args.namespaceSearch()) |payload| {
+                record.ereport_on_violation = payload.ereportOnViolation();
+                record.result = payload.result();
+            }
+        },
+        else => {},
+    }
+    object_access_records.appendBounded(record) catch return;
+}
+
+fn findObjectAccess(
+    event: pguana.ObjectAccessEvent,
+    class_id: pguana.Oid,
+    object_id: pguana.Oid,
+    sub_id: i32,
+) ?ObjectAccessRecord {
+    for (object_access_records.items) |record| {
+        if (record.event == event and record.class_id.value == class_id.value and
+            record.object_id.value == object_id.value and record.sub_id == sub_id)
+        {
+            return record;
+        }
+    }
+    return null;
 }
 
 // --- function-manager hook example --------------------------------------
@@ -189,6 +306,19 @@ const RunSql = struct {
 
 pub const tests = pguana.tests(.{
     .cases = .{
+        pguana.case("executor run observes borrowed planned statements", testExecutorPlans, .{}),
+        pguana.case("executor run errors run defers before rethrow", testExecutorError, .{}),
+        pguana.case(
+            "object access observes create alter truncate and drop",
+            testObjectAccessTable,
+            .{},
+        ),
+        pguana.case("object access observes function execution", testObjectAccessFunction, .{}),
+        pguana.case(
+            "object access namespace search payload filters the path",
+            testObjectAccessNamespace,
+            .{},
+        ),
         pguana.case("reads resolved expression IDs and constants", testExpressions, .{}),
         pguana.case("walks procedure inputs only after analysis", testCall, .{}),
         pguana.case("finds the query inside EXPLAIN CREATE TABLE AS", testExplain, .{}),
@@ -251,6 +381,148 @@ fn testForwardError() !void {
         return testing.expect(cleaned_up);
     };
     return error.ExpectedDuplicateTable;
+}
+
+fn testExecutorPlans() !void {
+    executor_events.clearRetainingCapacity();
+    watch_executor = true;
+    defer watch_executor = false;
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    _ = try conn.exec("SELECT count(*) FROM hooks_items", .{});
+    try testing.expect(executor_events.items.len > 0);
+    for (executor_events.items) |event| {
+        try testing.expect(event.has_plan);
+        try testing.expectEqual(@as(u64, 0), event.count);
+    }
+}
+
+fn testExecutorError() !void {
+    executor_cleaned_up = false;
+    executor_forward = true;
+    defer executor_forward = false;
+    try testing.expectError(
+        error.PgError,
+        pguana.subtransaction(RunSql{ .sql = "SELECT fmgr_boom()" }),
+    );
+    const report = pguana.currentError();
+    try testing.expect(report.sqlstate == .division_by_zero);
+    pguana.clearError();
+    try testing.expect(executor_cleaned_up);
+}
+
+fn testObjectAccessTable() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const relation_class = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pg_class'::regclass::oid",
+        .{},
+    )).?;
+    object_access_records.clearRetainingCapacity();
+    watch_object_access = true;
+    defer watch_object_access = false;
+
+    _ = try conn.exec("CREATE TABLE hooks_object_access (id integer)", .{});
+    const table = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'hooks_object_access'::regclass::oid",
+        .{},
+    )).?;
+    const created = findObjectAccess(.post_create, relation_class, table, 0) orelse
+        return error.MissingObjectAccessPostCreate;
+    try testing.expectEqual(@as(?bool, false), created.is_internal);
+
+    _ = try conn.exec("ALTER TABLE hooks_object_access ADD COLUMN title text", .{});
+    const column = findObjectAccess(.post_create, relation_class, table, 2) orelse
+        return error.MissingObjectAccessColumn;
+    try testing.expectEqual(@as(?bool, false), column.is_internal);
+
+    _ = try conn.exec("ALTER TABLE hooks_object_access RENAME TO hooks_object_access_renamed", .{});
+    const altered = findObjectAccess(.post_alter, relation_class, table, 0) orelse
+        return error.MissingObjectAccessPostAlter;
+    try testing.expectEqual(@as(?bool, false), altered.is_internal);
+    try testing.expect(!altered.auxiliary_id.?.isValid());
+
+    _ = try conn.exec("TRUNCATE hooks_object_access_renamed", .{});
+    const truncated = findObjectAccess(.truncate, relation_class, table, 0) orelse
+        return error.MissingObjectAccessTruncate;
+    try testing.expect(truncated.drop_flags == null);
+    try testing.expect(truncated.is_internal == null);
+
+    _ = try conn.exec("DROP TABLE hooks_object_access_renamed", .{});
+    const dropped = findObjectAccess(.drop, relation_class, table, 0) orelse
+        return error.MissingObjectAccessDrop;
+    try testing.expect(dropped.drop_flags != null);
+
+    const address: pguana.ObjectAddress = .init(relation_class, table, 0);
+    try testing.expectEqual(pguana.ObjectClass.relation, address.class());
+}
+
+fn testObjectAccessFunction() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const procedure_class = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pg_proc'::regclass::oid",
+        .{},
+    )).?;
+    object_access_records.clearRetainingCapacity();
+    watch_object_access = true;
+    defer watch_object_access = false;
+    _ = try conn.exec(
+        "CREATE FUNCTION hooks_object_fn() RETURNS integer LANGUAGE plpgsql " ++
+            "AS 'BEGIN RETURN 1; END'",
+        .{},
+    );
+    const function_oid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'hooks_object_fn()'::regprocedure::oid",
+        .{},
+    )).?;
+    const created = findObjectAccess(.post_create, procedure_class, function_oid, 0) orelse
+        return error.MissingObjectAccessPostCreate;
+    try testing.expectEqual(@as(?bool, false), created.is_internal);
+
+    object_access_records.clearRetainingCapacity();
+    const value = (try conn.queryOne(i32, "SELECT hooks_object_fn()", .{})).?;
+    try testing.expectEqual(@as(i32, 1), value);
+    const executed = findObjectAccess(.function_execute, procedure_class, function_oid, 0) orelse
+        return error.MissingObjectAccessFunctionExecute;
+    try testing.expect(executed.is_internal == null);
+}
+
+fn testObjectAccessNamespace() !void {
+    var conn = try pguana.spi.connect();
+    defer conn.finish();
+    const namespace_class = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'pg_namespace'::regclass::oid",
+        .{},
+    )).?;
+    const public_oid = (try conn.queryOne(
+        pguana.Oid,
+        "SELECT 'public'::regnamespace::oid",
+        .{},
+    )).?;
+    _ = try conn.exec("SET search_path = public", .{});
+    const before = (try conn.queryOne([]const u8, "SELECT current_schemas(true)::text", .{})).?;
+    try testing.expect(std.mem.find(u8, before, "public") != null);
+
+    object_access_records.clearRetainingCapacity();
+    watch_object_access = true;
+    defer watch_object_access = false;
+    _ = try conn.exec("SELECT count(*) FROM public.hooks_items", .{});
+    const searched = findObjectAccess(.namespace_search, namespace_class, public_oid, 0) orelse
+        return error.MissingObjectAccessNamespaceSearch;
+    try testing.expectEqual(@as(?bool, true), searched.ereport_on_violation);
+    try testing.expectEqual(@as(?bool, true), searched.result);
+
+    deny_namespace = public_oid;
+    defer deny_namespace = .invalid;
+    _ = try conn.exec("SET search_path = public", .{});
+    const after = (try conn.queryOne([]const u8, "SELECT current_schemas(true)::text", .{})).?;
+    try testing.expect(std.mem.find(u8, after, "public") == null);
 }
 
 var probe: ?*Probe = null;

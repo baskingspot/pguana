@@ -10,6 +10,8 @@ All notable changes to pguana are recorded here. The format follows
 - `MemoryContext` now wraps the Postgres pointer. Replace `palloc.createContext(name)` with `try MemoryContext.init(name, .{})`, `currentContext()` with `MemoryContext.current()`, and `contextAllocator(ctx)` with `ctx.allocator()`. Use `ctx.switchTo()`, `ctx.reset()`, and `ctx.deinit()` for the context lifecycle.
 
 ### Added
+- Inspect plans in `pguana.hooks.executor_run` with `PlannedStatement.walk`, `Plan.cast` and `SeqScan.relationOid`.
+- Observe object events and their typed payloads with `pguana.hooks.object_access`.
 - Observe transaction and savepoint events with `registerXactCallback` and `registerSubXactCallback`. Use the same callback and argument to unregister.
 - Read `DropStmt.targets()` as typed object references. Inspect `VacuumStmt`, `ReindexStmt` and `RefreshMatViewStmt` without a catalog lookup.
 - Read `RangeVar.inherits()`, `AlterTableStmt.objectType()` and `Constraint.existingIndex()` from the parse tree.

@@ -51,9 +51,16 @@ pub const hooks = @import("hook.zig");
 pub const Command = hooks.Command;
 pub const ExecutorCheckPermsArgs = hooks.executor_check_perms.Args;
 pub const ExecutorCheckPermsHandler = hooks.executor_check_perms.Handler;
+pub const ExecutorRunArgs = hooks.executor_run.Args;
 pub const FunctionEvent = hooks.fmgr.Event;
 pub const FunctionHookArgs = hooks.fmgr.Args;
 pub const FunctionHookOrder = hooks.fmgr.Order;
+pub const ObjectAccessArgs = hooks.object_access.Args;
+pub const ObjectAccessDrop = hooks.object_access.Drop;
+pub const ObjectAccessEvent = hooks.object_access.Event;
+pub const ObjectAccessNamespaceSearch = hooks.object_access.NamespaceSearch;
+pub const ObjectAccessPostAlter = hooks.object_access.PostAlter;
+pub const ObjectAccessPostCreate = hooks.object_access.PostCreate;
 pub const PermissionDecision = hooks.executor_check_perms.Decision;
 pub const PermissionEvent = hooks.executor_check_perms.Event;
 pub const PermissionInfo = hooks.executor_check_perms.PermissionInfo;
@@ -199,11 +206,29 @@ pub const wal = @import("wal.zig");
 // Raw statements, analyzed queries and lists.
 pub const nodes = @import("nodes.zig");
 pub const parse = @import("parse.zig");
+pub const plan = @import("plan.zig");
 pub const List = nodes.List;
 pub const Node = nodes.Node;
 pub const NodeTag = nodes.NodeTag;
 pub const Query = nodes.Query;
 pub const Visit = nodes.Visit;
+
+// Planned statements and plan trees.
+pub const PlannedStatement = plan.PlannedStatement;
+pub const Plan = plan.Plan;
+pub const PlanList = plan.PlanList;
+pub const ExpressionList = plan.ExpressionList;
+pub const TargetEntry = plan.TargetEntry;
+pub const RangeTblFunction = plan.RangeTblFunction;
+pub const SubPlan = plan.SubPlan;
+pub const SeqScan = plan.SeqScan;
+pub const FunctionScan = plan.FunctionScan;
+pub const Append = plan.Append;
+pub const MergeAppend = plan.MergeAppend;
+pub const BitmapAnd = plan.BitmapAnd;
+pub const BitmapOr = plan.BitmapOr;
+pub const SubqueryScan = plan.SubqueryScan;
+pub const CustomScan = plan.CustomScan;
 pub const Statements = parse.Statements;
 pub const RawStmt = nodes.RawStmt;
 pub const AlterExtensionContentsStmt = nodes.AlterExtensionContentsStmt;
@@ -333,6 +358,7 @@ test {
 
     _ = @import("nodes.zig");
     _ = @import("parse.zig");
+    _ = @import("plan.zig");
     _ = @import("role.zig");
     _ = @import("oid.zig");
     _ = @import("namespace.zig");

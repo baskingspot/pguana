@@ -6,6 +6,9 @@ const c = @import("pguana_c");
 const err = @import("err.zig");
 const guard = @import("guard.zig");
 const nodes = @import("nodes.zig");
+const ObjectAddress = @import("objects.zig").ObjectAddress;
+const plan = @import("plan.zig");
+const Oid = @import("types.zig").Oid;
 
 /// Executor permission-check hooks for observing relation privileges.
 pub const executor_check_perms = @import("executor.zig");
@@ -90,9 +93,9 @@ pub const process_utility = struct {
         /// As in standard_ProcessUtility, mark the new tree writable. All other
         /// arguments still borrow the current hook call. Forward once.
         pub fn copyForRewrite(self: *const Args) err.Error!Args {
-            const plan: *c.PlannedStmt = self.pstmt orelse
+            const utility_plan: *c.PlannedStmt = self.pstmt orelse
                 return err.raise(.internal_error, "utility hook has no plan", .{});
-            const copy = try guard.call(c.copyObjectImpl, .{plan});
+            const copy = try guard.call(c.copyObjectImpl, .{utility_plan});
             var result = self.*;
             result.pstmt = @ptrCast(@alignCast(copy));
             result.read_only_tree = false;
@@ -101,8 +104,8 @@ pub const process_utility = struct {
 
         /// The statement borrows the plan. Modify only a copy from copyForRewrite.
         pub fn statement(self: *const Args) ?nodes.Node {
-            const plan: *c.PlannedStmt = self.pstmt orelse return null;
-            return .{ .raw = plan.utilityStmt orelse return null };
+            const utility_plan: *c.PlannedStmt = self.pstmt orelse return null;
+            return .{ .raw = utility_plan.utilityStmt orelse return null };
         }
 
         /// The utility statement's node tag, or null when there is none.
@@ -252,5 +255,293 @@ pub const post_parse_analyze = struct {
             args.next();
             boundary.check();
         }
+    }
+};
+
+/// The `ExecutorRun_hook` hook. Install a handler with
+/// `pguana.hooks.executor_run.set(fn)` from `_PG_init`; call `args.next()` to
+/// execute the plan through the previous hook or `standard_ExecutorRun`.
+pub const executor_run = struct {
+    const hook_fn = hookFn(c.ExecutorRun_hook_type);
+    const hook_params = @typeInfo(hook_fn).@"fn".param_types;
+
+    pub const Args = struct {
+        query_desc: hook_params[0].?,
+        direction: hook_params[1].?,
+        count: hook_params[2].?,
+
+        /// Forward and return a Zig error so the caller's defers run on ERROR.
+        pub fn nextGuarded(self: *const Args) err.Error!void {
+            try guard.call(Args.next, .{self});
+        }
+
+        /// Forward to the previously installed hook, or to
+        /// `standard_ExecutorRun` when there is none. Call once; skipping it
+        /// suppresses execution.
+        pub fn next(self: *const Args) void {
+            if (previous) |prev| {
+                prev(self.query_desc, self.direction, self.count);
+            } else {
+                c.standard_ExecutorRun(self.query_desc, self.direction, self.count);
+            }
+        }
+
+        /// Borrow the planned statement for the duration of this hook. Do not
+        /// edit the plan in place; copy it before changing it.
+        pub fn plannedStatement(self: *const Args) ?plan.PlannedStatement {
+            const desc: *c.QueryDesc = self.query_desc orelse return null;
+            const stmt = desc.plannedstmt orelse return null;
+            return .{ .raw = stmt };
+        }
+    };
+
+    var previous: c.ExecutorRun_hook_type = null;
+    var active_hook: ?*const fn (*const Args) void = null;
+    var installed = false;
+
+    /// Install or replace the handler. The first call captures the previous
+    /// hook and chains to it from `Args.next`.
+    pub fn set(hook: *const fn (*const Args) void) void {
+        active_hook = hook;
+        if (!installed) {
+            previous = c.ExecutorRun_hook;
+            c.ExecutorRun_hook = trampoline;
+            installed = true;
+        }
+    }
+
+    /// Disable the handler. If this wrapper is still the topmost hook, restore
+    /// the hook captured by `set` and reset the wrapper so a later `set`
+    /// captures the hook current then. If a newer hook wraps this one, leave
+    /// the pass-through in place and call `remove` again after the newer hook
+    /// is removed. Call only between calls.
+    pub fn remove() void {
+        if (!installed) return;
+        active_hook = null;
+        if (c.ExecutorRun_hook != trampoline) return;
+        c.ExecutorRun_hook = previous;
+        previous = null;
+        installed = false;
+    }
+
+    fn trampoline(
+        query_desc: hook_params[0].?,
+        direction: hook_params[1].?,
+        count: hook_params[2].?,
+    ) callconv(.c) void {
+        const args: Args = .{
+            .query_desc = query_desc,
+            .direction = direction,
+            .count = count,
+        };
+        const handler = active_hook orelse return args.next();
+        var boundary = err.beginBoundary();
+        // A direct next() or rethrow can longjmp past the handler.
+        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
+        boundary.check();
+    }
+
+    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
+        handler(args);
+    }
+};
+
+/// The `object_access_hook` hook. Install a handler with
+/// `pguana.hooks.object_access.set(fn)` from `_PG_init`; call `args.next()` to
+/// forward to the previous hook. PostgreSQL has no standard object-access
+/// handler; when no previous hook exists, forwarding does nothing.
+pub const object_access = struct {
+    const hook_fn = hookFn(c.object_access_hook_type);
+    const hook_params = @typeInfo(hook_fn).@"fn".param_types;
+
+    /// The kind of object access PostgreSQL reports. Non-exhaustive: kinds
+    /// added by a future server still decode.
+    pub const Event = enum(c.ObjectAccessType) {
+        post_create = c.OAT_POST_CREATE,
+        drop = c.OAT_DROP,
+        post_alter = c.OAT_POST_ALTER,
+        namespace_search = c.OAT_NAMESPACE_SEARCH,
+        function_execute = c.OAT_FUNCTION_EXECUTE,
+        truncate = c.OAT_TRUNCATE,
+        _,
+    };
+
+    /// The borrowed payload of an `.post_create` event.
+    pub const PostCreate = struct {
+        raw: *c.ObjectAccessPostCreate,
+
+        /// True when PostgreSQL created the object for an internal reason.
+        pub fn isInternal(self: PostCreate) bool {
+            return self.raw.is_internal;
+        }
+    };
+
+    /// The borrowed payload of a `.drop` event.
+    pub const Drop = struct {
+        raw: *c.ObjectAccessDrop,
+
+        /// `PERFORM_DELETION_*` flags from `catalog/dependency.h`.
+        pub fn dropFlags(self: Drop) i32 {
+            return @intCast(self.raw.dropflags);
+        }
+    };
+
+    /// The borrowed payload of a `.post_alter` event.
+    pub const PostAlter = struct {
+        raw: *c.ObjectAccessPostAlter,
+
+        /// The secondary catalog OID, or the invalid OID when unused.
+        pub fn auxiliaryId(self: PostAlter) Oid {
+            return .{ .value = self.raw.auxiliary_id };
+        }
+
+        /// True when PostgreSQL altered the object for an internal reason.
+        pub fn isInternal(self: PostAlter) bool {
+            return self.raw.is_internal;
+        }
+    };
+
+    /// The borrowed payload of a `.namespace_search` event.
+    pub const NamespaceSearch = struct {
+        raw: *c.ObjectAccessNamespaceSearch,
+
+        /// True when the hook should report a denial itself.
+        pub fn ereportOnViolation(self: NamespaceSearch) bool {
+            return self.raw.ereport_on_violation;
+        }
+
+        /// True while the search is allowed. Starts true and is allowed only
+        /// when every hook leaves it true.
+        pub fn result(self: NamespaceSearch) bool {
+            return self.raw.result;
+        }
+
+        /// Deny the search. A previous denial stays false; this never restores
+        /// the search. Core checks the result after the hook returns; raise an
+        /// error in the hook when `ereportOnViolation` is true.
+        pub fn deny(self: NamespaceSearch) void {
+            self.raw.result = false;
+        }
+    };
+
+    pub const Args = struct {
+        /// What kind of object access happened.
+        event: Event,
+        /// The catalog that contains the object.
+        class_id: Oid,
+        /// The object's OID.
+        object_id: Oid,
+        /// The subobject number, such as a column number, or 0.
+        sub_id: i32,
+        /// Event-specific payload, or null. Borrowed for this hook call.
+        arg: hook_params[4].?,
+
+        /// Forward and return a Zig error so the caller's defers run on ERROR.
+        pub fn nextGuarded(self: *const Args) err.Error!void {
+            try guard.call(Args.next, .{self});
+        }
+
+        /// Forward to the previously installed hook, if any.
+        pub fn next(self: *const Args) void {
+            if (previous) |prev| {
+                prev(
+                    @backingInt(self.event),
+                    @intCast(self.class_id.value),
+                    @intCast(self.object_id.value),
+                    @intCast(self.sub_id),
+                    self.arg,
+                );
+            }
+        }
+
+        /// The accessed object as a catalog address.
+        pub fn address(self: *const Args) ObjectAddress {
+            return .init(self.class_id, self.object_id, self.sub_id);
+        }
+
+        /// The payload of a `.post_create` event, or null for another event.
+        pub fn postCreate(self: *const Args) ?PostCreate {
+            if (self.event != .post_create) return null;
+            const raw: *c.ObjectAccessPostCreate =
+                @ptrCast(@alignCast(self.arg orelse return null));
+            return .{ .raw = raw };
+        }
+
+        /// The payload of a `.drop` event, or null for another event.
+        pub fn drop(self: *const Args) ?Drop {
+            if (self.event != .drop) return null;
+            const raw: *c.ObjectAccessDrop = @ptrCast(@alignCast(self.arg orelse return null));
+            return .{ .raw = raw };
+        }
+
+        /// The payload of a `.post_alter` event, or null for another event.
+        pub fn postAlter(self: *const Args) ?PostAlter {
+            if (self.event != .post_alter) return null;
+            const raw: *c.ObjectAccessPostAlter = @ptrCast(@alignCast(self.arg orelse return null));
+            return .{ .raw = raw };
+        }
+
+        /// The payload of a `.namespace_search` event, or null for another
+        /// event.
+        pub fn namespaceSearch(self: *const Args) ?NamespaceSearch {
+            if (self.event != .namespace_search) return null;
+            const raw: *c.ObjectAccessNamespaceSearch =
+                @ptrCast(@alignCast(self.arg orelse return null));
+            return .{ .raw = raw };
+        }
+    };
+
+    var previous: c.object_access_hook_type = null;
+    var active_hook: ?*const fn (*const Args) void = null;
+    var installed = false;
+
+    /// Install or replace the handler. The first call captures the previous
+    /// hook and chains to it from `Args.next`.
+    pub fn set(hook: *const fn (*const Args) void) void {
+        active_hook = hook;
+        if (!installed) {
+            previous = c.object_access_hook;
+            c.object_access_hook = trampoline;
+            installed = true;
+        }
+    }
+
+    /// Disable the handler. If this wrapper is still the topmost hook, restore
+    /// the hook captured by `set` and reset the wrapper so a later `set`
+    /// captures the hook current then. If a newer hook wraps this one, leave
+    /// the pass-through in place and call `remove` again after the newer hook
+    /// is removed. Call only between calls.
+    pub fn remove() void {
+        if (!installed) return;
+        active_hook = null;
+        if (c.object_access_hook != trampoline) return;
+        c.object_access_hook = previous;
+        previous = null;
+        installed = false;
+    }
+
+    fn trampoline(
+        access: hook_params[0].?,
+        class_id: hook_params[1].?,
+        object_id: hook_params[2].?,
+        sub_id: hook_params[3].?,
+        arg: hook_params[4].?,
+    ) callconv(.c) void {
+        const args: Args = .{
+            .event = @fromBackingInt(access),
+            .class_id = .{ .value = @intCast(class_id) },
+            .object_id = .{ .value = @intCast(object_id) },
+            .sub_id = @intCast(sub_id),
+            .arg = arg,
+        };
+        const handler = active_hook orelse return args.next();
+        var boundary = err.beginBoundary();
+        // A direct next() or rethrow can longjmp past the handler.
+        guard.call(dispatch, .{ handler, &args }) catch |e| boundary.fail(e);
+        boundary.check();
+    }
+
+    fn dispatch(handler: *const fn (*const Args) void, args: *const Args) void {
+        handler(args);
     }
 };
