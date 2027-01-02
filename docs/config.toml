@@ -20,3 +20,13 @@ dark_theme = "github-dark"
 repo = "baskingspot/pguana"
 license = "Apache-2.0"
 api = true
+# docgen reports these type aliases as constants.
+api_type_aliases = [
+  "Error",
+  "ExecutorCheckPermsHandler",
+  "RelationOperations",
+  "SqlState",
+  "SubXactCallback",
+  "TableLikeOptions",
+  "XactCallback",
+]

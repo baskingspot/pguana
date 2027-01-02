@@ -9,11 +9,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798853181,
-        "narHash": "sha256-nYI9Rlic9PqIs822B7uMFaCh2MbfM9me5V78biwwQfs=",
+        "lastModified": 1798859135,
+        "narHash": "sha256-c/TuqUCj6KMizAObwqpf5wnzNQ2ouN6g9MDZ9GYooD4=",
         "owner": "baskingspot",
         "repo": "nix",
-        "rev": "ddee422e48621cbba6b53a0edee54f4bba1be6e9",
+        "rev": "3e2e150de94fd261ecb9afbda5e350baaacfd1c5",
         "type": "github"
       },
       "original": {
